@@ -1,4 +1,3 @@
-// Media and voice compatibility migrations retired from canonical runtime config.
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { getRecord } from "../../../config/legacy.shared.js";
 import {
@@ -297,7 +296,6 @@ export function consolidateMediaCapabilityConfig(
     if (Object.keys(config).length === 0) {
       delete media[capability];
     }
-    changed = changed || legacyModels.length > 0;
   }
   const canonicalModels = [...migratedModels, ...sharedModels];
   if (canonicalModels.length > 0) {

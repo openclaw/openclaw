@@ -18,7 +18,6 @@ import { createHostIngressFixture, withTestChannelRegistry } from "./host-ingres
 import { createCommandOwnerTestRoles } from "./operator-authority.test-support.js";
 
 beforeAll(async () => {
-  // Finish cold plugin imports before any case changes process-global state.
   await Promise.all(
     ["api.js", "runtime-api.js"].map((artifactBasename) =>
       loadBundledPluginFacade({ pluginId: "discord", artifactBasename }),

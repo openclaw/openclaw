@@ -24,18 +24,14 @@ const MAX_STDERR_BYTES = 32 * 1024;
 export type McpStdioClientParams = {
   command: string;
   args?: string[];
-  /** Exact child environment; nothing is inherited. */
   env: NodeJS.ProcessEnv;
   clientInfo: { name: string; version: string };
-  /** The server must answer initialize with exactly this version. */
   protocolVersion: string;
   startupTimeoutMs: number;
   maxPendingRequests: number;
   maxFrameBytes: number;
   errors: {
-    /** Process, lifecycle, admission, deadline, and cancellation failures. */
     unavailable: (message: string, cause?: unknown) => Error;
-    /** Malformed frames, JSON-RPC errors, and handshake contract violations. */
     protocol: (message: string, cause?: unknown) => Error;
   };
 };
@@ -51,10 +47,6 @@ export type McpStdioClient = {
   stop(): Promise<void>;
 };
 
-/**
- * A strict client for a caller-owned stdio MCP proxy process fronting a stateful driver.
- * Any connection anomaly retires the whole connection; the caller supplies the error taxonomy.
- */
 export function createMcpStdioClient(params: McpStdioClientParams): McpStdioClient {
   const { errors, startupTimeoutMs } = params;
   let available = false;
@@ -94,12 +86,8 @@ export function createMcpStdioClient(params: McpStdioClientParams): McpStdioClie
         signal?.removeEventListener("abort", onAbort);
       }
     }
-    protected assertCapabilityForMethod(): void {
-      // This proxy client owns initialization and does not negotiate tool capabilities.
-    }
-    protected assertNotificationCapability(): void {
-      // Initialization notifications and SDK protocol replies use this connection.
-    }
+    protected assertCapabilityForMethod(): void {}
+    protected assertNotificationCapability(): void {}
     protected assertRequestHandlerCapability(method: string): void {
       if (method !== "ping") {
         throw new Error(`MCP stdio request handler is not supported: ${method}`);
@@ -126,7 +114,6 @@ export function createMcpStdioClient(params: McpStdioClientParams): McpStdioClie
     };
 
     override async send(message: JSONRPCMessage): Promise<void> {
-      // SDK timeouts send cancellation before rejecting; fatal shutdown replaces it here.
       if ("method" in message && message.method === "notifications/cancelled") {
         return;
       }
@@ -146,7 +133,6 @@ export function createMcpStdioClient(params: McpStdioClientParams): McpStdioClie
     exactEnv: true,
     decoder: new McpStdioFrameDecoder(params.maxFrameBytes),
   });
-  // This strict proxy speaks legacy MCP; the low-level Protocol defaults to that era.
   const protocol = new StdioProtocol({ supportedProtocolVersions: [params.protocolVersion] });
   const onStderr = (chunk: Buffer) => {
     appendCapturedOutput(stderr, chunk, MAX_STDERR_BYTES, "tail");
@@ -202,7 +188,6 @@ export function createMcpStdioClient(params: McpStdioClientParams): McpStdioClie
     }
     materializeErrorStack(error);
     failure = error;
-    // Retirement flushes SDK requests immediately while disposal retains process ownership.
     void transport.terminate().catch(() => undefined);
     beginShutdown();
   }
@@ -238,7 +223,6 @@ export function createMcpStdioClient(params: McpStdioClientParams): McpStdioClie
         fail(errors.unavailable(`${method} timed out after ${timeoutMs}ms`));
       }
       if (!failure && error instanceof ProtocolError) {
-        // V2 leaves the numeric code out of message; strict-proxy callers retain that diagnostic.
         throw errors.protocol(`request failed: MCP error ${error.code}: ${error.message}`, error);
       }
       throw failure ?? error;

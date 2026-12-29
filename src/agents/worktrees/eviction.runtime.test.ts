@@ -5,10 +5,12 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as gitExec from "../../infra/git-exec.js";
 import * as workerContext from "../../infra/git-worker-context.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import {
   classifyWorktreeEvictions,
   prepareWorktreeEvictionRepositories,
   purgeWorktreeCheckout as purgeCheckout,
+  readWorktreeSourceDependencies,
 } from "./eviction.runtime.js";
 import {
   expectPrivateMetadata,
@@ -22,10 +24,7 @@ import { gitIdentity, initializeGitFixture } from "./git-fixture.test-support.js
 import { listGitWorktrees, requireGit as git, runGit } from "./git.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 const commitOptions = [...gitIdentity, "-c", "commit.gpgSign=false", "commit"];
 const commitFixture = (repo: string, message: string, allowEmpty = false) =>
@@ -127,6 +126,28 @@ it("refuses a second registration that points at the victim through an alias aft
   expect(effects).toHaveBeenCalledExactlyOnceWith({ type: "worktree.eviction-admit", input: {} });
   expect(await read(victim.path, "unsaved.txt")).toBe("tree-0\n");
   expect(await read(other.path, "unsaved.txt")).toBe("tree-1\n");
+});
+
+it("retains source dependencies after a slow scan but stops a stalled scan", async () => {
+  const { repoRoot, records } = await createEvictionCheckouts(tempDirs.make("source-scan-"), 1);
+  const source = records[0]!;
+  const inspect = () =>
+    readWorktreeSourceDependencies({
+      sourceRoot: source.path,
+      commonDir: path.join(repoRoot, ".git"),
+      requiredPaths: [],
+      records,
+    });
+  const clock = vi.spyOn(performance, "now").mockReturnValueOnce(0).mockReturnValue(5_100);
+  expect(inspect()).toMatchObject({ complete: true, worktreeIds: [source.id] });
+  clock.mockReturnValueOnce(0).mockReturnValue(30_000);
+  expect(inspect).toThrow(
+    expect.objectContaining({
+      name: "WorktreeSourceInspectionTimeoutError",
+      message:
+        "OpenClaw timed out checking the worktree source after 30 seconds. Wait for disk activity to settle, then retry.",
+    }),
+  );
 });
 
 it("defers an expired metadata census before admitting or deleting the checkout", async () => {

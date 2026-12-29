@@ -371,8 +371,6 @@ it("preserves source corruption across acquisition and validation without stagin
       let failure: unknown;
       try {
         prepared = await prepare(databasePath);
-        // Acquisition may reject malformed pages while reading their footprint.
-        // Otherwise the raw image must retain the damage for consumer validation.
         withDatabase(
           prepared.location,
           (snapshot) => snapshot.prepare("PRAGMA quick_check;").get(),
@@ -599,8 +597,6 @@ it("rolls back contended MEMORY writes before committing another batch", async (
   const writer = startSqliteConcurrentWriter(databasePath, "MEMORY", 0);
   writers.push(writer);
   try {
-    // Hold a native reader until COMMIT reports BUSY. Only the producer
-    // wait is disabled; real locking and rollback still own the outcome.
     expect(await writer.waitFor("busy")).toEqual({
       event: "busy",
       commits: 0,
@@ -641,8 +637,6 @@ it("backs up live MEMORY-journal transactions atomically", async () => {
     const ready = await writer.waitFor("ready");
     expect(ready.commits).toBeGreaterThan(0);
     expect(writer.pid).not.toBe(process.pid);
-    // Hold a real half-written transaction so read admission does not race
-    // an unbounded stream of commits; the snapshot must exclude that write.
     const held = await writer.holdTransaction();
     expect(held.commits).toBeGreaterThanOrEqual(ready.commits);
     expect(held.transaction).toBe(true);
@@ -791,7 +785,6 @@ it("takes one read transaction when a live WAL writer outlasts every raw copy", 
     const copy = copies.copySqliteFile;
     const raw = vi.spyOn(copies, "copySqliteFile").mockImplementation(async (...args) => {
       const result = await copy(...args);
-      // Each copy overlaps a real checkpoint in the independent writer process.
       await writer.commit();
       return result;
     });
@@ -806,7 +799,6 @@ it("takes one read transaction when a live WAL writer outlasts every raw copy", 
     } finally {
       expect(fallback.cleanup()).toBe(true);
     }
-    // A verified live owner skips the raw attempts and takes that transaction directly.
     const prepared = await prepareSnapshot(source, snapshotOptions(source));
     try {
       using db = new (requireNodeSqlite().DatabaseSync)(prepared.location, { readOnly: true });

@@ -10,7 +10,6 @@ type DocumentStage =
   | "render";
 type DocumentPhase = { name: string; startedAt: number; endedAt?: number };
 
-/** Emit after delivery; parallel preparation stages overlap within the total. */
 export function startControlUiDocumentDiagnostics(startedAt: number) {
   const emit = createQueuedDiagnosticPhaseEmitter();
   if (!emit) {

@@ -265,7 +265,6 @@ describe("slack slash command sender binding", () => {
       messageId: ctx?.MessageSid,
       inboundEventKind: "user_request",
     });
-    // The host attaches a linked sender's profile and role only through this handoff.
     expect(
       consumeChannelAdmissionEvidence(readChannelContextAdmissionEvidence(ctx ?? {})),
     ).toMatchObject({ ingressState: "present", invoker: { state: "present", kind: "person" } });
@@ -423,6 +422,25 @@ describe("slack slash command session metadata", () => {
     setRuntimeConfigSnapshot(disabled, disabled);
     await run();
     expect(dispatchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("leaves the main route to reply setup for the pinned owner's DM command", async () => {
+    const { turnPlanMock } = getSlackSlashMocks();
+    const harness = createPolicyHarness({
+      channelId: "D123",
+      channelName: "directmessage",
+      allowFrom: ["U1"],
+      resolveChannelName: async () => ({ name: "directmessage", type: "im" }),
+    });
+    resolveAgentRouteMock.mockReturnValue({
+      agentId: "main",
+      accountId: "acct",
+      sessionKey: "agent:main:main",
+      mainSessionKey: "agent:main:main",
+    });
+    await registerAndRunPolicySlash(harness);
+    expect(firstDispatchArg().ctx?.CommandTargetSessionKey).toBe("agent:main:main");
+    expect(turnPlanMock.mock.calls[0]?.[0].record).toBeUndefined();
   });
 
   it("partitions Enterprise Grid slash sessions and replies by event team", async () => {

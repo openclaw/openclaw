@@ -11,7 +11,6 @@ it("lets the session owner restore its removed worktree and refuses other member
 }) => {
   await withMatrixGateway(signal, true, async ({ admin, connect }) => {
     const owner = (await connect("creator", [...memberScopes])).client;
-    // A member whose role may write other people's sessions is still not this session's owner.
     const other = (await connect("team-write", [...memberScopes])).client;
     const created = await owner.request<{ key: string; worktree: { id: string; path: string } }>(
       "sessions.create",
@@ -35,12 +34,8 @@ it("lets the session owner restore its removed worktree and refuses other member
     expect(await admin.request("worktrees.restore", { id })).toMatchObject({ id, path });
     await fs.access(path);
 
-    // Missing registry row: the owner can still restore a fresh checkout via sessionKey,
-    // while another member is refused with the same next-step guidance.
     const repo = await git(path, "rev-parse", "--path-format=absolute", "--git-common-dir");
     await git(repo, "worktree", "remove", "--", path);
-    // Earlier ordinary restores may retain their prior snapshot. Simulate a checkout
-    // without a recovery point by removing the fixture's own ref, not user state.
     const saved = await git(
       repo,
       "for-each-ref",

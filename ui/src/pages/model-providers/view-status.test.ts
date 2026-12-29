@@ -25,6 +25,15 @@ it("uses the scoped check outcome without hiding catalog or account problems", (
   };
   mount({ ...viewProps, probeResults: { openai: partial } }, container);
   expect(status()).toBe("Access verified with warnings");
+  const mixed = {
+    ...partial,
+    results: [
+      { label: "Chat", status: "ok" as const },
+      { label: "Audio", status: "skipped" as const },
+    ],
+  };
+  mount({ ...viewProps, probeResults: { openai: mixed } }, container);
+  expect(status()).toBe("Ready");
   for (const [catalogStatus, label] of [
     ["auth-rejected", "Can’t access the provider’s model list"],
     ["unavailable", "Models unavailable"],
@@ -59,29 +68,45 @@ it("preserves setup status when a probe has no model to check", () => {
   );
 });
 
-it("labels a single measured account when per-login limits are unavailable", () => {
-  const profile = { profileId: "openai:first", type: "oauth" as const, status: "ok" as const };
-  const base = card({
-    apiKey: undefined,
-    auth: { kind: "ok" },
-    catalogStatus: "ready",
-    usage: {
-      provider: "openai",
-      displayName: "OpenAI",
-      windows: [{ label: "Week", usedPercent: 100 }],
-    },
-  });
-  const view = (profiles: (typeof profile)[]) => props({ cards: [{ ...base, profiles }] });
-  const container = mount(view([profile, { ...profile, profileId: "openai:second" }]));
-  container.querySelector<HTMLButtonElement>(".provider-row__summary")!.click();
-  flush();
-  expect(text(container.querySelector(".provider-row__limits-pane"))).toContain(
-    "Limits for one account",
-  );
-  expect(text(container.querySelector(".provider-row__summary"))).not.toContain("0% left");
-  mount(view([profile]), container);
-  expect(text(container.querySelector(".provider-row__summary"))).toContain("Week 0% left");
-});
+it.each([
+  ["openai", true],
+  ["google", true],
+  ["google", false],
+] as const)(
+  "labels one measured %s account when per-login limits are unavailable (admin %s)",
+  (provider, admin) => {
+    const profile = {
+      profileId: `${provider}:first`,
+      ...(admin ? { accountUsage: true as const } : {}),
+      type: "oauth" as const,
+      status: "ok" as const,
+    };
+    const base = card({
+      id: provider,
+      credentialProviderIds: [provider],
+      apiKey: undefined,
+      auth: { kind: "ok" },
+      catalogStatus: "ready",
+      usage: {
+        provider,
+        displayName: provider,
+        ...(admin ? {} : { usageSource: "profile" as const }),
+        windows: [{ label: "Week", usedPercent: 100 }],
+      },
+    });
+    const view = (profiles: (typeof profile)[]) =>
+      props({ canViewProfiles: admin, cards: [{ ...base, profiles }] });
+    const container = mount(view([profile, { ...profile, profileId: `${provider}:second` }]));
+    container.querySelector<HTMLButtonElement>(".provider-row__summary")!.click();
+    flush();
+    expect(text(container.querySelector(".provider-row__limits-pane"))).toContain(
+      "Limits for one account",
+    );
+    expect(text(container.querySelector(".provider-row__summary"))).not.toContain("0% left");
+    mount(view([profile]), container);
+    expect(text(container.querySelector(".provider-row__summary"))).toContain("Week 0% left");
+  },
+);
 
 it.each([true, false])(
   "shows a plan-only sample for one account, not the whole provider (profiles visible: %s)",
@@ -105,6 +130,37 @@ it.each([true, false])(
   },
 );
 
+it("keeps an unattributed host balance separate from a saved key", async () => {
+  const provider = "deepseek";
+  const usage = (amount: number) => ({
+    provider,
+    displayName: "DeepSeek",
+    windows: [],
+    billing: [{ type: "balance" as const, amount, unit: "USD" }],
+  });
+  const client = createTestGatewayClient(() => ({ providers: [usage(26)] }));
+  const container = mount(
+    props({
+      cards: [
+        card({
+          id: provider,
+          apiKey: { source: "env", shadowedByProfiles: true },
+          profiles: [{ profileId: "saved", type: "api_key", status: "static", accountUsage: true }],
+          usage: usage(87),
+        }),
+      ],
+      accountUsage: () => ({ client, agentId: "main", method: "usage.account", revision: 0 }),
+    }),
+  );
+  container.querySelector<HTMLButtonElement>(".provider-row__summary")!.click();
+  await waitForSolid(() =>
+    expect(text(container.querySelector(".model-providers__account-limits"))).toContain("$26.00"),
+  );
+  expect(text(container.querySelector(".provider-row__limits-pane"))).toMatch(
+    /Limits for one account.*\$87.00/u,
+  );
+});
+
 it("uses the scoped quota once for a single login, retaining the collapsed summary", async () => {
   const profiles = [{ profileId: "openai:first", type: "oauth" as const, status: "ok" as const }];
   const usage = {
@@ -120,7 +176,7 @@ it("uses the scoped quota once for a single login, retaining the collapsed summa
     cards: [
       card({ apiKey: undefined, profiles, usage, catalogStatus: "ready", auth: { kind: "ok" } }),
     ],
-    accountUsage: { client, agentId: "main", revision: 0 },
+    accountUsage: () => ({ client, agentId: "main", method: "codex.accountUsage", revision: 0 }),
   });
   const container = mount(view);
   const summary = container.querySelector<HTMLButtonElement>(".provider-row__summary")!;
@@ -135,7 +191,6 @@ it("uses the scoped quota once for a single login, retaining the collapsed summa
   expect(text(summary)).not.toContain("Week 0% left");
   expect(text(container.querySelector(".model-providers__account-limits"))).toContain("Pro");
 
-  // A provider-level Admin API spend snapshot isn't a duplicate of the login quota.
   mount(
     {
       ...view,
@@ -211,7 +266,6 @@ it("reports nonrenewable OAuth expiry even when the catalog accepted the account
     container,
   );
   expect(status()).toBe("Expired");
-  // A refresh in progress settles on its own; the row keeps its catalog evidence.
   mount(
     {
       ...viewProps,
@@ -244,7 +298,6 @@ it("reports nonrenewable OAuth expiry even when the catalog accepted the account
     container,
   );
   expect(status()).toBe("Expiring");
-  // Inventory can include an excluded unusable account; the Gateway rollup owns selection.
   mount(
     {
       ...viewProps,
@@ -308,7 +361,7 @@ it("does not prescribe OAuth sign-in for a rejected API key with excluded OAuth 
 
 it.each([
   ["missing_credential", "A credential needs attention"],
-  ["refresh_failed", "Sign-in expired"],
+  ["refresh_failed", "Access unconfirmed"],
   ["expired", "Refreshing"],
 ] as const)(
   "preserves selected static-token expiry beside an excluded OAuth %s reason",
@@ -369,14 +422,13 @@ it("keeps one signal per state: the row speaks for an only account, not beside o
 
   const healthy = { profileId: "example:healthy", type: "oauth" as const, status: "ok" as const };
   const several = mount(props({ cards: [card({ ...rejected, profiles: [healthy, failing] })] }));
-  expect(accountStatus(failing.profileId, several)).toBe("Sign-in expired");
+  expect(accountStatus(failing.profileId, several)).toBe("Access unconfirmed");
   expect(accountStatus(healthy.profileId, several)).toBe("");
 
-  // A key could be what was rejected, so the account can't be assumed to be the cause.
   const besideKey = mount(
     props({ cards: [card({ ...rejected, apiKey: { source: "config" }, profiles: [failing] })] }),
   );
-  expect(accountStatus(failing.profileId, besideKey)).toBe("Sign-in expired");
+  expect(accountStatus(failing.profileId, besideKey)).toBe("Access unconfirmed");
 });
 
 it("counts a provider's only unavailable model in the singular", () => {

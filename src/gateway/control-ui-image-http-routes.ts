@@ -2,7 +2,6 @@ import { createLazyRuntimeNamedExport } from "../shared/lazy-runtime.js";
 import { parseControlUiUserAvatarPath } from "./control-ui-contract.js";
 import { parseControlUiUserBackgroundPath } from "./control-ui-user-background-route.js";
 
-/** Resource owners stay lazy until their authenticated image route is requested. */
 export const CONTROL_UI_IMAGE_HTTP_ROUTES = [
   [
     ["providerIcon"],
@@ -48,7 +47,6 @@ export const CONTROL_UI_IMAGE_HTTP_ROUTES = [
   ],
 ] as const;
 
-/** Personal images use their private authenticated owners even without dashboard hosting. */
 export const CONTROL_UI_USER_IMAGE_HTTP_ROUTES = [
   [
     parseControlUiUserBackgroundPath,

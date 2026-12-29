@@ -22,7 +22,6 @@ type Slot = {
 const slots = new Map<string, Slot>();
 const tickets = new Map<string, Slot>();
 
-/** The authenticated RPC reserves bytes for a single send. A ticket can PUT, never read or claim. */
 export function reserveChatVideo(
   client: GatewayClient | null,
   binding: Binding,
@@ -158,7 +157,6 @@ export async function receiveChatVideo(
   return true;
 }
 
-/** Called only after the normal chat send has been admitted. Transfer cleanup to that turn. */
 export function claimChatVideo(
   client: GatewayClient | null | undefined,
   binding: Binding,

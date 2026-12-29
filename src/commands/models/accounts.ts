@@ -20,6 +20,7 @@ import {
   PROTOCOL_VERSION,
 } from "../../../packages/gateway-protocol/src/version.js";
 import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
+import { formatRecoveryCommand } from "../../cli/command-format.js";
 import { resolveGatewayLocalPortOverride } from "../../cli/gateway-port-option.js";
 import { resolveGatewayAuthOptions } from "../../cli/gateway-secret-options.js";
 import { parseTimeoutMsWithFallback } from "../../cli/parse-timeout.js";
@@ -121,8 +122,6 @@ async function connectAccount(
   runtime: RuntimeEnv,
 ): Promise<UsersAuthConnectStatusResult> {
   signal.throwIfAborted();
-  // Consume start's bounded response even after Ctrl-C so cancellation can
-  // retire the exact operation instead of leaving an unknown id on the Gateway.
   const started = await client.request<UsersAuthConnectStartResult>(
     "users.authConnect.start",
     start,
@@ -175,8 +174,6 @@ async function connectAccount(
           ),
         };
       }
-      // Status polling continues while input is open. RPCs remain serial so a
-      // late poll cannot overwrite an answered step or terminal result.
       const tick = new AbortController();
       let answer: { value: unknown } | { error: unknown } | undefined;
       try {
@@ -211,8 +208,6 @@ async function connectAccount(
     await retirePrompt();
     let cancelled: UsersAuthConnectStatusResult;
     try {
-      // Keep the initiating socket until cancellation is acknowledged; the
-      // cancelled prompt signal must not abort this bounded request.
       cancelled = await client.request<UsersAuthConnectStatusResult>(
         "users.authConnect.cancel",
         params,
@@ -246,7 +241,8 @@ export async function modelsAccountsListCommand(
   options: ModelsAccountsOptions & { cursor?: string },
   runtime: RuntimeEnv,
 ): Promise<void> {
-  await withModelsAccountsGateway(options, "read", runtime, async ({ client, signal }) => {
+  await withModelsAccountsGateway(options, "read", runtime, async (gateway) => {
+    const { client, signal, localPortOverride: port } = gateway;
     const result = await client.request<UsersListModelAccountsResult>(
       "users.listModelAccounts",
       options.cursor ? { cursor: options.cursor } : {},
@@ -256,9 +252,15 @@ export async function modelsAccountsListCommand(
       writeRuntimeJson(runtime, result);
       return;
     }
+    const reuseOptions = options.url || options.tokenFile || options.passwordFile;
+    const target = port === undefined ? "" : ` --port ${port}`;
     runtime.log("Personal model accounts:");
     if (result.accounts.length === 0) {
-      runtime.log("No saved accounts on this page. Use `openclaw models accounts login`.");
+      runtime.log(
+        reuseOptions
+          ? "No saved accounts on this page. Use `models accounts login` with the same Gateway options."
+          : `No saved accounts on this page. Use \`${formatRecoveryCommand(`openclaw models accounts login${target}`)}\`.`,
+      );
     }
     for (const account of result.accounts) {
       runtime.log(
@@ -267,8 +269,11 @@ export async function modelsAccountsListCommand(
     }
     runtime.log(SESSION_DEFAULT_NOTE);
     if (result.nextCursor) {
+      const cursor = sanitizeTerminalText(result.nextCursor);
       runtime.log(
-        `Next page: openclaw models accounts list --cursor ${sanitizeTerminalText(result.nextCursor)}`,
+        reuseOptions
+          ? `Next page: repeat the same command with --cursor ${cursor} instead of any previous cursor.`
+          : `Next page: ${formatRecoveryCommand(`openclaw models accounts list${target}`)} --cursor ${cursor}`,
       );
     }
   });
@@ -303,8 +308,6 @@ export async function modelsAccountsLoginCommand(
           options.provider,
           prompter,
         );
-        // `--method device-code` (documented through v2026.11.6) names the declared device-code
-        // sign-in, which the catalog lists under its own id; the Gateway resolves the alias.
         const method =
           options.method?.trim() === "device-code" &&
           !provider.methods.some((entry) => entry.id === "device-code")
@@ -399,6 +402,7 @@ type ModelsAccountsGatewayOptions = {
 };
 
 type ModelsAccountsGatewayContext = {
+  localPortOverride?: number;
   client: GatewayClient;
   signal: AbortSignal;
   profile: UsersSelfResult["profile"];
@@ -469,7 +473,6 @@ async function withModelsAccountsGateway<T>(
           : error,
       ),
     onClose: () => {
-      // A personal connect belongs to this socket; never move it to a reconnect.
       fail(new Error("Gateway connection closed. Re-run the personal-account command."));
     },
   });
@@ -521,8 +524,6 @@ async function withModelsAccountsGateway<T>(
       }
       throw error;
     }
-    // Identity lookup can await provider verification; cancellation must still
-    // retire this socket before a provider login or account mutation starts.
     lifetime.signal.throwIfAborted();
     const person =
       profile.displayName?.trim() ||
@@ -530,7 +531,7 @@ async function withModelsAccountsGateway<T>(
       profile.githubIdentity?.login ||
       profile.id;
     runtime.error(`Person: ${sanitizeTerminalText(person)}`);
-    return await run({ client, signal: lifetime.signal, profile });
+    return await run({ client, signal: lifetime.signal, profile, localPortOverride });
   } finally {
     clearTimeout(timer);
     process.off("SIGINT", cancel);

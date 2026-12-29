@@ -2,17 +2,34 @@ import type { Model } from "@openclaw/llm-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { configureAiTransportHost, getAiTransportHost } from "../host.js";
 import { makeStallingStream } from "../providers/provider-stream.test-support.js";
+import { projectProviderError } from "../utils/provider-error.js";
+import { linkProviderFailure } from "../utils/provider-failure.js";
 import { createOpenAIResponsesAssistantOutput } from "./openai-responses-replay-internal.js";
 import {
   assignTransportErrorDetails,
+  failTransportStream,
   iterateModelStream,
   iterateSseFrames,
   notifyProviderHttpMetadata,
   notifyProviderHttpResponse,
+  notifyProviderStreamOpened,
   parseTerminalToolCallArguments as parseArguments,
   withProviderAcceptanceObserver,
   withProviderResponseHook,
 } from "./transport-stream-shared.js";
+
+it("keeps the provider wait when a projected transport failure is replayed", () => {
+  const output = createOpenAIResponsesAssistantOutput(model);
+  failTransportStream({
+    stream: { push: () => undefined, end: () => undefined },
+    output,
+    error: Object.assign(new Error("Synthetic unavailable"), { status: 503 }),
+    retryAfterMs: 2000,
+  });
+  expect(output.retryAfterMs).toBe(2000);
+  const replay = linkProviderFailure(new Error(output.errorMessage), output);
+  expect(projectProviderError(replay).retryAfterMs).toBe(2000);
+});
 
 const REPAIR = { repairStringLiterals: true } as const;
 const initialHost = getAiTransportHost();
@@ -103,35 +120,45 @@ function captureError(run: () => unknown): Error & { errorCode?: string; errorBo
 }
 
 it("repairs invalid escapes by preserving the backslash the model meant", () => {
-  // JS string is: {"command":"grep -E \d+ file"} — an unescaped regex backslash.
   expect(parseArguments('{"command":"grep -E \\d+ file"}', undefined, REPAIR)).toEqual({
     command: "grep -E \\d+ file",
   });
 });
 
-it.each([
-  null,
-  // Never turn a truncated command into a shorter executable command.
-  '{"command":"rm -rf /srv/app/tmp/bu',
-])("rejects non-object or malformed terminal input %# without exposing it", (value) => {
-  for (const options of [undefined, REPAIR]) {
-    const thrown = captureError(() => parseArguments(value, undefined, options));
-    const diagnostics = {
-      code: "malformed_tool_call_arguments",
-      argumentChars: value?.length ?? 0,
-      argumentHash: value === null ? "" : expect.stringMatching(/^[0-9a-z]+$/),
-      repairAttempted: options === REPAIR && typeof value === "string",
-    };
-    expect(thrown).toMatchObject({
-      message: "Provider completed tool call with malformed JSON arguments",
-      errorCode: "malformed_tool_call_arguments",
-    });
-    expect(thrown.cause).toEqual(diagnostics);
-    expect(JSON.parse(thrown.errorBody ?? "{}")).toEqual(diagnostics);
-    const surfaced = `${String(thrown)}${JSON.stringify(thrown.cause ?? null)}${thrown.errorBody ?? ""}`;
-    expect(surfaced).not.toContain("rm -rf");
-  }
+it.each([null, '{"command":"rm -rf /srv/app/tmp/bu'])(
+  "rejects non-object or malformed terminal input %# without exposing it",
+  (value) => {
+    for (const options of [undefined, REPAIR]) {
+      const thrown = captureError(() => parseArguments(value, undefined, options));
+      const diagnostics = {
+        code: "malformed_tool_call_arguments",
+        argumentChars: value?.length ?? 0,
+        argumentHash: value === null ? "" : expect.stringMatching(/^[0-9a-z]+$/),
+        repairAttempted: options === REPAIR && typeof value === "string",
+      };
+      expect(thrown).toMatchObject({
+        message: "Provider completed tool call with malformed JSON arguments",
+        errorCode: "malformed_tool_call_arguments",
+      });
+      expect(thrown.cause).toEqual(diagnostics);
+      expect(JSON.parse(thrown.errorBody ?? "{}")).toEqual(diagnostics);
+      const surfaced = `${String(thrown)}${JSON.stringify(thrown.cause ?? null)}${thrown.errorBody ?? ""}`;
+      expect(surfaced).not.toContain("rm -rf");
+    }
+  },
+);
+it("joins async stream acceptance without treating synchronous results as promises", async () => {
+  const calls: string[] = [];
+  const previous = withProviderAcceptanceObserver({}, () => calls.push("previous"));
+  const saved = withProviderAcceptanceObserver(previous, async () => {
+    await Promise.resolve();
+    calls.push("saved");
+  });
+  const options = withProviderAcceptanceObserver(saved, () => calls.push("opened"));
+  await notifyProviderStreamOpened({ options, cancelStream: vi.fn() });
+  expect(calls).toEqual(["opened", "saved", "previous"]);
 });
+
 it("does not wait for unread response cancellation after the observer fails", async () => {
   const hookError = new Error("acceptance failed");
   const { promise: cancelStarted, resolve: markCancelStarted } = Promise.withResolvers<void>();
@@ -335,7 +362,6 @@ describe("model stream cooperative scheduler", { concurrent: false }, () => {
     await expect(stream.next()).resolves.toEqual({ done: false, value: "first" });
     now = 6;
     const second = stream.next();
-    // Let the upstream read reach admission without advancing the shared timer.
     await Promise.resolve();
     await Promise.resolve();
     let delivered = false;
@@ -347,7 +373,6 @@ describe("model stream cooperative scheduler", { concurrent: false }, () => {
     now = 25;
     await vi.runOnlyPendingTimersAsync();
     await expect(second).resolves.toEqual({ done: false, value: "second" });
-    // Waiting for the loop must not consume the newly available work budget.
     await expect(stream.next()).resolves.toEqual({ done: false, value: "third" });
     await stream.return(undefined);
   });
@@ -410,7 +435,6 @@ describe("SSE pending limits", () => {
               }
               return result;
             })();
-            // An incomplete delimiter counts toward the pending limit, as before.
             if (allowed < max || (allowed === max && ending)) {
               await expect(frames).rejects.toThrow("fixture limit");
             } else {

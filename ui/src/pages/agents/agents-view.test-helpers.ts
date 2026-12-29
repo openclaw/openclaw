@@ -37,6 +37,7 @@ export function createAgentViewTestProps(
     chatModelCatalogRead: null,
     agentFilesLoading: false,
     agentFileRead: null,
+    agentFileRestoring: null,
     agentFileOutcome: null,
     agentFilesList: null,
     agentFileActive: null,
@@ -115,6 +116,7 @@ export function createAgentViewTestProps(
     },
     agentFiles: {
       listRead: null,
+      listLoading: false,
       ...inertAgentFileControls,
     },
     agentIdentityById: {},
@@ -165,6 +167,7 @@ export function createAgentViewTestProps(
       runtimeSessionMatchesSelectedAgent: false,
       onProfileChange: () => undefined,
       onOverridesChange: () => undefined,
+      onMachinesChange: () => true,
     },
     pinnedAgentIds: [],
     onRefresh: () => undefined,

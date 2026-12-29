@@ -1,4 +1,3 @@
-/** Trusted turn-level model-call diagnostics for the Claude Code CLI runtime. */
 import crypto from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
@@ -29,8 +28,6 @@ const FALLBACK_RESPONSE_RESERVE_BYTES = 16 * 1024;
 const MAX_CAPTURED_OUTPUT_MESSAGES = 200;
 const MAX_CAPTURED_OUTPUT_BLOCKS = 200;
 const TRUNCATED_CONTENT_SUFFIX = "...(truncated)";
-// One maximal tool-call block per envelope plus stopReason is the largest
-// structure possible under the shared 200-envelope/item caps.
 const MAX_CAPTURED_OUTPUT_STRUCTURE_BYTES = Buffer.byteLength(
   JSON.stringify(
     Array.from({ length: MAX_CAPTURED_OUTPUT_MESSAGES }, () => ({
@@ -110,8 +107,6 @@ function captureTextWithinBudget(
     budget.truncated = true;
     return undefined;
   }
-  // Escaped UTF-8 needs at least one byte per UTF-16 code unit. A value
-  // longer than the budget cannot fit, so only serialize its bounded prefix.
   if (value.length <= budget.remainingBytes) {
     const valueBytes = serializedStringContentBytes(value);
     if (valueBytes <= budget.remainingBytes) {
@@ -162,9 +157,6 @@ function assistantMessageHasText(message: Pick<ParsedAssistantMessage, "content"
   return message.content.some((block) => block?.type === "text" && block.text.length > 0);
 }
 
-// Claude's assistant envelopes can contain native tool arguments and opaque
-// thinking signatures. Keep only the visible response blocks OpenClaw can
-// represent accurately; external harness tool spans stay metadata-only.
 function parseClaudeAssistantMessage(message: unknown): ParsedAssistantMessage | undefined {
   if (!isRecord(message) || message.content === "") {
     return undefined;
@@ -266,15 +258,12 @@ function usageField(usage: CliUsage | undefined): { usage?: CliUsage } {
   return usage ? { usage } : {};
 }
 
-/** Creates one exactly-once Claude CLI model-call lifecycle for a prepared turn. */
 export function createClaudeCliModelCallDiagnostics(params: {
   context: PreparedCliRunContext;
   prompt: string;
   systemPrompt?: string;
   transport: "paired-node-cli" | "stdio" | "stdio-live";
 }) {
-  // Listener registration is process-stable after plugin startup. This attempt-local
-  // snapshot avoids trace ids, capture buffers, and byte accounting when nobody consumes them.
   if (
     params.context.backendResolved.id !== "claude-cli" ||
     !areDiagnosticsEnabledForProcess() ||
@@ -290,6 +279,9 @@ export function createClaudeCliModelCallDiagnostics(params: {
   const trace = freezeDiagnosticTraceContext(createDiagnosticTraceContextFromActiveScope());
   const baseFields = {
     runId: params.context.params.runId,
+    ...(params.context.params.isolatedCompletionPurpose
+      ? { purpose: params.context.params.isolatedCompletionPurpose }
+      : {}),
     ...(params.context.params.agentId ? { agentId: params.context.params.agentId } : {}),
     callId: `${params.context.params.runId}:claude-cli:${crypto.randomUUID()}`,
     ...(params.context.params.sessionKey ? { sessionKey: params.context.params.sessionKey } : {}),
@@ -326,8 +318,6 @@ export function createClaudeCliModelCallDiagnostics(params: {
       MAX_CAPTURED_OUTPUT_STRUCTURE_BYTES -
       TRUNCATED_CONTENT_SUFFIX_BYTES -
       FALLBACK_RESPONSE_RESERVE_BYTES,
-    // One item stays available for the truncation marker; one more is held
-    // separately for the final visible fallback until normal text arrives.
     remainingItems: MAX_CAPTURED_OUTPUT_BLOCKS - 2,
     fallbackReserveBytes: FALLBACK_RESPONSE_RESERVE_BYTES,
     fallbackReserveItems: 1,
@@ -341,6 +331,7 @@ export function createClaudeCliModelCallDiagnostics(params: {
   let firstCliOutputAt: number | undefined;
   let observedUsage: CliUsage | undefined;
   let observedTerminalUsage: CliUsage | undefined;
+  let readCurrentUsage: (() => CliUsage | undefined) | undefined;
 
   const baseModelContent = (): DiagnosticModelCallContent | undefined => {
     if (!capture.anyModelContent) {
@@ -458,6 +449,9 @@ export function createClaudeCliModelCallDiagnostics(params: {
         capturedAssistantMessages.push(normalized);
       }
     },
+    bindUsageReader: (read: () => CliUsage | undefined): void => {
+      readCurrentUsage = read;
+    },
     observeUsage: (usage: CliUsage, terminal: boolean): void => {
       observedUsage = usage;
       if (terminal) {
@@ -503,7 +497,7 @@ export function createClaudeCliModelCallDiagnostics(params: {
             diagnosticErrorCategory(error),
           ...(failureKind ? { failureKind } : {}),
           ...sizeTimingFields(),
-          ...usageField(observedTerminalUsage ?? observedUsage),
+          ...usageField(readCurrentUsage?.() ?? observedTerminalUsage ?? observedUsage),
         },
         privateData({
           modelContent: completedModelContent(),

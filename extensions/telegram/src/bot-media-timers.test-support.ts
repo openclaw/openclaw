@@ -12,7 +12,6 @@ export async function withTelegramGetFileRetryClock(
   let attempt = 0;
   const getFile = vi.fn(async () => {
     if (attempt === 0) {
-      // Admission stays native; the already-armed getFile deadline must still be cleared.
       vi.useFakeTimers({
         toFake: ["setTimeout", "clearTimeout"],
         shouldClearNativeTimers: true,
@@ -31,7 +30,6 @@ export async function withTelegramGetFileRetryClock(
       if (!shouldAdvance) {
         break;
       }
-      // Ticks consume their range before reporting callback errors; finish the remaining retry.
       await vi.advanceTimersByTimeAsync(delayMs).catch((err: unknown) => clockErrors.push(err));
     }
     await handling;
@@ -40,7 +38,6 @@ export async function withTelegramGetFileRetryClock(
     }
     expect(getFile).toHaveBeenCalledTimes(3);
   } finally {
-    // The handler owns real state work after the last retry and before clock restoration.
     await settled;
     if (attempt > 0) {
       vi.useRealTimers();
@@ -51,7 +48,6 @@ export async function withTelegramGetFileRetryClock(
 export function holdTelegramMediaTimeouts(delayMs: number) {
   return vi.spyOn(globalThis, "setTimeout").mockImplementation((callback, delay, ...args) => {
     const handle = scheduleTimeout(callback, delay, ...args);
-    // Hold media deadlines without changing native worker handles or ref/unref behavior.
     if (delay === delayMs) {
       cancelTimeout(handle);
     }

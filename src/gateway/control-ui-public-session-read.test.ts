@@ -1,8 +1,9 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createNoisyPngBuffer } from "../../test/helpers/image-fixtures.js";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import { createEnteredGate, waitForGate } from "../agents/entered-gate.test-support.js";
 import { createCanvasDocument } from "../canvas/documents.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveDefaultSessionStorePath } from "../config/sessions/paths.js";
@@ -156,7 +157,6 @@ describe("anonymous published session reader", () => {
           if (!result.ok) {
             throw new Error("Reply reset did not commit");
           }
-          // The next reply write must not restore a grant from its returned snapshot.
           await upsertSessionEntryCore(locator, result.sessionEntry);
         } else if (writer === "batched") {
           await applySessionEntryLifecycleMutation({
@@ -174,7 +174,6 @@ describe("anonymous published session reader", () => {
             buildNextEntry: ({ currentEntry }) =>
               writer === "unchanged" ? expectDefined(currentEntry, "unchanged session") : entry,
           });
-          // A caller merging the reset receipt into its snapshot must keep the clear.
           await upsertSessionEntryCore(locator, { ...previous, ...result.nextEntry });
         }
         await currentProjection().ensureMaterialized();
@@ -541,8 +540,7 @@ describe("anonymous published session reader", () => {
     async (action, { signal }) => {
       await withPublicTestState(async () => {
         await seed(["Must not escape after closure"]);
-        const membershipRead = Promise.withResolvers<void>();
-        const releaseMembership = Promise.withResolvers<void>();
+        const membershipGate = createEnteredGate();
         const revalidation = Promise.withResolvers<void>();
         let holdMembership = false;
         let historyReturned = false;
@@ -555,8 +553,7 @@ describe("anonymous published session reader", () => {
               readers.readMembershipFacts = async (...input) => {
                 const result = await readMembership.call(readers, ...input);
                 if (holdMembership) {
-                  membershipRead.resolve();
-                  await withinTest(releaseMembership.promise, signal);
+                  await withinTest(membershipGate.hold(), signal);
                 }
                 return result;
               };
@@ -590,14 +587,12 @@ describe("anonymous published session reader", () => {
               { workerGuard: {} },
             );
             if (holdMembership) {
-              // Complete metadata receipts stay ready; explicit invalidation requires reconciliation.
               sessionChanges.emit({
                 agentId: locator.agentId,
                 sessionKey: locator.sessionKey,
                 factsInvalidated: "category",
               });
-              // Hold the real worker result before the projection accepts it.
-              await withinTest(membershipRead.promise, signal);
+              await withinTest(membershipGate.entered, signal);
               expect(currentProjection().sharingTargetState(rowQuery).status).toBe("pending");
             }
             historyReturned = true;
@@ -607,15 +602,13 @@ describe("anonymous published session reader", () => {
         const reading = readPublicSessionShare(cfg, locator);
         try {
           if (action === "metadata") {
-            await withinTest(
-              awaitGateBeforeSettlement(
-                revalidation.promise,
-                reading,
-                "Public session read settled before rejoining invalidated membership",
-              ),
+            await waitForGate(
+              revalidation.promise,
+              reading,
+              "Public session read settled before rejoining invalidated membership",
               signal,
             );
-            releaseMembership.resolve();
+            membershipGate.release();
           }
           const result = await reading;
           if (action === "metadata") {
@@ -629,7 +622,7 @@ describe("anonymous published session reader", () => {
             expect(loadSessionEntry(locator)?.publicShare).toBeUndefined();
           }
         } finally {
-          releaseMembership.resolve();
+          membershipGate.release();
           await Promise.allSettled([reading]);
         }
       });

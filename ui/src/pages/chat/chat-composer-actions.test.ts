@@ -1,10 +1,14 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { t } from "../../i18n/index.ts";
-import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
-import { waitForSolid } from "../../test-helpers/solid-settle.ts";
+import {
+  createGatewayRequestMock,
+  createTestGatewayClient,
+} from "../../test-helpers/gateway-client.ts";
+import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { requestChatAbort } from "./chat-abort-request.ts";
 import {
   findComposerButton as button,
   findPrimaryButton as primaryButton,
@@ -12,6 +16,8 @@ import {
   resetComposerFixture,
   renderComposerInto,
 } from "./chat-composer.test-support.ts";
+import { createAttachmentDraft } from "./components/chat-attachment-preparation.test-support.ts";
+import { appendChatAttachmentFiles } from "./components/chat-attachments.ts";
 import { getChatComposerState } from "./components/chat-composer-state.ts";
 import type { ChatComposerProps } from "./components/chat-composer-types.ts";
 import { placeComposerDictation } from "./composer-dictation-session.ts";
@@ -40,6 +46,14 @@ function activeRun(overrides: Partial<ChatComposerProps> = {}): Partial<ChatComp
   return { canAbort: true, onAbort: vi.fn(), ...overrides };
 }
 
+function renderRunShortcut(
+  draft: string,
+  followUpMode: ChatComposerProps["followUpMode"],
+  overrides: Partial<ChatComposerProps> = {},
+) {
+  return renderComposer(activeRun({ draft, followUpMode, sendShortcut: "enter", ...overrides }));
+}
+
 function pressComposerKey(container: Element, key: string, modifiers: KeyboardEventInit = {}) {
   const event = new KeyboardEvent("keydown", {
     bubbles: true,
@@ -66,12 +80,7 @@ describe("renderChatComposer controls", () => {
     "uses compact non-Mac alternate-send hints on %s",
     (platform) => {
       vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
-      const { container } = renderComposer({
-        ...activeRun(),
-        draft: "Follow up",
-        followUpMode: "steer",
-        sendShortcut: "enter",
-      });
+      const { container } = renderRunShortcut("Follow up", "steer");
       const hints = Array.from(container.querySelectorAll("kbd"), (key) => key.textContent);
       expect(hints).toContain(platform === "MacIntel" ? "⌘/Ctrl+Enter" : "CtrlEnter");
     },
@@ -108,78 +117,96 @@ describe("renderChatComposer controls", () => {
     expect(textarea(container).value).toBe(overrides.draft);
   });
 
-  it("sends an Enter made while the session loads once the composer is ready", async () => {
-    const loading = {
-      draft: "Ship it",
-      canCompose: true,
-      canSend: false,
-      submitPending: true,
-      submitDisabledReason: "Loading conversation…",
-    };
-    const { container, props, onSend } = renderComposer(loading);
-    expect(pressComposerEnter(container).defaultPrevented).toBe(true);
-    await waitForSolid(() =>
-      expect(query(container, ".agent-chat__input--submit-queued")).not.toBeNull(),
-    );
-    expect(onSend).not.toHaveBeenCalled();
-    expect(textarea(container).value).toBe("Ship it");
+  it.each(["unchanged", "edited"])(
+    "handles queued Enter when the draft is %s before readiness",
+    async (state) => {
+      const { container, props, onSend } = renderComposer({
+        draft: "Ship it",
+        canCompose: true,
+        canSend: false,
+        submitPending: true,
+        submitDisabledReason: "Loading conversation…",
+      });
+      const queuedInput = () => query(container, ".agent-chat__input--submit-queued");
+      expect(pressComposerEnter(container).defaultPrevented).toBe(true);
+      await waitForSolid(() => expect(queuedInput()).not.toBeNull());
+      expect(onSend).not.toHaveBeenCalled();
+      expect(textarea(container).value).toBe("Ship it");
 
-    renderComposerInto(container, {
-      ...props,
-      canSend: true,
-      submitPending: false,
-      submitDisabledReason: null,
-    });
-    await waitForSolid(() => expect(onSend).toHaveBeenCalledOnce());
-    expect(query(container, ".agent-chat__input--submit-queued")).toBeNull();
-  });
+      if (state === "edited") {
+        props.draft = "Second thought";
+        renderComposerInto(container, props);
+      }
+      renderComposerInto(container, {
+        ...props,
+        canSend: true,
+        submitPending: false,
+        submitDisabledReason: null,
+      });
+      await waitForSolid(() => expect(queuedInput()).toBeNull());
+      expect(onSend).toHaveBeenCalledTimes(state === "unchanged" ? 1 : 0);
+    },
+  );
 
-  it("withdraws a queued Enter when the draft changes before the session is ready", async () => {
-    const { container, props, onSend } = renderComposer({
-      draft: "First thought",
-      canCompose: true,
-      canSend: false,
-      submitPending: true,
-      submitDisabledReason: "Loading conversation…",
-    });
-    pressComposerEnter(container);
-    renderComposerInto(container, { ...props, draft: "Second thought" });
-    renderComposerInto(container, {
-      ...props,
-      draft: "Second thought",
-      canSend: true,
-      submitPending: false,
-      submitDisabledReason: null,
-    });
-    await waitForSolid(() =>
-      expect(query(container, ".agent-chat__input--submit-queued")).toBeNull(),
-    );
-    expect(onSend).not.toHaveBeenCalled();
-  });
-
-  it("keeps desktop and mobile Stop available with a pending attachment", () => {
-    const onAbort = vi.fn();
-    const onTypingChange = vi.fn();
-    const { container, props, onSend, onDraftChange } = renderComposer({
-      canAbort: true,
-      canCompose: true,
-      draft: "Keep this draft",
-      onAbort,
-      onTypingChange,
-      pendingAttachmentReads: 1,
-    });
-    const stop = primaryButton(container);
-
+  function clickStop(container: Element, position: "primary" | "secondary") {
+    const stop = button(container, t("chat.runControls.stop"));
+    expect(stop === primaryButton(container)).toBe(position === "primary");
     expect(stop.disabled).toBe(false);
-    expect(stop.getAttribute("aria-label")).toBe(t("chat.runControls.stop"));
     expect(container.querySelectorAll(".chat-desktop-primary-action")).toHaveLength(1);
     expect(container.querySelectorAll(".chat-send-btn--stop")).toHaveLength(1);
     stop.click();
+  }
+
+  it.each([
+    { draft: "", sending: false },
+    { draft: "", sending: true },
+    { draft: "Keep this draft", sending: false },
+  ])("keeps Stop separate while a photo loads ($draft, $sending)", async ({ draft, sending }) => {
+    await import("./components/chat-attachment-preview-strip.tsx");
+    vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementation(() => {});
+    const limits = { maxBytes: 1024, maxImageBytes: 1024, maxBatchBytes: 1024 };
+    const photo = createAttachmentDraft(limits);
+    onTestFinished(photo.dispose);
+    const file = new File(["image"], "photo.png", { type: "image/png" });
+    appendChatAttachmentFiles([file], photo.props);
+    const onAbort = vi.fn();
+    const onTypingChange = vi.fn();
+    const { container, props, onSend, onDraftChange } = renderComposer({
+      ...photo.props,
+      canAbort: true,
+      draft,
+      sending,
+      onAbort,
+      onTypingChange,
+      getPendingAttachmentReads: () => photo.reads.pendingReads,
+    });
+    const tile = () => container.querySelector('[data-state="reading"]');
+    await waitForSolid(() => expect(tile()).not.toBeNull());
+    expect(photo.attachments()).toHaveLength(0);
+    const send = primaryButton(container);
+    send.click();
+    expect(onAbort).not.toHaveBeenCalled();
+    expect(send).toBe(query(container, ".chat-send-btn--send"));
+    expect(send.disabled).toBe(true);
+    expect(send.getAttribute("aria-busy")).toBe("true");
+    clickStop(container, "secondary");
     expect(onAbort).toHaveBeenCalledOnce();
     for (const callback of [onSend, onDraftChange, onTypingChange]) {
       expect(callback).not.toHaveBeenCalled();
     }
-    expect(textarea(container).value).toBe(props.draft);
+    expect(textarea(container).value).toBe(draft);
+    expect(photo.reads.pendingReads).toBe(1);
+    expect(tile()).not.toBeNull();
+    button(container, "Remove photo.png").click();
+    expect(photo.reads.pendingReads).toBe(0);
+    renderComposerInto(container, { ...props, draft: "" });
+    expect(tile()).toBeNull();
+    clickStop(container, "primary");
+    expect(onAbort).toHaveBeenCalledTimes(2);
+    expect(onSend).not.toHaveBeenCalled();
+    expect(onDraftChange).not.toHaveBeenCalled();
+    expect(onTypingChange).not.toHaveBeenCalled();
+    expect(textarea(container).value).toBe("");
   });
 
   function renderDictatingComposer({
@@ -209,7 +236,6 @@ describe("renderChatComposer controls", () => {
     const locked = vi.spyOn(dictation, "locksComposer", "get").mockReturnValue(true);
     vi.spyOn(dictation, "finalizing", "get").mockReturnValue(finalizing);
     const finishForSend = vi.spyOn(dictation, "finishForSend").mockResolvedValue(true);
-    // Commits arrive only after the capture module, which places transcripts, has loaded.
     vi.spyOn(dictation, "placeTranscript").mockImplementation(placeComposerDictation);
     const update = vi.spyOn(dictation, "update");
     renderComposerInto(container, props);
@@ -261,7 +287,7 @@ describe("renderChatComposer controls", () => {
     }
   });
 
-  it("toggles Talk separately from dictation without submitting a message", async () => {
+  async function renderTalkComposer(overrides: Partial<ChatComposerProps> = {}) {
     const request = vi.fn().mockResolvedValue({
       realtime: { ready: true, providers: [] },
       transcription: { ready: true, providers: [] },
@@ -270,8 +296,16 @@ describe("renderChatComposer controls", () => {
     const view = renderComposer({
       gatewayClient: createTestGatewayClient(request),
       onToggleRealtimeTalk,
+      ...overrides,
     });
-    const { container, props } = view;
+    await vi.waitFor(() =>
+      expect(request).toHaveBeenCalledWith("talk.catalog", { sessionKey: "main" }),
+    );
+    return { ...view, onToggleRealtimeTalk };
+  }
+
+  it("toggles Talk separately from dictation without submitting a message", async () => {
+    const { container, props, onToggleRealtimeTalk } = await renderTalkComposer();
     const talk = await vi.waitFor(() =>
       button(container, t("chat.composer.realtimeTalkCapability")),
     );
@@ -286,36 +320,157 @@ describe("renderChatComposer controls", () => {
   });
 
   it("keeps Stop primary instead of showing the idle Talk button during a run", async () => {
-    const request = vi.fn().mockResolvedValue({
-      realtime: { ready: true },
-      transcription: { ready: true },
-    });
-    const onToggleRealtimeTalk = vi.fn();
-    const { container } = renderComposer(
-      activeRun({ gatewayClient: createTestGatewayClient(request), onToggleRealtimeTalk }),
-    );
-    await vi.waitFor(() =>
-      expect(request).toHaveBeenCalledWith("talk.catalog", { sessionKey: "main" }),
-    );
-
+    const { container } = await renderTalkComposer(activeRun());
     expect(primaryButton(container)).toBe(query(container, ".chat-send-btn--stop"));
     expect(query(container, ".chat-send-btn--talk-idle")).toBeNull();
   });
 
-  it("holds Talk during initial history while preserving draft input and dictation", async () => {
-    const request = vi.fn().mockResolvedValue({
-      realtime: { ready: true },
-      transcription: { ready: true },
+  function clickWith(target: HTMLButtonElement, detail: number) {
+    target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail }));
+  }
+
+  async function sendThenShowStop(sendDetail: number) {
+    const onAbort = vi.fn();
+    const view = renderComposer({ draft: "Which folder is the biggest?" });
+    const send = primaryButton(view.container);
+    expect(send.classList.contains("chat-send-btn--send")).toBe(true);
+    clickWith(send, sendDetail);
+    expect(view.onSend).toHaveBeenCalledOnce();
+
+    Object.assign(view.props, activeRun({ onAbort }), { draft: "" });
+    renderComposerInto(view.container, view.props);
+    const stop = await vi.waitFor(() => {
+      const found = query(view.container, ".chat-send-btn--stop");
+      expect(found).not.toBeNull();
+      return found!;
     });
-    const onToggleRealtimeTalk = vi.fn();
-    const { container } = renderComposer({
-      gatewayClient: createTestGatewayClient(request),
-      onToggleRealtimeTalk,
+    return { onAbort, stop };
+  }
+
+  it("does not cancel the message when Send is double-clicked with the pointer", async () => {
+    let now = 10_000;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      const { onAbort, stop } = await sendThenShowStop(1);
+      now += 300;
+      clickWith(stop, 2);
+      expect(onAbort).not.toHaveBeenCalled();
+
+      now += 450;
+      clickWith(stop, 1);
+      expect(onAbort).toHaveBeenCalledOnce();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("still stops right away when Stop is activated from the keyboard after a pointer Send", async () => {
+    const { onAbort, stop } = await sendThenShowStop(1);
+    clickWith(stop, 0);
+    expect(onAbort).toHaveBeenCalledOnce();
+  });
+
+  it("still stops right away when Send was activated from the keyboard", async () => {
+    const { onAbort, stop } = await sendThenShowStop(0);
+    clickWith(stop, 1);
+    expect(onAbort).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])(
+    "sends new text while the previous message is still being delivered (replying=%s)",
+    (canAbort) => {
+      const view = renderComposer({ sending: true, canAbort, draft: "Next message" });
+      primaryButton(view.container).click();
+      expect(view.onSend).toHaveBeenCalledOnce();
+    },
+  );
+
+  describe.each([
+    { name: "text", draft: "Next message", attachments: [] },
+    {
+      name: "a photo",
+      draft: "",
+      attachments: [{ id: "photo", fileName: "photo.png", mimeType: "image/png" }],
+    },
+  ])("with $name during a run", ({ draft, attachments }) => {
+    function renderFollowUp(overrides: Partial<ChatComposerProps>) {
+      const request = createGatewayRequestMock();
+      const client = createTestGatewayClient(request);
+      const onAbort = vi.fn(() => {
+        void requestChatAbort(client, { sessionKey: "main", runId: "run-1" });
+      });
+      const onAttachmentsChange = vi.fn();
+      const { container, props, onSend } = renderComposer(
+        activeRun({ draft, attachments, onAbort, onAttachmentsChange, ...overrides }),
+      );
+      function expectBlockedSend(reason: string) {
+        const send = primaryButton(container);
+        send.click();
+        expect(onAbort).not.toHaveBeenCalled();
+        expect(onSend).not.toHaveBeenCalled();
+        expect(request).not.toHaveBeenCalled();
+        expect(send).toBe(query(container, ".chat-send-btn--send"));
+        expect(send.disabled).toBe(true);
+        expect(send.getAttribute("aria-label")).toBe(reason);
+        clickStop(container, "secondary");
+        expect(onAbort).toHaveBeenCalledOnce();
+        expect(textarea(container).value).toBe(draft);
+        expect(request).toHaveBeenCalledExactlyOnceWith("chat.abort", {
+          sessionKey: "main",
+          runId: "run-1",
+        });
+        expect(onAttachmentsChange).not.toHaveBeenCalled();
+      }
+      function clearAndStop() {
+        renderComposerInto(container, { ...props, draft: "", attachments: [] });
+        clickStop(container, "primary");
+        expect(onAbort).toHaveBeenCalledTimes(2);
+        expect(request).toHaveBeenCalledTimes(2);
+        expect(onSend).not.toHaveBeenCalled();
+      }
+      return { container, expectBlockedSend, clearAndStop };
+    }
+
+    it("keeps Send disabled while the conversation is unavailable", () => {
+      const reason = t("chat.thread.loading");
+      const view = renderFollowUp({
+        canCompose: true,
+        canSend: false,
+        submitDisabledReason: reason,
+        submitPending: true,
+      });
+      view.expectBlockedSend(reason);
+      view.clearAndStop();
+    });
+
+    it.each([false, true])("disables Send during recall (sending=%s)", async (sending) => {
+      const recall = createDeferred<boolean>();
+      const view = renderFollowUp({ sending, onHistoryKeydown: () => recall.promise });
+      expect(primaryButton(view.container).disabled).toBe(false);
+      expect(query(view.container, ".chat-send-btn--stop")).toBeNull();
+      pressComposerKey(view.container, "ArrowUp");
+      flush();
+      const label = sending ? "chat.composer.sendingMessage" : "chat.runControls.sendMessage";
+      view.expectBlockedSend(t(label));
+      recall.resolve(false);
+      await recall.promise;
+      flush();
+      expect(primaryButton(view.container).disabled).toBe(false);
+      expect(query(view.container, ".chat-send-btn--stop")).toBeNull();
+      view.clearAndStop();
+    });
+  });
+
+  it("keeps a suggestion from being submitted twice", () => {
+    const view = renderComposer({ sending: true, suggestionComposer: true, draft: "Suggestion" });
+    primaryButton(view.container).click();
+    expect(view.onSend).not.toHaveBeenCalled();
+  });
+
+  it("holds Talk during initial history while preserving draft input and dictation", async () => {
+    const { container } = await renderTalkComposer({
       submitDisabledReason: t("chat.thread.loading"),
     });
-    await vi.waitFor(() =>
-      expect(request).toHaveBeenCalledWith("talk.catalog", { sessionKey: "main" }),
-    );
     expect(query(container, ".chat-send-btn--talk-idle")).toBeNull();
     expect(primaryButton(container).disabled).toBe(true);
     expect(button(container, t("chat.composer.dictationCapability")).disabled).toBe(false);
@@ -326,11 +481,12 @@ describe("renderChatComposer controls", () => {
     expect(button(view.container, t("chat.composer.dictationCapability")).disabled).toBe(true);
   });
 
-  it("offers Steer only for eligible queued messages during an active run", async () => {
+  it("allows explicit Steer on paused messages but skips them on empty Enter", async () => {
     const onQueueSteer = vi.fn();
     const { container } = renderComposer({
       ...activeRun(),
       onQueueSteer,
+      pausedQueueIds: new Set(["queued-1", "waiting-idle-1"]),
       queue: [
         queued("queued-1"),
         queued("pending-1", { createdAt: 2, pendingRunId: "run-1" }),
@@ -344,6 +500,8 @@ describe("renderChatComposer controls", () => {
       expect(buttons).toHaveLength(2);
       return buttons;
     });
+    pressComposerEnter(container);
+    expect(onQueueSteer).not.toHaveBeenCalled();
     steer[0]?.click();
     steer[1]?.click();
     expect(onQueueSteer.mock.calls).toEqual([["queued-1"], ["waiting-idle-1"]]);
@@ -355,10 +513,10 @@ describe("renderChatComposer controls", () => {
     const { container, onSend } = renderComposer({
       ...activeRun(),
       onQueueSteer,
+      pausedQueueIds: new Set(["paused"]),
       queue: [
+        queued("paused", { createdAt: 5, sendState: "waiting-idle" }),
         queued("later", { createdAt: 30, sessionKey: "main" }),
-        // Pending rows may omit sessionKey; the Enter path matches the queue
-        // chip's visible surface, so this row stays eligible.
         queued("pending-unscoped", { createdAt: 10 }),
         queued("failed", { createdAt: 2, sessionKey: "main", sendState: "failed" }),
       ],
@@ -384,7 +542,10 @@ describe("renderChatComposer controls", () => {
     expect(onQueueSteer).not.toHaveBeenCalled();
     await vi.dynamicImportSettled();
     await waitForSolid(() => expect(container.querySelector(".chat-queue__item")).not.toBeNull());
-    expect(container.querySelector(".chat-queue__action")).toBeNull();
+    const steer = container.querySelector<HTMLButtonElement>(".chat-queue__steer");
+    expect(steer?.getAttribute("aria-disabled")).toBe("true");
+    steer?.click();
+    expect(onQueueSteer).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -401,12 +562,8 @@ describe("renderChatComposer controls", () => {
     "submits %s as %s with modified Enter",
     (followUpMode, alternateMode, draft, getAttachments, liveDraft) => {
       const onTypingChange = vi.fn();
-      const { container, onSend } = renderComposer({
-        ...activeRun(),
-        draft,
-        followUpMode,
+      const { container, onSend } = renderRunShortcut(draft, followUpMode, {
         getAttachments,
-        sendShortcut: "enter",
         onTypingChange,
       });
       if (liveDraft !== undefined) {
@@ -430,10 +587,7 @@ describe("renderChatComposer controls", () => {
   ] as const)(
     "keeps ordinary send semantics for shortcut=%s mode=%s alt=%s",
     (sendShortcut, followUpMode, altKey) => {
-      const { container, onSend } = renderComposer({
-        ...activeRun(),
-        draft: "Keep the ordinary send path",
-        followUpMode,
+      const { container, onSend } = renderRunShortcut("Keep the ordinary send path", followUpMode, {
         sendShortcut,
       });
 
@@ -444,12 +598,7 @@ describe("renderChatComposer controls", () => {
   );
 
   it("keeps newline keys, including repeats, for enter", () => {
-    const { container, onSend } = renderComposer({
-      ...activeRun(),
-      draft: "Keep editing",
-      followUpMode: "queue",
-      sendShortcut: "enter",
-    });
+    const { container, onSend } = renderRunShortcut("Keep editing", "queue");
 
     for (const repeat of [false, true]) {
       const event = pressComposerEnter(container, {
@@ -468,6 +617,7 @@ describe("renderChatComposer controls", () => {
       [{}, t("chat.runControls.send")],
       [activeRun({ followUpMode: "interrupt" }), t("chat.runControls.send")],
       [activeRun({ connected: false }), t("chat.runControls.queue")],
+      [activeRun({ canSteerNow: false }), t("chat.runControls.queue")],
       [
         activeRun({ followUpMode: "steer", suggestionComposer: true, sendShortcut: undefined }),
         t("chat.sessionSuggestions.suggest"),

@@ -17,7 +17,6 @@ vi.mock("./launchd-exec.js", async (original) => ({
   execLaunchctl: vi.fn(),
 }));
 vi.mock("../../packages/terminal-core/src/note.js", () => ({ note: vi.fn() }));
-// Isolate Doctor's account policy and lifecycle history from the operator's install.
 vi.mock("../config/paths.js", async (original) => ({
   ...(await original<typeof import("../config/paths.js")>()),
   isDefaultInstallIdentity: () => true,
@@ -71,7 +70,6 @@ it.skipIf(!hasGuiLaunchd).each(["interpreter", "direct"] as const)(
     vi.mocked(execLaunchctl).mockImplementation(async (args) => {
       if (args[0] === "list") {
         const result = native(args);
-        // Never expose operator jobs, even if Doctor's selection regresses.
         return {
           ...result,
           stdout: result.stdout

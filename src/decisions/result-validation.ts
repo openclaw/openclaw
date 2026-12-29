@@ -21,20 +21,17 @@ function nonnegative(value: unknown): boolean {
   return finite(value) && value >= 0;
 }
 function confidence(value: unknown): boolean {
-  // This is a provider-specific metric, not necessarily a probability.
   return value === undefined || value === null || finite(value);
 }
 function metadata(value: unknown): boolean {
   return value === undefined || isPlainDecisionRecord(value);
 }
 
-/** A partial provider failure is explicit data, never a negative or fabricated answer. */
 export function validateDecisionResultV2(
   batch: DecisionBatchV2,
   value: unknown,
   capabilities?: DecisionAnswerCapabilities | ModelDecisionCapabilities,
 ): value is DecisionBatchResultV2 {
-  // The supplied batch is normally admitted already; guarding it also makes this pure boundary safe.
   try {
     if (!validateDecisionBatchV2(batch)) {
       return false;
@@ -45,10 +42,6 @@ export function validateDecisionResultV2(
   return validateAdmittedDecisionResultV2(batch, value, capabilities);
 }
 
-/**
- * Internal result boundary for an admitted batch protected from intervening mutation:
- * a host-owned snapshot outside provider reach, or synchronous conversion with no executable input.
- */
 export function validateAdmittedDecisionResultV2(
   batch: DecisionBatchV2,
   value: unknown,

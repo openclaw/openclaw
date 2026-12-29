@@ -69,7 +69,6 @@ async function mountSuggestions(conversations: ConversationListItem[]) {
       telegram: [
         { accountId: "default", name: telegramTarget },
         { accountId: "work", name: accountUrl },
-        // A real ID must survive even when another account uses it as a name.
         { accountId: "ops", name: "work" },
       ],
       discord: [
@@ -106,7 +105,6 @@ it.each([
       conversation("default", "-1009876543210"),
       conversation("default", "https://example.test/conversation-shaped-url"),
     ]);
-    // Inspect each projection of the accepted directory without requesting a replacement.
     page.cron.cronForm.deliveryChannel = channel;
     page.cron.cronForm.deliveryMode = mode;
     page.refreshView();

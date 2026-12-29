@@ -11,6 +11,7 @@ import { withCommandProcessScope } from "../../process/exec-spawn.js";
 import { defaultRuntime } from "../../runtime.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../../utils/absolute-deadline.js";
+import { formatRecoveryCommand } from "../command-format.js";
 import { getCliPluginInvocationResources } from "../runtime-cleanup-scope.js";
 import {
   registerSignalExitBarrier,
@@ -33,11 +34,8 @@ type MutableAdmission = {
   interruption?: { signal: "SIGINT" | "SIGTERM" | "SIGHUP"; phase: string; error: Error };
   forward: Set<() => void>;
 };
-// Only the object minted by this local admission participates. A saved run ID,
-// inherited diagnostic row, or a recovered process identity cannot populate it.
 const admissions = new WeakMap<Run, MutableAdmission>();
 
-/** Exit must retain recovery through executor settlement and the bounded failure report. */
 export async function withMutableUpdateTerminalSettlement<T>(
   operation: (retain: (run: Run) => void) => Promise<T>,
 ): Promise<T> {
@@ -54,7 +52,6 @@ export async function withMutableUpdateTerminalSettlement<T>(
   }
 }
 
-/** Recovery owns the run after an activation-stage signal, so its receipts still belong in history. */
 export function isMutableUpdateRecovering(run: Run | undefined): boolean {
   return (run && admissions.get(run)?.recovering) === true;
 }
@@ -69,7 +66,6 @@ export function recordMutableUpdateSignalPhase(
   }
 }
 
-/** Only forward commands inherit interruption; rollback retains its original live fence. */
 export async function withMutableUpdateForwardScope<T>(
   opts: UpdateCommandOptions,
   work: () => Promise<T>,
@@ -145,7 +141,6 @@ function trackSignalSettlement(admission: MutableAdmission | undefined, completi
   return retained;
 }
 
-/** Record uncertainty before signal gates release the original admission to its finalizer. */
 export function retainMutableUpdateSignalWrite(
   run: Run | undefined,
   completion: Promise<void>,
@@ -155,16 +150,11 @@ export function retainMutableUpdateSignalWrite(
   void retained.then(release, release);
 }
 
-/**
- * A signal cancels the CLI's command work. Rollback must outlive that: its state-ownership
- * reads see the cancelled scope otherwise and the update leaves the Gateway stopped.
- */
 export function runMutableUpdateRecovery<T>(operation: () => Promise<T>): Promise<T> {
   const resources = getCliPluginInvocationResources();
   return resources ? resources.runCleanup(operation) : operation();
 }
 
-/** Retain rollback work without retaining a potentially unbounded forward command. */
 export function captureMutableUpdateCompensation(opts: UpdateCommandOptions) {
   const run = opts.run;
   const admission = run ? admissions.get(run) : undefined;
@@ -176,7 +166,6 @@ export function captureMutableUpdateCompensation(opts: UpdateCommandOptions) {
       throw new Error("Update compensation admission is no longer current.");
     }
     const completion = createDeferredCore();
-    // The admission owner joins this settlement after the compensation operation resolves.
     void trackSignalSettlement(admission, completion.promise);
     try {
       const result = await runMutableUpdateRecovery(operation);
@@ -234,7 +223,6 @@ export async function withMutableUpdateSignals<T>(
       executorFence.assertCurrent();
     };
     return () => {
-      // Candidate migrations can retire this reader without ending signal ownership.
       if (admission.ledgerRecordingRetired) {
         return;
       }
@@ -251,7 +239,6 @@ export async function withMutableUpdateSignals<T>(
         return;
       }
       assertCurrent();
-      // Accepted worker writes have settled; the original interruption policy owns this row.
       finishInterruptedUpdateBeforeActivation(
         expected,
         assertCurrent,
@@ -266,8 +253,6 @@ export async function withMutableUpdateSignals<T>(
   const finishOwnedCleanup = () => {
     admission.sealed = true;
     return (cleanup ??= (async () => {
-      // Compensation may accept another write while draining. Keep this executor
-      // until every locally admitted settlement completes, not the enclosing CLI gate.
       while (admission.settlements.size > 0) {
         await Promise.allSettled(admission.settlements);
       }
@@ -294,7 +279,7 @@ export async function withMutableUpdateSignals<T>(
         error: new Error(`Update interrupted by ${signal} during ${admission.phase}.`),
       };
       defaultRuntime.error(
-        `${admission.interruption.error.message} Recovering the Gateway before exit. Check openclaw update status; use openclaw update repair if recovery remains pending.`,
+        `${admission.interruption.error.message} Recovering the Gateway before exit. Check ${formatRecoveryCommand("openclaw update status", env)}; use openclaw update repair if recovery remains pending.`,
       );
       const deadline =
         performance.now() +
@@ -306,7 +291,7 @@ export async function withMutableUpdateSignals<T>(
       ).then((result) => {
         if (result === ABSOLUTE_DEADLINE_EXPIRED) {
           defaultRuntime.error(
-            "Update interruption cleanup exceeded its recovery budget. Run openclaw update status, then openclaw update repair to inspect retained recovery.",
+            `Update interruption cleanup exceeded its recovery budget. Run ${formatRecoveryCommand("openclaw update status", env)}, then openclaw update repair to inspect retained recovery.`,
           );
         }
       });
@@ -319,7 +304,6 @@ export async function withMutableUpdateSignals<T>(
     for (const stop of admission.forward) {
       stop();
     }
-    // Freeze custody before yielding; the executor stays held through signal settlement.
     try {
       if (!admission.recovering) {
         settle = prepareSettlement();
@@ -361,8 +345,6 @@ export async function withMutableUpdateSignals<T>(
     };
   } finally {
     if (admission.recovering && admission.terminal) {
-      // Publication outside this executor still needs the original interruption facts.
-      // This retained record grants no new forward or compensation admission.
       void admission.terminal.then(() => retireMutableUpdateSignalRun(run));
     } else {
       retireMutableUpdateSignalRun(run);
@@ -372,7 +354,6 @@ export async function withMutableUpdateSignals<T>(
       process.off("SIGTERM", onSigterm);
       process.off("SIGHUP", onSighup);
     };
-    // Repeated signals stay with the accepted drain after lexical custody closes.
     if (shutdown) {
       void shutdown.then(removeSignalHandlers, removeSignalHandlers);
     } else {

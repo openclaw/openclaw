@@ -1,4 +1,3 @@
-// Scenario-owned proof for composed preview App SDK Gateway contracts.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -26,7 +25,7 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.entry.js";
 import { persistSessionTranscriptTurn } from "../config/sessions/session-accessor.js";
-import { isSessionHistoryWorkerCold } from "../config/sessions/session-transcript-worker-runtime.js";
+import { isSessionHistoryWorkerCold } from "../config/sessions/session-transcript-worker.test-support.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import { registerAgentRunContext } from "../infra/agent-run-registry.js";
 import { withTimeout } from "../infra/fs-safe.js";
@@ -70,8 +69,6 @@ function assertSchema(schema: TSchema, value: unknown, label: string): void {
   }
 }
 
-// Generic agent/event/artifact wire behavior lives in packages/sdk/src/index.e2e.test.ts.
-// Retain this real handler composition for the worker-create schema and projection.
 async function proveWorkerCreation(): Promise<void> {
   const dateNow = vi.spyOn(Date, "now").mockReturnValue(10_000);
   const gateway = await createSdkWebSocketServer();
@@ -229,9 +226,6 @@ async function proveRealGatewayContracts(): Promise<void> {
 
     const token = "sdk-real-gateway-token";
     started = await startServer(token, { controlUiEnabled: false });
-    // The minimal test Gateway skips the post-ready sidecar that prewarms history workers,
-    // and backend SDK clients do not trigger the operator connect prewarm. Join the same
-    // owner so request budgets measure warm reads, not first worker boot.
     {
       using _ = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
       await prewarmGatewaySessionHistory(getRuntimeConfig());
@@ -318,7 +312,6 @@ async function proveRealGatewayContracts(): Promise<void> {
       error: { message: "provider timed out" },
     });
 
-    // run.wait can precede acceptance, and accepted writes may still wait in the owner queue.
     await lifecycleWritesAccepted.promise;
     await lifecycleWrites.drain();
     expect(loadSessionEntry({ storePath: testState.sessionStorePath, sessionKey })).toMatchObject({
@@ -370,9 +363,9 @@ async function proveRealGatewayContracts(): Promise<void> {
         profileId: "development",
         idempotencyKey: "sdk-real-environment-create",
       }),
-    ).rejects.toThrow("cloud worker environments are not configured");
+    ).rejects.toThrow("unknown method: environments.create");
     await expect(oc.environments.destroy("worker-sdk-missing")).rejects.toThrow(
-      "unknown environmentId",
+      "unknown method: environments.destroy",
     );
   } finally {
     try {

@@ -10,7 +10,6 @@ import { IMESSAGE_INSTALL_COMMAND } from "./setup-core.js";
 
 const IMESSAGE_BREW_FORMULA = "steipete/tap/imsg";
 
-// Homebrew prints warnings before its final Error line, so keep the stderr tail.
 function brewErrorTail(stderr: string): string {
   const text = redactToolPayloadText(stderr).trim();
   return text.length > 200 ? `...${sliceUtf16Safe(text, -200)}` : text;
@@ -56,8 +55,6 @@ async function resolveBrewManagedIMessageCliPath(
       fs.realpath(resolvedCliPath),
       fs.realpath(path.join(cellar.stdout.trim(), "imsg")),
     ]);
-    // An installed receipt alone does not own a shadowing PATH wrapper. Only
-    // upgrade when the executable itself resolves into this formula's Cellar rack.
     return isPathStrictlyInside(realFormulaPath, realCliPath) ? resolvedCliPath : null;
   } catch {
     return null;

@@ -79,7 +79,6 @@ export function prepareSessionDeletionInDatabase(
   throw new Error("Unknown SQLite session deletion planning operation");
 }
 
-/** Native identity is checked locally; it is never serialized into the planning input. */
 function prepareSessionEntryDeletionInDatabase(
   database: OpenClawAgentDatabase,
   input: SessionEntryDeletionPlanInput,
@@ -133,8 +132,6 @@ function prepareSessionEntryDeletionInDatabase(
         ]
       : [],
   );
-  // SQLite transcript state is keyed by session id; sessionFile is only its
-  // marker. Materialization dedupes aliases that share the same state owner.
   const entryPlans = deleteTranscriptState
     ? targetSnapshot.flatMap(({ entry }) =>
         planSessionStateAfterEntryRemoval({
@@ -169,20 +166,22 @@ function prepareSessionEntryDeletionInDatabase(
       }
     }
   }
-  const preflightFence = collectSessionAdmissionReferences({
-    database,
-    admissionIdentities: input.admissionIdentities,
-  });
   const admissionSessionIds = historicalGenerationIds.concat(
     entryPlans
       .filter((plan) => params.reclaimColdWithoutArchive || plan.snapshot.coldArchiveSha256)
       .map((plan) => plan.sessionId),
   );
-  for (const sessionId of admissionSessionIds) {
-    if (preflightFence.has(sessionId) && !referencedAfterDelete.has(sessionId)) {
-      throw new Error(
-        `cannot delete session history while work is in flight for ${sessionId}; retry after the run completes`,
-      );
+  if (admissionSessionIds.length > 0) {
+    const preflightFence = collectSessionAdmissionReferences({
+      database,
+      admissionIdentities: input.admissionIdentities,
+    });
+    for (const sessionId of admissionSessionIds) {
+      if (preflightFence.has(sessionId) && !referencedAfterDelete.has(sessionId)) {
+        throw new Error(
+          `cannot delete session history while work is in flight for ${sessionId}; retry after the run completes`,
+        );
+      }
     }
   }
   return {
@@ -199,7 +198,6 @@ function prepareSessionEntryDeletionInDatabase(
   };
 }
 
-/** Preserve reference and live-admission protection before materializing one historical generation. */
 function prepareSessionHistoricalDeletionInDatabase(
   database: OpenClawAgentDatabase,
   input: SessionHistoricalDeletionPlanInput,
@@ -242,7 +240,6 @@ function prepareSessionHistoricalDeletionInDatabase(
   return plan ? { kind: "ready", plan } : { kind: "skip" };
 }
 
-/** Recheck the same generation after archive materialization; this snapshot grants no authority. */
 function prepareSessionHistoricalReclamationInDatabase(
   database: OpenClawAgentDatabase,
   input: SessionHistoricalDeletionCheckInput,
@@ -306,7 +303,6 @@ function shouldDeleteSqliteSessionEntryLifecycle(
       scope.kind === "entry" ? [params.target.canonicalKey, ...params.target.storeKeys] : [],
       scope.kind === "entry" ? collectSessionStateIdsForEntry(entry) : [scope.sessionId],
     );
-    // Historical cleanup commits one generation at a time; already-copied removals are allowed.
     if (
       windows.some((window) => {
         const generation = expected.get(window.session_id);

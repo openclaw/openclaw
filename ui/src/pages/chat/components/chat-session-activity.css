@@ -3,7 +3,6 @@
   width: 100%;
 }
 
-/* Keep the shared disclosure reset from restoring prose-sized metadata. */
 .chat-session-activity > .chat-session-activity__summary {
   font-family: var(--font-body);
   font-size: var(--control-ui-text-sm);

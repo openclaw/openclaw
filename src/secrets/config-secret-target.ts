@@ -6,7 +6,6 @@ import { isLikelySensitiveModelProviderHeaderName } from "./model-provider-heade
 import { hasConfiguredPlaintextSecretValue } from "./secret-value.js";
 import type { DiscoveredConfigSecretTarget } from "./target-registry-types.js";
 
-/** Classifies authored config credentials for Doctor and secrets audit. */
 export function classifyConfigSecretTarget(
   config: OpenClawConfig,
   target: DiscoveredConfigSecretTarget,

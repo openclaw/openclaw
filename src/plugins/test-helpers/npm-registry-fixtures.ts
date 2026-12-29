@@ -84,7 +84,6 @@ export async function packPlugins(rootDir: string, packages: PackageInputs) {
   const versions = [];
   const packedFiles = new Set(await fs.readdir(rootDir));
   for (const { packageName, metadata, version } of prepared) {
-    // npm 12 collapses versions in JSON output; archive names may use raw or normalized versions.
     const normalized = expectDefined(clean(version, { loose: true }), "packed fixture version");
     const [tarballName, ...extraTarballs] = [...new Set([version, normalized])]
       .map((value) => `${packageName.replace(/^@/, "").replaceAll("/", "-")}-${value}.tgz`)

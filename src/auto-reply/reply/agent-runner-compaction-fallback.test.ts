@@ -31,8 +31,6 @@ import { createTestFollowupRun } from "./agent-runner.test-fixtures.js";
 import { createReplyParams } from "./test-helpers.js";
 import { createTypingController } from "./typing.js";
 
-// Real reply/session/attempt owners reach a deterministic local provider. The
-// Responses tool loop must compact before the next oversized request.
 it("answers after compaction without repeating it next turn", async () => {
   await withOpenClawTestState({ label: "compaction-summary-fallback" }, async (state) => {
     let summaryRequests = 0;
@@ -141,7 +139,7 @@ it("answers after compaction without repeating it next turn", async () => {
     const storePath = path.join(state.sessionsDir(), "sessions.json");
     const scope = { agentId: "main", sessionKey, sessionId, storePath };
     const cfg: OpenClawConfig = {
-      plugins: { entries: { acpx: { enabled: true } } },
+      plugins: { allow: ["acpx", "openai"], entries: { acpx: { enabled: true } } },
       agents: {
         entries: { main: { workspace: state.workspaceDir } },
         defaults: {
@@ -223,7 +221,6 @@ it("answers after compaction without repeating it next turn", async () => {
           senderIsOwner: true,
         });
         followupRun.prompt = prompt;
-        // Channel ingress keys each user turn, so a retry can resend it in place.
         followupRun.userTurnTranscriptRecorder = createUserTurnTranscriptRecorder({
           target: { ...scope, sessionEntry: undefined },
           input: { text: prompt, timestamp: Date.now(), idempotencyKey: `${runId}:user` },
@@ -247,13 +244,11 @@ it("answers after compaction without repeating it next turn", async () => {
       };
 
       const turnOneResult = await turn("First question after the long history.", "turn-1");
-      // The warm summary request is the previous request plus one instruction.
       const summaryIndex = requests.findIndex((request) =>
         isCompactionSummaryRequest(request.body),
       );
       expect(summaryIndex).toBeGreaterThan(0);
       const [previous, summary] = [requests[summaryIndex - 1]!, requests[summaryIndex]!];
-      // The first settled tool result over the threshold gets one chance to answer.
       const firstCrossing = requests.findIndex((request) => request.tokens >= contextWindow * 0.85);
       expect(firstCrossing).toBe(summaryIndex - 1);
       const previousItems = JSON.stringify(previous.input).slice(0, -1);
@@ -265,9 +260,6 @@ it("answers after compaction without repeating it next turn", async () => {
         "message",
       ]);
       expect(added.at(-1)).toMatchObject({ role: "user" });
-      // The retry after compaction continues the split turn: its completed tool calls stay
-      // last, so the request is not resent after them as a new task. The first retry is rate
-      // limited; the second retry after the same compaction extends its request.
       const [limited, retry] = [requests[summaryIndex + 1]!, requests[summaryIndex + 2]!];
       const limitedPrefix = JSON.stringify(limited.input).slice(0, -1);
       expect(JSON.stringify(retry.input).slice(0, limitedPrefix.length)).toBe(limitedPrefix);
@@ -294,7 +286,6 @@ it("answers after compaction without repeating it next turn", async () => {
       const summariesAfterFirstTurn = summaryRequests;
       const turnTwoStart = requests.length;
       expect(await turn("Second question.", "turn-2")).toMatchObject({ text: "ANSWER-2" });
-      // The next turn extends turn one's last request: the summary keeps the question.
       const turnOneLast = requests[turnTwoStart - 1]!;
       const next = requests[turnTwoStart]!;
       expect(

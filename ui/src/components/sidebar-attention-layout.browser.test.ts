@@ -22,8 +22,6 @@ import "../styles/hub-tabs.css";
 import "../styles/sidebar-attention-floating.css";
 import "../styles/sidebar-issues.css";
 import { readSidebarOpenClawIdAttention } from "./sidebar-attention-store.test-support.ts";
-// Upgrade the real element: the floating layout once regressed because a base
-// class stamped inline `display: contents`, which only a live upgrade reveals.
 import "./sidebar-attention.tsx";
 import { inboxMention } from "./sidebar-inbox.test-support.ts";
 import layoutCss from "../styles/layout.css?inline";
@@ -288,7 +286,6 @@ describe.runIf("__vitest_browser__" in globalThis)("Inbox panel layout", () => {
       const attention = query(shell, "openclaw-sidebar-attention");
       const chrome = query(shell, ".shell-chrome-controls");
       const nativeChrome = query(shell, ".macos-titlebar-controls");
-      // The real shell mounts this row only in native web-chrome mode.
       nativeChrome.remove();
       await waitForSolid(() => expect(query(attention, ".sidebar-issues-button")).not.toBeNull());
       const inbox = query(attention, ".sidebar-issues-button");
@@ -301,7 +298,6 @@ describe.runIf("__vitest_browser__" in globalThis)("Inbox panel layout", () => {
       });
       expect(Number.parseFloat(paint().border)).toBeGreaterThan(0);
       const { page } = await import("vitest/browser");
-      // The shared browser may leave its pointer over this fixture's position.
       await page.elementLocator(query(chrome, "button")).hover();
       const resting = paint();
       expect(resting.background).not.toBe("rgba(0, 0, 0, 0)");
@@ -325,8 +321,6 @@ describe.runIf("__vitest_browser__" in globalThis)("Inbox panel layout", () => {
 
       shell.append(nativeChrome);
       document.documentElement.classList.add("openclaw-native-web-chrome");
-      // Current Mac navigation keeps Inbox in the rail; this floating fixture
-      // only covers the retained native borderless appearance.
       const expectTransparent = () =>
         expect(style(inbox)).toMatchObject({
           borderTopWidth: "0px",
@@ -400,7 +394,6 @@ describe.runIf("__vitest_browser__" in globalThis)("Inbox panel layout", () => {
           expect(badgeBounds.right).toBeLessThanOrEqual(tabBounds.right + 1);
         }
       }
-      // Finish the shared tabs' initial frame-based reveal before testing keyboard scrolling.
       await new Promise<void>((resolve) => {
         requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
       });
@@ -421,7 +414,9 @@ describe.runIf("__vitest_browser__" in globalThis)("Inbox panel layout", () => {
     const { page } = await import("vitest/browser");
     const shell = shellFor();
     const timed = { ...authWarning, arrivedAtMs: Date.now() - 300_000 };
-    mountPanel(panelParams(inboxEntries([timed], [])), shell);
+    const params = panelParams(inboxEntries([timed], []));
+    params.onNavigate = vi.fn();
+    mountPanel(params, shell);
     const row = part(shell, "summary");
     const age = part(shell, "age");
     const dismiss = part(shell, "dismiss");
@@ -435,6 +430,14 @@ describe.runIf("__vitest_browser__" in globalThis)("Inbox panel layout", () => {
     expect(bounds(dismiss).right).toBe(bounds(part(shell, "mobile-close")).right);
     expect(style(age).visibility).toBe("hidden");
     expect({ row: bounds(row).height, title: bounds(part(shell, "entity")).width }).toEqual(before);
+
+    await page.elementLocator(part(shell, "header")).hover();
+    await page.elementLocator(dismiss).click();
+    expect(params.onDismiss).toHaveBeenCalledExactlyOnceWith(timed.dismissal);
+    expect(params.onNavigate).not.toHaveBeenCalled();
+    await page.elementLocator(part(shell, "navigation-link")).click();
+    expect(params.onNavigate).toHaveBeenCalledExactlyOnceWith("config", undefined);
+    expect(params.onDismiss).toHaveBeenCalledTimes(1);
   });
 
   it("keeps mobile controls touch-sized and the sheet header visually continuous", () => {
@@ -490,8 +493,8 @@ it.each([
           ? {
               channel: "tunnel",
               owner: true,
-              status: { state: "online" },
-              link: { linked: true, clawId: "test-claw" },
+              status: { state: "on" },
+              link: { linked: true, clawId: "test-claw", rootPub: "ed25519:root" },
             }
           : { link: { browserRequests: [request] } },
       ),

@@ -9,9 +9,6 @@ const MANAGED_CONFIG_UNSET_PATHS = [["plugins", "installs"]] as const;
 const WRITE_PRUNED_OBJECT = Symbol("write-pruned-object");
 
 function unsetPathForWriteAt(value: unknown, pathSegments: string[], depth: number): unknown {
-  if (depth >= pathSegments.length) {
-    return value;
-  }
   const segment = expectDefined(pathSegments[depth], "path segments entry at depth");
   const isLeaf = depth === pathSegments.length - 1;
 

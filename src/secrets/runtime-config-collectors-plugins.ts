@@ -15,24 +15,10 @@ import {
 } from "./runtime-shared.js";
 import { isRecord } from "./shared.js";
 
-/**
- * Walk manifest-declared plugin config SecretRef surfaces and collect
- * assignments for runtime materialization. Plugin-owned metadata controls which
- * config paths support SecretRefs and whether bundled plugins stay inactive on
- * that surface until explicitly enabled.
- *
- * When `loadablePluginOrigins` is provided, entries whose ID is not in the map
- * are treated as inactive (stale config entries for plugins that are no longer
- * installed). This prevents resolution failures for SecretRefs belonging to
- * non-loadable plugins from blocking startup or preflight validation.
- */
 export function collectPluginConfigAssignments(params: {
-  /** Mutable config snapshot whose plugin config values will receive resolved secrets. */
   config: OpenClawConfig;
-  /** Defaults from the source config, used while matching manifest-declared SecretInput paths. */
   defaults: SecretDefaults | undefined;
   context: ResolverContext;
-  /** Optional installed plugin roots; missing IDs are treated as stale inactive config. */
   loadablePluginOrigins?: ReadonlyMap<string, PluginOrigin>;
 }): void {
   const entries = params.config.plugins?.entries;
@@ -97,13 +83,8 @@ export function collectPluginConfigAssignments(params: {
           continue;
         }
         seenPaths.add(fullPath);
-        // Routes may retain an unchanged secret during a transient outage.
-        // Tool capabilities become unavailable so a stale API key cannot remain active.
         const ownerContract = secretPath.ownerKind === "route" ? pluginConfig : undefined;
 
-        // SecretInput allows both explicit objects and inline env-template refs
-        // like `${MCP_API_KEY}`. Non-ref strings remain untouched because
-        // collectSecretInputAssignment ignores them.
         collectSecretInputAssignment({
           value: match.value,
           path: fullPath,

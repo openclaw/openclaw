@@ -53,7 +53,9 @@ export async function validatePackagePluginInstallSource(params: {
   installPolicyRequest?: PluginInstallPolicyRequest;
   logger: PluginInstallLogger;
   mode: "install" | "update";
-  resolveEffectiveMode?: (pluginId: string) => Promise<"install" | "update">;
+  resolveEffectiveMode?: (
+    pluginId: string,
+  ) => Promise<"install" | "update" | PluginInstallFailureResult>;
 }): Promise<
   | {
       ok: true;
@@ -148,6 +150,9 @@ export async function validatePackagePluginInstallSource(params: {
   const scanMode = params.resolveEffectiveMode
     ? await params.resolveEffectiveMode(pluginId)
     : params.mode;
+  if (typeof scanMode !== "string") {
+    return scanMode;
+  }
   const scanResult = await runInstallSourceScan({
     subject: `Plugin "${pluginId}"`,
     pluginId,

@@ -31,7 +31,11 @@ let ensureUserAgentHeader: typeof import("./user-agent.js").ensureUserAgentHeade
 async function fetchGraphHeaders(headers?: Record<string, string>) {
   const mockFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ value: [] }));
   vi.stubGlobal("fetch", mockFetch);
-  await fetchGraphJson({ token: "test-token", path: "/groups", headers });
+  await fetchGraphJson({
+    token: { accessToken: "test-token", origin: "https://graph.microsoft.com" },
+    path: "/groups",
+    headers,
+  });
   expect(mockFetch).toHaveBeenCalledOnce();
   return new Headers(mockFetch.mock.calls[0]?.[1]?.headers);
 }

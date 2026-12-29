@@ -3,6 +3,7 @@ import {
   type AdmittedRunOperatorAuthority,
 } from "../agents/admitted-run-context.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import {
   intersectOperatorScopes,
   operatorScopeSatisfied,
@@ -35,7 +36,6 @@ import { prepareRecoveredParticipation } from "./session-participation-recovery.
 
 export type RestoredGatewayOperatorAuthority = {
   authority: AdmittedRunOperatorAuthority;
-  /** Only Gateway recovery reauthenticates a Control UI profile. */
   authenticatedUserProfile?: GatewayAuthenticatedUserProfile;
   release: () => void;
 };
@@ -45,12 +45,13 @@ type RestoredOperatorAdmission = RestoredGatewayOperatorAuthority & { config: Op
 type QueuedRecoveryParams = {
   source: unknown;
   liveAuthority?: AdmittedRunOperatorAuthority;
+  held?: boolean;
   agentId?: string;
+  session?: { agentId: string; sessionKey: string };
   context: OperatorAdmissionContext;
   assertCurrent: () => void;
 };
 
-/** Restore owner-held saved facts at the next start, never during the admitted run. */
 export async function restoreGatewayOperatorSource(params: {
   snapshot: OperatorRunRecoverySnapshot;
   agentId?: string;
@@ -65,10 +66,6 @@ export async function restoreGatewayOperatorSource(params: {
   });
 }
 
-/**
- * A queued native launch reuses its original authenticated source, never profile attribution.
- * Chat-like starts need the grant a live chat.send needs: operator.sessions.write.
- */
 export async function restoreGatewayQueuedOperatorRecovery(
   params: QueuedRecoveryParams & { requiredQueuedStartScope?: "operator.write" },
 ) {
@@ -79,17 +76,22 @@ export async function restoreGatewayQueuedOperatorRecovery(
   );
 }
 
-/** A queued Talk consult starts on the grant that created it: operator.talk, or write. */
 export async function restoreTalkConsultOperator(params: QueuedRecoveryParams) {
   return admitStart(params, "operator.talk", "run your queued Talk request");
 }
 
-/** Scheduled automations start on the grant that creates them: operator.cron, or write. */
+export function assertScheduledAutomationHostAllowed(
+  authority: AdmittedRunOperatorAuthority,
+  action = "run this automation",
+): void {
+  if (authority.rolePolicy?.sandboxRequired) {
+    throw new OperatorRefusalError("automation-host-sandbox-required", { action });
+  }
+}
+
 export async function restoreScheduledAutomationOperator(
   params: QueuedRecoveryParams & {
-    /** Schedule forms can require write even when their payload runs in a sandbox. */
     requiredStartScope?: "operator.write";
-    /** Set only by an operation that is about to execute on the Gateway host. */
     executionHost?: "gateway";
   },
 ) {
@@ -101,16 +103,17 @@ export async function restoreScheduledAutomationOperator(
     "run this automation",
     "operator.cron",
   );
-  if (params.executionHost === "gateway" && admitted.authority.rolePolicy?.sandboxRequired) {
+  try {
+    if (params.executionHost === "gateway") {
+      assertScheduledAutomationHostAllowed(admitted.authority);
+    }
+    return admitted;
+  } catch (error) {
     admitted.release();
-    throw new OperatorRefusalError("automation-host-sandbox-required", {
-      action: "run this automation",
-    });
+    throw error;
   }
-  return admitted;
 }
 
-/** First allocation needs the create grant; an uncertain committed allocation is reconciled. */
 export async function restoreWorkerProvisionOperator(
   params: QueuedRecoveryParams & { committed: boolean },
 ) {
@@ -119,7 +122,6 @@ export async function restoreWorkerProvisionOperator(
     : admitStart(params, "operator.write", "create this worker");
 }
 
-/** Admission only narrows scopes; a start also needs its grant. Channel senders need none. */
 async function admitStart(
   params: QueuedRecoveryParams,
   grant: "operator.sessions.write" | "operator.talk" | "operator.cron" | "operator.write",
@@ -140,7 +142,9 @@ async function admitStart(
     admitted.release();
     throw new OperatorRefusalError("role-denies", { action });
   }
-  return admitted;
+  return params.session && !admitted.authority.participationCeiling
+    ? admitToSession(admitted, params.session, params)
+    : admitted;
 }
 
 async function admitQueuedSource(
@@ -149,7 +153,6 @@ async function admitQueuedSource(
 ): Promise<RestoredOperatorAdmission> {
   params.assertCurrent();
   const captured = decodeQueuedOperatorRecoverySource(params.source);
-  // Same-process work keeps its live facts; a saved channel owner is admitted again from config.
   let live =
     captured.kind === "unavailable" || captured.kind === "channel-owner"
       ? params.liveAuthority
@@ -162,7 +165,9 @@ async function admitQueuedSource(
     }
     live = captureChannelOperatorRunAuthority({ ...principal, getRuntimeConfig: getConfig });
   }
-  const capturedFacts = live ? ({ kind: "live", authority: live } as const) : captured;
+  const capturedFacts = live
+    ? ({ kind: "live", authority: live, held: params.held } as const)
+    : captured;
   if (capturedFacts.kind === "unavailable" || capturedFacts.kind === "channel-owner") {
     throw new OperatorRefusalError("requester-source-unavailable", {
       action: "run your saved work",
@@ -171,7 +176,6 @@ async function admitQueuedSource(
   const facts = { ...capturedFacts, agentId: params.agentId, originStartGrant };
   const prepared = await prepareOperatorAdmission(facts, params.context);
   try {
-    // This producer's custody fence checks the claim/occurrence, not requester policy.
     params.assertCurrent();
   } catch (error) {
     prepared.ingress?.release();
@@ -200,12 +204,16 @@ async function admitQueuedSource(
     });
     return {
       ...admitted,
-      ...retainGatewayOperatorInvocation(admitted, {
-        participationCeiling: participation.ceiling,
-        assertCurrent: participation.assertCurrent,
-        assertFenceCurrent: participation.assertCurrent,
-        release: participation.release,
-      }),
+      ...retainGatewayOperatorInvocation(
+        admitted,
+        {
+          participationCeiling: participation.ceiling,
+          assertCurrent: participation.assertCurrent,
+          assertFenceCurrent: participation.assertCurrent,
+          release: participation.release,
+        },
+        params.held,
+      ),
     };
   } catch (error) {
     admitted.release();
@@ -213,7 +221,28 @@ async function admitQueuedSource(
   }
 }
 
-/** A manual wake needs its actual submitter; missing authority cannot fall back to the destination. */
+async function admitToSession(
+  admitted: RestoredOperatorAdmission,
+  session: { agentId: string; sessionKey: string },
+  params: QueuedRecoveryParams,
+) {
+  const context = params.context.resolveGatewayContext?.();
+  if (!context) {
+    admitted.release();
+    throw new GatewayOperatorAccessUnavailableError();
+  }
+  const access = await import("./session-sharing-authorization-async.js");
+  const { authority, release } = await access.prepareSessionPrincipalRunAuthority({
+    ...session,
+    context,
+    profileId: admitted.authority.profileId,
+    retainForRun: true,
+    restored: admitted,
+    assertCurrent: params.assertCurrent,
+  });
+  return { ...admitted, authority, release };
+}
+
 export async function captureManualWakeRequester(
   request: GatewayRequestHandlerOptions,
   agentId?: string,
@@ -247,7 +276,6 @@ export async function captureManualWakeRequester(
   }
 }
 
-/** Accepted work runs on its origin's saved facts and current policy, not its accepting request. */
 export async function captureGatewayOperatorContinuation(
   input: GatewayOperatorRunAdmissionInput,
 ): Promise<PreparedGatewayOperatorRunAuthority | undefined> {
@@ -257,7 +285,6 @@ export async function captureGatewayOperatorContinuation(
   }
   const facts = captureQueuedOperatorRecoverySource(inherited) ?? { kind: "unavailable" };
   const context = input.context.resolveGatewayContext?.() ?? input.context;
-  // In-run continuations re-admit without a start grant: a started run finishes.
   const restored = await admitQueuedSource({
     source: facts,
     liveAuthority: inherited,
@@ -271,7 +298,6 @@ export async function captureGatewayOperatorContinuation(
   );
   const authority = createAdmittedRunOperatorAuthority({
     ...restored.authority,
-    // One origin keeps one comparable source identity, as completion batches require.
     source: inherited.source,
     scopes,
     grant: decideTurnGrant(scopes),

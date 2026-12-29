@@ -119,7 +119,7 @@ it("custom local extension participates in inspection, aliases, filing, fields, 
   expect(report.definitions.find((d) => d.name === "advises")!.toTypes).toStrictEqual(["project"]);
   expect(JSON.parse(custom!.effective).behaviors.extractable).toBe(false);
   expect((await vault.list({ type: "person" })).total).toBe(2);
-  expect((await vault.list({ type: "researcher" })).total).toBe(2); // symmetric, not subtyping
+  expect((await vault.list({ type: "researcher" })).total).toBe(2);
   expect((await vault.list({ type: "organization" })).records[0]!.type).toBe("company");
   expect((await vault.list({ type: "advises" })).total).toBe(1);
   expect(await hashes(root)).toStrictEqual(before);
@@ -140,7 +140,7 @@ it("custom local extension participates in inspection, aliases, filing, fields, 
     (await vault.scan()).issues.some(
       (i) => i.path === "relationships/advises.md" && i.code === "endpoint-type",
     ),
-  ).toBeTruthy(); // aliases don't loosen validation
+  ).toBeTruthy();
   await writeFile(
     path.join(root, "notes/misfiled.md"),
     record.replace("sample_researcher_one", "sample_researcher_two"),

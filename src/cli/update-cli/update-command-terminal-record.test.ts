@@ -189,7 +189,6 @@ describe("owned completed update publication", () => {
       captured: settled.captured,
     });
     expect(result.status).toBe("ok");
-    // Publication still uses captured facts when separately admitted cleanup fails.
     expect(cleanupOwners.length).toBeGreaterThan(0);
     expect(cleanupOwners.every((role) => role === "agent-embedded")).toBe(true);
     expect(result.steps.at(-1)?.advisory?.message).toContain("synthetic cleanup failure");

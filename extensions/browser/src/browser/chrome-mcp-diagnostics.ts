@@ -1,4 +1,3 @@
-// Chrome MCP stderr capture and redacted diagnostics.
 import os from "node:os";
 import path from "node:path";
 import type { StdioClientTransport } from "@modelcontextprotocol/client/stdio";

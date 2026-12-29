@@ -2,11 +2,14 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { withTestTimeout } from "../../../test/helpers/promise.js";
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
+import { createParticipationTestAuthority } from "../../agents/participation-ceiling.test-support.js";
 import type { ScheduledToolPolicyContext } from "../../agents/scheduled-tool-policy.js";
+import { resolveMessageToolScheduledAccountScope } from "../../agents/tools/message-tool-discovery.js";
 import { createMessageToolAsync } from "../../agents/tools/message-tool-execution.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { bindDashboardDiscordRead } from "../../cron/discord-read-account.js";
 import {
   admitScheduledOccurrence,
   resolveCronJobToolPolicyContext,
@@ -29,10 +32,18 @@ import {
 } from "../../test-utils/openclaw-test-state.js";
 import { createAgentRuntimeApprovalAuthorityValidator } from "../agent-runtime-approval-authority.js";
 import {
+  mintCronCreatorAuthorityGrant,
+  resolveCronCreatorAuthorityGrantProvenance,
+  revokeCronCreatorAuthorityRunScope,
+} from "../cron-creator-authority-grant.js";
+import {
   mintMessageActionTurnCapability,
   resolveMessageActionTurnCapability,
   revokeMessageActionTurnCapability,
 } from "../message-action-turn-capability.js";
+import { decideTurnGrant } from "../operator-admission.js";
+import { gatewayConnect } from "../server/client-fixtures.test-support.js";
+import { createGatewayChatCronCreatorAuthority } from "./chat-cron-creator-authority.js";
 import { resolveAgentRuntimeMessageActionAuthorization } from "./message-action-context.js";
 import {
   createAgentRuntimeGatewayClientForTests,
@@ -89,6 +100,64 @@ function accountPolicy(
   };
 }
 
+function cliWatchOrigin(resolvedSessionKey: string, participant = false) {
+  const scopes = ["operator.admin"];
+  const grant = decideTurnGrant(scopes);
+  const profileId = "operator";
+  const scope = expectDefined(
+    createGatewayChatCronCreatorAuthority({
+      runId: "cli-watch",
+      resolvedSessionKey,
+      client: {
+        connect: gatewayConnect(scopes, { id: "cli", mode: "cli" }),
+        internal: { authenticatedOperator: true },
+      },
+      operatorAuthority: {
+        ...(participant &&
+          createParticipationTestAuthority(
+            {
+              kind: "send",
+              profileId,
+              sessionKey: resolvedSessionKey,
+              tools: ["automations"],
+            },
+            scopes,
+          )),
+        profileId,
+        canonicalIdentity: { profileId },
+        scopes,
+        grant,
+        clientId: "cli",
+        device: { deviceId: "paired", key: "a".repeat(64) },
+      },
+      grant,
+      hasExplicitOrigin: false,
+      hasRestoredCronContinuation: false,
+      isIncognito: false,
+      isSystemGenerated: false,
+      turnKind: "main",
+      isDirectExternalUser: true,
+    }),
+    "CLI creator",
+  );
+  try {
+    const token = mintCronCreatorAuthorityGrant(
+      scope,
+      undefined,
+      undefined,
+      undefined,
+      "requester",
+    );
+    return (
+      resolveCronCreatorAuthorityGrantProvenance(token, scope.runId)?.callerOrigin ?? {
+        kind: "unknown" as const,
+      }
+    );
+  } finally {
+    revokeCronCreatorAuthorityRunScope(scope);
+  }
+}
+
 async function createFixture(state: OpenClawTestState, origin: "global" | "bundled") {
   let cfg: OpenClawConfig = {
     agents: { defaults: { workspace: state.workspaceDir } },
@@ -140,7 +209,6 @@ async function createFixture(state: OpenClawTestState, origin: "global" | "bundl
 
   const operationalRunInstance = createOperationalRunInstanceRef("scheduled-reads-run");
   const delegatedAuthority = claimAgentRunDelegatedAuthority(operationalRunInstance);
-  // Only the independently covered cron lifetime owner is controlled by this fixture.
   const permission = new AbortController();
   const tokens: string[] = [];
   const identity = { agentId: "main", runId: operationalRunInstance.runId, sessionKey, sessionId };
@@ -162,7 +230,11 @@ async function createFixture(state: OpenClawTestState, origin: "global" | "bundl
       sessionKey,
       operationalRunInstance,
       delegatedAuthority: { kind: "local", ...delegatedAuthority },
-      messageActionContext: { ...messageActionContext, turnCapability: token },
+      messageActionContext: {
+        ...messageActionContext,
+        expiresAtMs: Date.now() + 60_000,
+        turnCapability: token,
+      },
     });
   };
   const createClient = (policy: ScheduledToolPolicyContext) =>
@@ -233,12 +305,13 @@ async function createFixture(state: OpenClawTestState, origin: "global" | "bundl
           toolContext: { currentChannelProvider: "discord", currentChannelId: conversationId },
         },
       }),
-    async withWatch(kind: "local" | "control-ui", run: (client: GatewayClient) => Promise<void>) {
+    async withWatch(
+      kind: "local" | "control-ui" | "cli",
+      run: (client: GatewayClient) => Promise<void>,
+    ) {
       const parent = "agent:main:dashboard:control-ui";
       const tools = ["message"];
       const old = kind === "local";
-      // The production shape: a wildcard agent binding, a disabled literal default, and a named channel default.
-      // The other case has an explicit agent binding which must win over a different provider default.
       cfg = {
         ...cfg,
         bindings: [
@@ -263,7 +336,6 @@ async function createFixture(state: OpenClawTestState, origin: "global" | "bundl
         sessionTarget: `session:${sessionKey}`,
         wakeMode: "now",
         payload: { kind: "agentTurn", message: "Read the configured channel", toolsAllow: tools },
-        // Reading must not take either account or authority from the announcement.
         delivery: {
           mode: "announce",
           channel: "discord",
@@ -279,7 +351,7 @@ async function createFixture(state: OpenClawTestState, origin: "global" | "bundl
         toolsAllowProvenance: {
           version: 1,
           source: "final-executable-surface",
-          callerOrigin: { kind },
+          callerOrigin: kind === "cli" ? cliWatchOrigin(parent) : { kind },
         },
         state: {},
       };
@@ -287,6 +359,7 @@ async function createFixture(state: OpenClawTestState, origin: "global" | "bundl
       await saveCronStore(path, { version: 1, jobs: [saved] });
       const job = expectDefined((await loadCronStore(path)).jobs[0], "stored watch");
       const policy = resolveCronJobToolPolicyContext(job, tools);
+      expect(resolveMessageToolScheduledAccountScope(policy)?.discoverDiscordRead).toBe(true);
       const discord = {
         id: "discord",
         reconcilesUnknownSend: false,
@@ -349,7 +422,11 @@ async function createFixture(state: OpenClawTestState, origin: "global" | "bundl
                 sessionKey,
                 operationalRunInstance: active,
                 delegatedAuthority: { kind: "local", ...runAuthority },
-                messageActionContext: { ...messageContext, turnCapability: token },
+                messageActionContext: {
+                  ...messageContext,
+                  expiresAtMs: Date.now() + 60_000,
+                  turnCapability: token,
+                },
               }),
             );
           } finally {
@@ -492,7 +569,21 @@ describe("Gateway scheduled message actions through an installed Discord plugin"
       }
     }));
 
-  it.each(["local", "control-ui"] as const)(
+  it("keeps external, participant and non-dashboard watches on the owning account", () => {
+    const dashboard = "agent:main:dashboard:watch";
+    const main = "agent:main:main";
+    const policy = { ...accountPolicy(), ownerAccountId: "default", ownerSessionKey: dashboard };
+    for (const watch of [
+      policy,
+      { ...policy, ownerOrigin: cliWatchOrigin(dashboard, true) },
+      { ...policy, ownerSessionKey: main, ownerOrigin: cliWatchOrigin(main) },
+    ]) {
+      expect(bindDashboardDiscordRead({}, "main", watch)).toBeUndefined();
+      expect(resolveMessageToolScheduledAccountScope(watch)?.discoverDiscordRead).toBeUndefined();
+    }
+  });
+
+  it.each(["local", "control-ui", "cli"] as const)(
     "reads through the scheduled agent's Discord bot for a %s watch",
     async (origin) =>
       await withFixture(async (fixture) => {
@@ -579,7 +670,6 @@ describe("Gateway scheduled message actions through an installed Discord plugin"
             expectRead(await fixture.read(), `fresh-${expectedMutationCount}`);
             continue;
           }
-          // A fresh key forces account selection instead of replaying the first write.
           const response = await fixture.invokeAction("pin", {
             idempotencyKey: `scheduled-pin-${expectedMutationCount}-default-change`,
           });

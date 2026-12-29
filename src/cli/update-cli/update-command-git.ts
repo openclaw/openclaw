@@ -8,6 +8,7 @@ import {
 import { restoreInterruptedNpmPackageRootLink } from "../../infra/package-update-npm-root.js";
 import { DEV_BRANCH, type UpdateChannel } from "../../infra/update-channels.js";
 import {
+  isFullGitObjectId,
   resolveDevUpdateTargetRevision,
   type DevUpdateTarget,
 } from "../../infra/update-dev-target.js";
@@ -222,8 +223,17 @@ export async function inspectGitDryRunTargetSchemaVersions(params: {
     revision = resolved.revision ?? null;
   } else if (params.devTarget) {
     const selected = resolveDevUpdateTargetRevision(params.devTarget);
-    if (!/^[0-9a-f]{40,64}$/iu.test(selected)) {
+    if (!isFullGitObjectId(selected)) {
       return { metadataUnreadable: "the explicit symbolic Git target requires a fetch to verify" };
+    }
+    const object = await runReadOnlyGitCommand({
+      runCommand,
+      root,
+      timeoutMs: params.timeoutMs,
+      args: ["cat-file", "-t", selected],
+    });
+    if (object?.code !== 0 || object.stdout.trim() !== "commit") {
+      return { metadataUnreadable: "the selected Git object is not a locally available commit" };
     }
     revision = selected;
   } else {
@@ -304,7 +314,6 @@ export async function updateGitInstall(params: {
   const previousPackage = installTarget
     ? await readPackageUpdateIdentity(installTarget.packageRoot ?? params.root)
     : undefined;
-  // A package-to-Git switch clones the checkout; its first release is a fresh worktree of it.
   const checkout = params.switchToGit
     ? await ensureGitCheckout({
         dir: updateRoot,
@@ -365,13 +374,6 @@ export async function updateGitInstall(params: {
   });
   const steps = [...cloneSteps, ...result.steps];
   if (result.status === "ok" && result.root) {
-    // `openclaw` on PATH resolves through the npm package path or the installer's wrapper, both
-    // written for the checkout; they now run the release. A release-driven update (the Control
-    // UI, or `openclaw` started from a release or the old lib/node_modules link) has a root under
-    // the release prefix, so the checkout comes from the release's Git common directory: the main
-    // repository, so PATH entries written for a linked-worktree checkout are matched only from
-    // that checkout.
-    // Real paths: a state directory reached through a symlink (macOS /tmp) still matches.
     const realOf = (entry: string) => fs.realpath(entry).catch(() => path.resolve(entry));
     const releaseDriven = !path
       .relative(await realOf(resolveGitReleasePrefix()), await realOf(gitRoot))
@@ -389,7 +391,6 @@ export async function updateGitInstall(params: {
           exposeGlobalPackageThroughRelease(packageRoot, releaseRoot, checkoutRoot),
         ),
       )),
-      // Historical candidates predate readiness attachment. Retire this caller with that route.
       (
         await retireStandaloneGitWrapper({
           previousRoot: checkoutRoot,
@@ -418,10 +419,7 @@ export async function updateGitInstall(params: {
   };
 }
 
-/** Global packages (npm, pnpm or Bun) linked to this checkout, by a user or an earlier switch. */
 async function findGlobalPackagesLinkedTo(checkout: string, timeoutMs: number) {
-  // A checkout is linked globally with `npm link`, `pnpm add -g openclaw@link:` or `bun link`;
-  // whichever bin directory is first on PATH must run the release, so every link moves.
   const linked = new Set<string>();
   for (const manager of ["npm", "pnpm", "bun"] as const) {
     const target = await resolveGlobalInstallTarget({
@@ -433,7 +431,6 @@ async function findGlobalPackagesLinkedTo(checkout: string, timeoutMs: number) {
     if (!packageRoot) {
       continue;
     }
-    // A swap killed between its two renames left the link under its backup name.
     if (!(await fs.lstat(packageRoot).catch(() => null))) {
       await restoreInterruptedNpmPackageRootLink(
         path.dirname(packageRoot),
@@ -459,22 +456,6 @@ async function isLinkTo(link: string, dir: string): Promise<boolean> {
   return linked !== null && linked === real;
 }
 
-/**
- * Point the global npm package's `openclaw.mjs`, which its bin shims run, at the release launcher,
- * so `openclaw` on PATH runs the release the launcher selects (a `--no-restart` target is pending
- * until the next Gateway start) and a foreground Gateway start counts toward the trial. The rest
- * of the package stays: this updater and a running Gateway still load from it, and an old service
- * definition may still name its `dist/index.js`. Its disk space stays used until a switch back to
- * npm replaces it (destination ownership recognizes this exact entry).
- *
- * The legacy updater switched to Git by linking the global package to the checkout, which
- * it then rebuilt in place. Releases never rebuild the checkout, so that link is replaced by a
- * directory holding only the entries (writing through it would edit the checkout). Its
- * `dist/index.js` also starts the launcher, for a service definition that names the package path
- * and is not refreshed (`--no-restart`). Other links (a pnpm store path) are written through, as
- * before. The link moves to the backup name npm package updates use, so a process killed before
- * the stage takes its place leaves it where the next Git update puts it back and retries.
- */
 export async function exposeGlobalPackageThroughRelease(
   packageRoot: string,
   slot: string,

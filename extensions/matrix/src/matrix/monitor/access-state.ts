@@ -25,7 +25,6 @@ function normalizeMatrixEntry(raw?: string | null): string | null {
 
 const matrixIngressIdentity = defineStableChannelIngressIdentity({
   key: "sender-id",
-  // The homeserver authenticates event senders (federation signatures); names never match here.
   authentication: "verified",
   normalize: normalizeMatrixEntry,
   matchEntry({ subject, entry }) {
@@ -48,8 +47,6 @@ function resolveMatrixGroupIngress(params: {
   if (params.effectiveRoomUsers.length > 0) {
     return { groupPolicy: "allowlist", groupAllowFrom: params.effectiveRoomUsers };
   }
-  // Preserve the operator's allowlist choice when no sender list resolves: an empty
-  // allowlist must fail closed (group_policy_empty_allowlist) instead of degrading to open.
   if (params.groupPolicy === "allowlist") {
     return { groupPolicy: "allowlist", groupAllowFrom: params.effectiveGroupAllowFrom };
   }
@@ -58,7 +55,7 @@ function resolveMatrixGroupIngress(params: {
 
 export async function resolveMatrixMonitorAccessState(params: {
   allowFrom: Array<string | number>;
-  storeAllowFrom: Array<string | number>;
+  readStoreAllowFrom: () => Promise<string[]>;
   dmPolicy?: "open" | "pairing" | "allowlist" | "disabled";
   groupPolicy?: "open" | "allowlist" | "disabled";
   groupAllowFrom: Array<string | number>;
@@ -80,11 +77,12 @@ export async function resolveMatrixMonitorAccessState(params: {
   });
   const accountId = params.accountId ?? "default";
   const eventKind = params.eventKind ?? "message";
+  let storeAllowFrom: Promise<string[]> | undefined;
   const ingress = getMatrixRuntime().channel.inbound.ingress.createResolver({
     channelId: "matrix",
     accountId,
     identity: matrixIngressIdentity,
-    readStoreAllowFrom: async () => params.storeAllowFrom,
+    readStoreAllowFrom: () => (storeAllowFrom ??= params.readStoreAllowFrom()),
   });
   const resolveMessageIngress = async (
     contextBinding?: ChannelIngressContextBinding,

@@ -10,7 +10,6 @@ import {
   waitForPreparedSessionTranscriptProjection,
 } from "./session-transcript-reconcile.js";
 
-/** Rebuilds a newly admitted session on its prepared physical store, then waits there. */
 export async function recoverSessionTranscriptProjection(
   scope: SessionTranscriptReadScope,
   abortSignal: AbortSignal,

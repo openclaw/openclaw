@@ -20,7 +20,11 @@ import {
   captureReplyMessageInjectionTarget,
 } from "../../sessions/session-controller.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
-import { retireSessionControllerInput } from "../../sessions/session-controller.mailbox-source.js";
+import {
+  beginSessionControllerSourceInjection,
+  retireSessionControllerInput,
+} from "../../sessions/session-controller.mailbox-source.js";
+import { claimSessionControllerTask } from "../../sessions/session-controller.mailbox-task.js";
 import { reserveSessionControllerSource } from "../../sessions/session-controller.mailbox.js";
 import { createExpectedProfileBinding } from "../expected-profile.js";
 import { dispatchInboundMessageMock, installGatewayTestHooks } from "../test-helpers.js";
@@ -53,6 +57,56 @@ function expectUntouched(fixture: Fixture, operation: Operation, cancel: ReturnT
 }
 
 it.for([
+  { ahead: "a message in preparation", waits: true },
+  { ahead: "a person's waiting message", state: "waiting", person: true, waits: true },
+  { ahead: "a message the agent has but has not read", state: "submitted", waits: false },
+  { ahead: "a command result in preparation", person: false, waits: false },
+  { ahead: "a waiting command result", state: "waiting", person: false, waits: false },
+  { ahead: "a waiting helper report", state: "waiting", waits: false },
+  { ahead: "a waiting result (unknown sender)", state: "waiting", unknown: true, waits: true },
+])("makes an ordinary browser send wait behind $ahead: $waits", async (row) => {
+  await using fixture = await createFixture();
+  if (!row.unknown) {
+    bindChatProfile(fixture.client, "ordinary-send@example.test");
+  }
+  const { sessionKey, storePath, sessionId, agentId } = fixture.scope;
+  const earlier = reserveSessionControllerSource(sessionKey, {
+    policy: { mode: "followup" },
+    target: captureSessionTarget({
+      storeScope: storePath,
+      sessionKey,
+      incarnation: sessionId,
+      agentId,
+    }),
+  });
+  earlier.fromPerson = row.person;
+  const turn =
+    row.state === "waiting"
+      ? claimSessionControllerTask(earlier, () => {}).catch(() => undefined)
+      : undefined;
+  const injection =
+    row.state === "submitted" ? beginSessionControllerSourceInjection(earlier) : undefined;
+  await injection?.admit();
+  injection?.submitted();
+  try {
+    const ack = await fixture.send();
+    expect(ack.mock.calls[0]?.[0]).toBe(true);
+    await fixture.dispatchedRecorder;
+    expect(dispatchInboundMessageMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        replyOptions: expect.objectContaining({
+          queueModeOverride: row.waits ? "followup" : undefined,
+        }),
+      }),
+    );
+  } finally {
+    injection?.finish(false);
+    retireSessionControllerInput(earlier);
+    await turn;
+  }
+});
+
+it.for([
   { change: "same profile", boundary: "native" },
   { change: "target closed", boundary: "native" },
   { change: "same profile", boundary: "mailbox" },
@@ -69,6 +123,10 @@ it.for([
     const entered = createDeferred();
     const release = createDeferred();
     const finished = createDeferred();
+    const consumption = createDeferred();
+    const decision = createDeferred();
+    const finishDecision = vi.fn(decision.resolve);
+    const takeDecision = vi.fn(() => finishDecision);
     const terminal = createDeferred();
     const nativeEntered = vi.fn();
     const enqueued = vi.fn();
@@ -124,17 +182,23 @@ it.for([
             assertCurrent();
             enqueued(text);
             options?.onQueueAccepted?.(true);
+            await withinTest(consumption.promise, signal);
           } finally {
             finished.resolve();
           }
         },
       },
     });
-    const request = fixture.send(undefined, { expectedProfileId: profile.id });
+    const request = fixture.send(undefined, {
+      expectedProfileId: profile.id,
+      takeSessionInterventionDecision: takeDecision,
+    });
     try {
       const respond = await withinTest(request, signal);
       expect(respond.mock.calls[0]).toMatchObject({ 0: true, 1: { status: "started" } });
       await withinTest(entered.promise, signal);
+      expect(takeDecision).toHaveBeenCalledOnce();
+      expect(finishDecision).not.toHaveBeenCalled();
       if (older) {
         expect(older.mailbox.owner.active).toBe(operation);
         expect(older.injectionOrder.resolved).toBe(false);
@@ -148,71 +212,39 @@ it.for([
       release.resolve();
       if (older) {
         retireSessionControllerInput(older);
-      } else {
-        await withinTest(finished.promise, signal);
       }
-      await withinTest(terminal.promise, signal);
+      await withinTest(decision.promise, signal);
+      consumption.resolve();
+      await withinTest(finished.promise, signal);
+      expect(nativeEntered).toHaveBeenCalledOnce();
       if (change === "same profile") {
-        expect(nativeEntered).toHaveBeenCalledOnce();
+        await withinTest(terminal.promise, signal);
         expect(enqueued).toHaveBeenCalledExactlyOnceWith(fixture.approvedContent);
+        expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+        expect(operation.result).toBeNull();
       } else {
-        expect(nativeEntered).toHaveBeenCalledOnce();
-        expect.soft(enqueued).not.toHaveBeenCalled();
-        const errorMessage = expect.stringContaining("The message input is no longer available");
-        const failure = fixture.context.dedupe.get(`chat:${fixture.params.idempotencyKey}`);
-        expect.soft(failure).toMatchObject({
-          ok: false,
-          payload: { runId: fixture.params.idempotencyKey, status: "error" },
-        });
-        expect.soft(fixture.context.broadcast).toHaveBeenCalledWith(
-          "chat",
+        await withinTest(fixture.dispatchedRecorder, signal);
+        expect(enqueued).not.toHaveBeenCalled();
+        expect(dispatchInboundMessageMock).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({
-            runId: fixture.params.idempotencyKey,
-            state: "error",
-            errorMessage,
+            replyOptions: expect.objectContaining({
+              operatorAuthority: expect.objectContaining({ profileId: profile.id }),
+              messageInjectionDisposition: "rejected",
+            }),
           }),
-          expect.anything(),
         );
-        expect.soft(failure?.error).toMatchObject({
-          code: "UNAVAILABLE",
-          message: errorMessage,
-        });
       }
-      expect.soft(dispatchInboundMessageMock).not.toHaveBeenCalled();
-      expect.soft(cancel).not.toHaveBeenCalled();
-      expect.soft(fixture.client).not.toHaveProperty("invalidated", true);
-      if (change !== "target closed") {
-        expect.soft(operation.result).toBeNull();
-      }
+      expect(cancel).not.toHaveBeenCalled();
+      expect(fixture.client).not.toHaveProperty("invalidated", true);
       await fixture.finishDispatch();
-      expect.soft(respond).toHaveBeenCalledOnce();
-      if (change !== "same profile") {
-        const transcript = loadTranscriptEventsSync(fixture.scope);
-        expect
-          .soft(transcript.slice(0, fixture.activeTranscript.length))
-          .toEqual(fixture.activeTranscript);
-        const appended = transcript.slice(fixture.activeTranscript.length);
-        expect.soft(appended).toMatchObject([
-          {
-            type: "message",
-            message: {
-              role: "user",
-              content: fixture.approvedContent,
-              idempotencyKey: `${fixture.params.idempotencyKey}:user`,
-              __openclaw: { requesterOrigin: { operatorProfileId: profile.id } },
-            },
-          },
-          {
-            type: "custom_message",
-            customType: "run-failed-before-reply",
-            display: true,
-            excludeFromContext: true,
-            details: { runId: fixture.params.idempotencyKey, error: expect.any(String) },
-          },
-        ]);
-        expect.soft(appended[0]).not.toHaveProperty("message.__openclaw.steerTargetRunId");
-      }
+      expect(respond).toHaveBeenCalledOnce();
+      expect(fixture.context.broadcast).not.toHaveBeenCalledWith(
+        "chat",
+        expect.objectContaining({ runId: fixture.params.idempotencyKey, state: "error" }),
+        expect.anything(),
+      );
     } finally {
+      consumption.resolve();
       phaseObserver.mockRestore();
       if (older) {
         retireSessionControllerInput(older);

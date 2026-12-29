@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import { onAgentEvent, type AgentEventPayload } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   createProcessPollDeliveryContract,
@@ -18,22 +19,26 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
 import { createDynamicToolCall, textToolResult } from "./dynamic-tools.test-support.js";
 import { setCodexTestToolFactory } from "./host-capability.test-support.js";
+import * as waitInput from "./native-wait-input.js";
 import {
   flattenCodexDynamicToolFunctions,
   type CodexDynamicToolCallParams,
   type CodexThreadStartParams,
 } from "./protocol.js";
 import { turnCompleted } from "./protocol.test-helpers.js";
+import { answerCompleted } from "./run-attempt-continuity.test-support.js";
 import {
   bindProductionHarnessHostCapabilitiesForTest,
   createTestParams,
   createCodexRuntimePlanFixture,
   createRuntimeDynamicTool,
   createStartedThreadHarness,
+  createResumeHarness,
   runCodexAppServerAttempt,
   setCodexTestModelSupportsTools,
   setupRunAttemptTestHooks,
   tempDir,
+  threadStartResult,
 } from "./run-attempt-test-harness.js";
 
 function callTool(
@@ -118,6 +123,23 @@ function observeDiagnostics() {
 setupRunAttemptTestHooks();
 
 describe("runCodexAppServerAttempt dynamic tools", () => {
+  it("keeps a pending tool result when Codex completes silently before the tool", async () => {
+    const pending = pendingTool("lookup", "found");
+    const { harness, run } = await startTool(pending.tool);
+    await run.waitForTurnAccepted();
+    const request = callTool(harness, "lookup", "lookup-1");
+    await pending.started;
+    await harness.notify(answerCompleted("NO_REPLY"));
+    await setImmediate();
+    pending.finish();
+    await request;
+    const result = await run;
+    expect(readAttemptTerminal(result).promptError).toBeNull();
+    expect(result.messagesSnapshot).toContainEqual(
+      expect.objectContaining({ role: "toolResult", toolCallId: "lookup-1", isError: false }),
+    );
+  });
+
   it("enforces Gateway policy on an owner turn's tool declarations and callbacks", async () => {
     const task = createRuntimeDynamicTool("managed_task");
     task.parameters = {
@@ -249,8 +271,6 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
   });
 
   it("prepares hosted search policy for a recovered dashboard turn", async () => {
-    // Restart recovery resumes Control UI sessions before the Gateway projection
-    // serves their just-rewritten rows, so policy must prepare its own facts.
     vi.stubEnv("OPENCLAW_STATE_DIR", `${tempDir}/state`);
     const sessionKey = "agent:main:dashboard:recovered";
     const harness = createStartedThreadHarness();
@@ -274,7 +294,6 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
 
   it("retains a required command as one native pending call until terminal collection", async () => {
     const command = createRequiredExecRuntimeContract();
-    // Keep fixture I/O from spending the attempt clock before the command starts.
     const { harness, run } = await startTool(
       { ...command.tool, name: "sandbox_exec" },
       { clock: true },
@@ -322,7 +341,6 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
       },
       { harness, clock: true },
     );
-    // Protocol acceptance owns this test; host I/O must not spend the execution watchdog.
     try {
       await Promise.race([
         turnStarted.promise,
@@ -387,7 +405,6 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
     });
     try {
       await harness.waitForMethod("turn/start");
-      // Start I/O on real time; control only the active tool's deadline.
       vi.useFakeTimers();
       let settled = false;
       const response = callTool(harness, "secrets", "credential-wait", {
@@ -446,6 +463,78 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
         .filter((event) => "toolCallId" in event && event.toolCallId === "call-echo-audit")
         .map((event) => event.type),
     ).toEqual(["tool.execution.started", "tool.execution.completed"]);
+  });
+
+  it("checks a resumed wait against the call that returned a terminal tool result", async () => {
+    const tool = createRuntimeDynamicTool("report");
+    tool.execute = vi
+      .fn()
+      .mockResolvedValueOnce(textToolResult("progress"))
+      .mockResolvedValueOnce({ ...textToolResult("finished"), terminate: true });
+    const params = createTestParams();
+    params.runtimePlan = createCodexRuntimePlanFixture();
+    setCodexTestToolFactory(params, () => [tool]);
+    setCodexTestModelSupportsTools(params, true);
+    onTestFinished(await bindProductionHarnessHostCapabilitiesForTest(params));
+    const warm = createStartedThreadHarness(undefined, { persistedThreads: [] });
+    const first = runCodexAppServerAttempt(params);
+    await first.waitForTurnAccepted();
+    await completeRun(warm, first);
+    warm.close();
+
+    const read = vi
+      .fn<NonNullable<Awaited<ReturnType<typeof waitInput.openNativeWaitInputWindow>>>>()
+      .mockResolvedValue(["wait-1"]);
+    using open = vi.spyOn(waitInput, "openNativeWaitInputWindow").mockResolvedValue(read);
+    const harness = createResumeHarness("thread-1", async (method) => {
+      if (method === "thread/resume") {
+        const result = threadStartResult("thread-1");
+        return {
+          ...result,
+          thread: { ...result.thread, path: "/workspace/codex/sessions/rollout-thread-1.jsonl" },
+        };
+      }
+      return undefined;
+    });
+    const run = runCodexAppServerAttempt(params);
+    try {
+      await run.waitForTurnAccepted();
+      expect(open).toHaveBeenCalledOnce();
+      await harness.notify({
+        method: "item/completed",
+        params: {
+          threadId: "thread-1",
+          turnId: "turn-1",
+          item: {
+            type: "collabAgentToolCall",
+            tool: "wait",
+            id: "wait-1",
+            status: "completed",
+            senderThreadId: "thread-1",
+            receiverThreadIds: ["worker"],
+            agentsStates: { worker: { status: "completed", message: "reading" } },
+          },
+        },
+      });
+      await expect(callTool(harness, "report", "progress")).resolves.toMatchObject({
+        success: true,
+      });
+      expect(read).not.toHaveBeenCalled();
+      await expect(callTool(harness, "report", "final")).resolves.toMatchObject({ success: true });
+      expect(read).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          threadId: "thread-1",
+          turnId: "turn-1",
+          callId: "final",
+          tool: "report",
+        }),
+        new Set(["wait-1"]),
+      );
+    } finally {
+      await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+      harness.close();
+      await run;
+    }
   });
 
   it("emits normalized tool progress around app-server dynamic tool requests", async () => {

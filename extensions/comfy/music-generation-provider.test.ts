@@ -122,7 +122,6 @@ describe("comfy music-generation provider", () => {
   );
 
   it("honors req.timeoutMs for the music workflow poll deadline", async () => {
-    // Regression: music ignored timeoutMs and waited the five-minute default.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     fetchWithSsrFGuardMock.mockImplementation(async (params: { url?: string }) =>
       fetchGuardJson(params.url?.includes("/prompt") ? { prompt_id: "music-job-slow" } : {}),

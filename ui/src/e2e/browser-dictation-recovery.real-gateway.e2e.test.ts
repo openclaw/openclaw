@@ -12,6 +12,7 @@ import {
   waitForControlUiGatewayReconnecting,
 } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
+import { FAKE_MEDIA_LAUNCH_OPTIONS } from "./browser-talk-start-stop.fixtures.ts";
 import { assertServedUi, chatControls, pairFixture } from "./chat-lifecycle.test-support.ts";
 import { connectChatGateway, createChatGatewayInstance } from "./chat-real-gateway.test-support.ts";
 import {
@@ -29,9 +30,7 @@ let releasePath: string;
 const suite = createControlUiE2eSuite({
   name: "Control UI composer dictation recovery",
   startServerBeforeBrowser: true,
-  browserLaunchOptions: {
-    args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"],
-  },
+  browserLaunchOptions: FAKE_MEDIA_LAUNCH_OPTIONS,
   resources: {
     async run(signal) {
       gateway = await connectChatGateway(instance, signal);
@@ -45,8 +44,6 @@ const suite = createControlUiE2eSuite({
     const fixture = path.resolve(suite.artifactDir, "transcriber.cjs");
     startedPath = path.resolve(suite.artifactDir, "transcription-started");
     releasePath = path.resolve(suite.artifactDir, "transcription-release");
-    // Only speech recognition is a fixture: the microphone, transport, Gateway
-    // relay, draft save, and browser reconnect all use their production paths.
     await fs.writeFile(
       fixture,
       [
@@ -116,8 +113,6 @@ async function observeAudio(context: BrowserContext) {
     if (connection > 1) {
       await reconnect.promise;
     }
-    // Use a real socket for the Gateway endpoint so terminate() cuts the TCP
-    // connection even when Playwright is holding the simulated browser route.
     const server = new WebSocket(socket.url(), { origin: origin.origin });
     const opened = createDeferred<boolean>();
     const closed = createDeferred();
@@ -228,7 +223,6 @@ suite.define(() => {
           await pairFixture(page, instance);
           await attachChat(page, link);
           await assertServedUi(page, suite.server.baseUrl);
-          // Hook only the dictation run's socket, not the pairing/bootstrap connection.
           const transport = await observeAudio(context);
           await page.reload();
           await waitForControlUiGatewayReady(page);
@@ -274,8 +268,6 @@ suite.define(() => {
             } else {
               await page.close();
             }
-            // A new page must not be needed to start recognition. The test also
-            // holds the final result so disconnect can hit an in-flight Stop.
             await waitForTranscriber();
             transport.allowReconnect();
             if (mode === "reopen") {
@@ -325,8 +317,6 @@ suite.define(() => {
             await waitForControlUiGatewayReady(active);
             await expect.poll(() => chatControls(active).composer.inputValue()).toBe(expected);
             if (mode === "reopen") {
-              // The Gateway result is still readable, but clearing a committed
-              // draft must not let the browser pick up the consumed ID again.
               const reads = transport.recoveryReads();
               const scope = `chat:v3:${sessionKey}\u0000agent:main`;
               await chatControls(active).composer.fill("");

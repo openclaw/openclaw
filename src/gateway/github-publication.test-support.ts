@@ -32,7 +32,7 @@ import {
 import { ensureCanonicalUserProfileForEmail } from "../state/user-profile-writes.js";
 import { currentGitHubPublicationConfig } from "./github-publication-availability.js";
 import {
-  prepareGitHubPublicationRequesterV2,
+  admitGitHubPublicationRequester,
   type GitHubPublicationRequesterV2,
 } from "./github-publication-requester.js";
 import { createGitHubPublicationRuntime as createRuntime } from "./github-publication-runtime.js";
@@ -46,7 +46,6 @@ import {
 const mocks = vi.hoisted(() => ({
   matchesIdentity: vi.fn(),
   prepareIdentity: vi.fn(),
-  prepareRepositoryIntegration: vi.fn(),
   runCommand: vi.fn(),
   findWorktree: vi.fn(),
   readWorktree: vi.fn(),
@@ -78,7 +77,6 @@ vi.mock("./github-oauth-lifecycle.js", () => ({
   requestCurrentPersonalGitHubRefresh: mocks.refreshIdentity,
 }));
 
-// Git transport is synthetic in this harness; keep real SQLite lease exclusion.
 vi.mock("../agents/worktrees/git-lock.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agents/worktrees/git-lock.js")>()),
   lockWorktreeForProcess: vi.fn(async (record: { repoRoot: string; path: string }) => {
@@ -177,8 +175,8 @@ export async function createSystemGitHubPublicationRequesterFixture(
   assertCurrent?: () => void,
 ) {
   const { createSyntheticPluginRuntimeClient } = await import("./server-plugin-runtime-client.js");
-  const captured = await prepareGitHubPublicationRequesterV2(
-    {
+  const captured = await admitGitHubPublicationRequester(session, {
+    request: {
       client: createSyntheticPluginRuntimeClient({
         operatorRoleActor: { kind: "system" },
         scopes: ["operator.admin"],
@@ -188,8 +186,7 @@ export async function createSystemGitHubPublicationRequesterFixture(
         ? { sessionMutationAuthorization: { assertCurrent, assertTargetCurrent: assertCurrent } }
         : {}),
     },
-    session,
-  );
+  });
   onTestFinished(captured.release);
   return captured;
 }
@@ -245,7 +242,6 @@ export function createTestGitHubPublicationRuntime({
   ...params
 }: PublicationFixtureOptions<Parameters<typeof createRuntime>[0]>) {
   const runtime = createRuntime({
-    prepareRepositoryIntegration: mocks.prepareRepositoryIntegration,
     ...params,
     getCommittedRuntimeConfig,
   });
@@ -263,7 +259,6 @@ export function createTestGitHubPublicationCoordinator(
 ) {
   return withSystemRequesterFixture(
     createCoordinator({
-      prepareRepositoryIntegration: mocks.prepareRepositoryIntegration,
       ...params,
       getCommittedRuntimeConfig,
     }),
@@ -321,7 +316,6 @@ export function commandResult(stdout = "", code = 0) {
 
 type CommandOverride = ReturnType<typeof commandResult> | void;
 
-/** Answer or observe selected commands; unanswered ones fall through to the installed transport. */
 export function overrideCommands(
   override: (argv: string[], input?: string) => CommandOverride | Promise<CommandOverride>,
 ) {
@@ -344,7 +338,6 @@ export function seedLocalPublication(
   },
 ): void {
   ensureGitHubPublicationSchema(database.db);
-  // Omitted nullable columns retain the schema's NULL defaults.
   const row = {
     request_id: params.requestId,
     idempotency_key: `idempotency-${params.requestId}`,
@@ -405,11 +398,9 @@ export let commandCalls: Array<{ argv: string[]; input?: string }>;
 let sessionCreation: ReturnType<typeof buildSessionCreationStamp> | undefined;
 let realWorktree = false;
 
-/** Publish and reset the same real SQLite owner while transport faults stay synthetic. */
 export async function persistPublicationTestSession(sessionKey = SESSION_KEY) {
   setRuntimeConfigSnapshot({
     agents: { entries: { main: { workspace: path.join(root, "workspace") } } },
-    // Publication fixtures exercise lifecycle writes without unrelated maintenance workers.
     session: { maintenance: { mode: "warn" } },
   });
   const original = mocks.loadSession.getMockImplementation()!;
@@ -475,7 +466,6 @@ export function installGitHubPublicationTestHarness(
 ): void {
   const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
     afterAll(async () => {
-      // Agent close releases leases through shared state; drain it before shared state.
       await closePublicationTestAgentDatabases();
       closeOpenClawAgentDatabasesForTest();
       await closeOpenClawStateDatabaseAsync();
@@ -576,8 +566,6 @@ export function installGitHubPublicationTestHarness(
         commandResult,
       }),
     );
-    // Source-policy selection reads canonical session custody, including the
-    // creation-time sandbox required by authenticated requester fixtures.
     setRuntimeConfigSnapshot({
       agents: { entries: { main: { workspace: "/repo/worktree" } } },
     });
@@ -589,8 +577,6 @@ export function installGitHubPublicationTestHarness(
         );
       }
     });
-    // Custody remains persisted for policy reads; release its writer lease so
-    // receipt-only tests can observe a genuinely cold shared database.
     await closePublicationTestAgentDatabases();
     systemPublicationRequester = (await createSystemGitHubPublicationRequesterFixture()).requester;
   });

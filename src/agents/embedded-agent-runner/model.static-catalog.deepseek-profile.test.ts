@@ -7,6 +7,7 @@ import { getGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-m
 import { clearPluginMetadataLifecycleCaches } from "../../plugins/plugin-metadata-lifecycle.js";
 import { hasProfileDefaultOrigin } from "../../plugins/provider-manifest-defaults.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
+import { providerConfig } from "../model-catalog-fixtures.test-support.js";
 import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import { prepareThinkingProfileFixture } from "../model-profile-thinking.test-support.js";
 import {
@@ -31,7 +32,6 @@ beforeEach(() => {
   const root = tempDirs.make("openclaw-deepseek-profile-");
   const pluginRoot = path.join(root, "bundled", "deepseek");
   fs.mkdirSync(pluginRoot, { recursive: true });
-  // Real manifest/package metadata, with executable entrypoints that must never run.
   for (const file of ["openclaw.plugin.json", "package.json"]) {
     fs.copyFileSync(path.join(repoRoot, "extensions/deepseek", file), path.join(pluginRoot, file));
   }
@@ -99,28 +99,22 @@ it("selects the authored DeepSeek profile through real cold bundled admission", 
 });
 
 it.each(["low", "high"] as const)("lets explicit %s own the cold catalog default", (level) => {
-  const cfg: OpenClawConfig = {
-    models: {
-      providers: {
-        deepseek: {
-          api: "openai-completions",
-          baseUrl: "https://api.deepseek.com",
-          models: [
-            {
-              id: lookup.modelId,
-              name: "Configured Flash",
-              reasoning: true,
-              input: ["text", "image"],
-              contextWindow: 1_000_000,
-              maxTokens: 384_000,
-              cost: { input: 0.3, output: 1.2, cacheRead: 0.006, cacheWrite: 0 },
-              compat: { defaultThinkingLevel: level },
-            },
-          ],
-        },
+  const cfg: OpenClawConfig = providerConfig("deepseek", {
+    api: "openai-completions",
+    baseUrl: "https://api.deepseek.com",
+    models: [
+      {
+        id: lookup.modelId,
+        name: "Configured Flash",
+        reasoning: true,
+        input: ["text", "image"],
+        contextWindow: 1_000_000,
+        maxTokens: 384_000,
+        cost: { input: 0.3, output: 1.2, cacheRead: 0.006, cacheWrite: 0 },
+        compat: { defaultThinkingLevel: level },
       },
-    },
-  };
+    ],
+  });
   const catalog = buildThinkingCatalog({ cfg, provider: lookup.provider, model: lookup.modelId });
   expect(catalog[0]?.compat?.defaultThinkingLevel).toBe(level);
   expect(hasProfileDefaultOrigin(catalog[0]?.compat)).toBe(false);

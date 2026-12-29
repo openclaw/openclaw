@@ -12,7 +12,6 @@ const {
   inboundRuntimeMock,
   settingsManagerMock,
 } = useTlonMonitorFixture();
-// The harness configures ~zod as the bot and ~nec as ownerShip.
 const OWNER = "~nec";
 const CLUB_ID = "0v3.q4n5m.6r7s8.9t0u1.2v3a4";
 const DIARY = "diary/~private/notes";
@@ -294,7 +293,6 @@ describe("monitorTlonProvider club (group DM) sender identity", () => {
   });
   it("replays an approved club claim with the club identity, never the claimed ship", async () => {
     startMonitorDefaults();
-    // Both the club event and the owner's approval must reach the monitor handler.
     ingressMock.receive.mockResolvedValue({ kind: "ignored" });
     await withMonitor(async () => {
       await sendChat({ whom: CLUB_ID, author: "~bus", text: "hello from a club", id: "~bus/7" });
@@ -413,7 +411,6 @@ describe("monitorTlonProvider club (group DM) sender identity", () => {
         } else {
           expect(inboundRuntimeMock.buildContext).not.toHaveBeenCalled();
           expect(inboundRuntimeMock.dispatch).not.toHaveBeenCalled();
-          // The owner is told the saved message was not processed and must be resent.
           const confirmation = pokedTexts().join("");
           expect(confirmation).toContain("Approved DM access for");
           expect(confirmation).toContain("was not processed");

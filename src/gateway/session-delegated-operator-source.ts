@@ -7,7 +7,6 @@ import { restoreGatewayQueuedOperatorRecovery } from "./operator-run-recovery.js
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { readSessionDelegatedParticipation } from "./session-principal-run-authority.js";
 
-/** Child turns restore immutable source custody through the same owner as queued and scheduled work. */
 export async function prepareSessionDelegatedOperatorAuthority(params: {
   context?: GatewayRequestContext;
   agentId: string;
@@ -55,10 +54,6 @@ export async function prepareSessionDelegatedOperatorAuthority(params: {
   }
 }
 
-/**
- * Selects participant custody for a system turn. When it returns custody or throws, the restored
- * requester source is released here; otherwise its caller keeps it.
- */
 export async function prepareSessionParticipantSystemTurnAuthority(params: {
   context: GatewayRequestContext;
   agentId: string;

@@ -59,7 +59,6 @@ function prepareWorkerAgeFact(
   }
 }
 
-/** Retain the planning connection until selected rows are checked by the writer. */
 export function prepareSessionMaintenanceInWorker(
   plan: Extract<SessionMaintenanceMetadataCommand, { kind: "maintenance-plan" }> & {
     databaseOptions: ReclamationDatabaseOptions;
@@ -120,7 +119,6 @@ export function reclaimSessionMaintenanceInTransaction(
   );
 }
 
-/** The native adapter and canonical executor share the same optimistic removal partition. */
 export function finalizeSessionMaintenanceInDatabase(
   database: OpenClawAgentDatabase,
   plan: Extract<SqliteSessionReclamationPlan, { kind: "maintenance-finalize" }>,
@@ -150,7 +148,6 @@ export function finalizeSessionMaintenanceInDatabase(
     );
     const sessionIds = plan.retainedMcpSessionIds.filter((id) => removed.has(id));
     if (sessionIds.length) {
-      // Retained transcript windows, including their placeholder nodes, are not live entries.
       const remaining = readSelectedSessionEntriesInDatabase(database, [], {
         transcriptSessionIds: sessionIds,
       });

@@ -10,7 +10,6 @@ import type { SkillsRouteData } from "./view-types.ts";
 function defineSkillsPage(routeId: "skills" | "skill-settings", surface: "discovery" | "settings") {
   return definePage({
     ...routePageSpec(routeId),
-    // A skill's page is a place in the loaded list, not another read: only the agent reloads it.
     loaderDeps: (_context: ApplicationContext, location) =>
       new URLSearchParams(skillsRouteLocation(location).search).get("agent") ?? "",
     loader: async (
@@ -41,7 +40,6 @@ function defineSkillsPage(routeId: "skills" | "skill-settings", surface: "discov
           error = formatUiError(err);
         }
       }
-      // Metadata-only snapshots preserve the transport while inventory overlaps lazy page code.
       const current = gateway.snapshot;
       const reportRead =
         client &&
@@ -54,7 +52,6 @@ function defineSkillsPage(routeId: "skills" | "skill-settings", surface: "discov
         selectionOwner.intentRevision === selectionIntentRevision
           ? loadSkillStatusReport(client, selectedAgentId)
           : undefined;
-      // A preload can be abandoned before a view adopts its failure.
       void reportRead?.catch(() => undefined);
       return {
         gateway,

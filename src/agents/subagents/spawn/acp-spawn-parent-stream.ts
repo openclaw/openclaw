@@ -1,3 +1,7 @@
+import {
+  classifyAgentRunTerminalOutcome,
+  resolveAgentRunLifecycleTerminalFacts,
+} from "@openclaw/normalization-core/agent-run-terminal-outcome";
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord as asObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -120,12 +124,18 @@ export function startAcpSpawnParentStreamRelay(params: {
   const acpProjectionSettings = resolveAcpProjectionSettings(params.cfg ?? {});
   const eventSessionKey = resolveEventSessionKeyForPolicy(parentSessionKey, eventRouting);
   const deliveryContext = structuredClone(params.deliveryContext);
-  const emit = (text: string, contextKey: string) => {
+  let supersedePendingProgress: (() => void) | undefined;
+  const emit = (text: string, contextKey: string, progress = false) => {
     const cleaned = truncate(text.trim(), STREAM_BUFFER_MAX_CHARS);
     if (disposed) {
       return;
     }
+    if (progress) {
+      supersedePendingProgress?.();
+      supersedePendingProgress = undefined;
+    }
     try {
+      let superseded = false;
       const receipt = enqueueSessionEvent(cleaned, {
         agentId: params.requesterAgentId,
         sessionKey: eventSessionKey,
@@ -134,8 +144,13 @@ export function startAcpSpawnParentStreamRelay(params: {
         deliveryContext,
         expectedTarget: params.expectedTarget,
       });
+      if (progress) {
+        supersedePendingProgress = () => {
+          superseded = receipt.cancel();
+        };
+      }
       void receipt.settled.then((outcome) => {
-        if (outcome.status !== "completed") {
+        if (!superseded && outcome.status !== "completed") {
           log.warn("ACP parent relay follow-up failed", { runId, contextKey, ...outcome });
         }
       });
@@ -178,7 +193,7 @@ export function startAcpSpawnParentStreamRelay(params: {
     if (!snippet) {
       return;
     }
-    emit(`${relayLabel}: ${snippet}`, `${contextPrefix}:progress`);
+    emit(`${relayLabel}: ${snippet}`, `${contextPrefix}:progress`, true);
   };
 
   const appendVisibleProgress = (delta: string, kind: string) => {
@@ -347,7 +362,13 @@ export function startAcpSpawnParentStreamRelay(params: {
       appendVisibleProgress(replaceableAssistantSnapshot, "assistant:replaceable");
     }
     flushPending();
-    if (phase === "end") {
+    const outcome =
+      phase === "end"
+        ? classifyAgentRunTerminalOutcome(
+            resolveAgentRunLifecycleTerminalFacts({ phase, data: event.data }),
+          )
+        : "failure";
+    if (outcome === "success") {
       const startedAt = asFiniteNumber(event.data.startedAt);
       const endedAt = asFiniteNumber(event.data.endedAt);
       const durationMs =
@@ -360,6 +381,10 @@ export function startAcpSpawnParentStreamRelay(params: {
           : `${relayLabel} run completed.`,
         `${contextPrefix}:done`,
       );
+    } else if (outcome === "cancellation") {
+      emit(`${relayLabel} run cancelled.`, `${contextPrefix}:cancelled`);
+    } else if (outcome === "timeout") {
+      emit(`${relayLabel} run timed out.`, `${contextPrefix}:timeout`);
     } else {
       const errorText = normalizeOptionalString(event.data.error);
       emit(

@@ -17,13 +17,10 @@ export function isContainedPluginPath(
   targetPath: string,
   cache: Map<string, string>,
 ): boolean {
-  // Project unresolved suffixes from the nearest real ancestor so missing disabled
-  // artifacts stay inspectable without accepting symlink or path-alias escapes.
   const resolveProjectedPath = (inputPath: string): string | null => {
     const target = path.resolve(inputPath);
     for (let cursor = target; ; cursor = path.dirname(cursor)) {
       try {
-        // Successful realpath facts already establish existence within this comparison.
         if (!cache.has(cursor)) {
           fs.lstatSync(cursor);
         }
@@ -57,8 +54,6 @@ function resolvePluginRegistryRecordContent(
     packageJson,
     ...record
   } = plugin;
-  // Only bundledDist changes runtime artifact selection. The store drops other build metadata,
-  // so omit packageBuild when bundledDist is undeclared or legacy rows report false drift.
   const stableRecord = Object.assign(
     record,
     packageBuild?.bundledDist === undefined
@@ -120,8 +115,6 @@ export function diffPluginRegistryRecords(
   comparePackageJsonPath: boolean,
   excludedPlugins: ReadonlyMap<string, string>,
 ): PluginRegistryDifference[] {
-  // Attribute the same normalized record, install, and diagnostic facts that can make the
-  // whole registry stale. Reporting a narrower comparison would hide the owning plugin.
   const persistedPlugins = new Map(persisted.plugins.map((plugin) => [plugin.pluginId, plugin]));
   const derivedPlugins = new Map(derived.plugins.map((plugin) => [plugin.pluginId, plugin]));
   const persistedDiagnostics = groupPluginRecords(persisted.diagnostics, (entry) => entry.pluginId);
@@ -141,8 +134,6 @@ export function diffPluginRegistryRecords(
     .flatMap((pluginId) => {
       const persistedPlugin = persistedPlugins.get(pluginId);
       const derivedPlugin = derivedPlugins.get(pluginId);
-      // Name the differing facet: the two source paths are often identical when only
-      // the install record or a diagnostic changed, so sources alone explain nothing.
       const facets: Array<[PluginRegistryDifferenceFacet, unknown, unknown]> = [
         [
           "record",

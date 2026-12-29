@@ -16,7 +16,6 @@ describe("sandbox config merges", () => {
     expect(resolveSandboxScope({ scope: "shared" })).toBe("shared");
     expect(resolveSandboxScope({ scope: "agent" })).toBe("agent");
   });
-
   it("merges sandbox docker env and ulimits (agent wins)", () => {
     const resolved = resolve(
       {
@@ -38,7 +37,6 @@ describe("sandbox config merges", () => {
   });
 
   it("resolves docker binds and shared-scope override behavior", () => {
-    // Shared scope intentionally ignores agent-specific Docker overrides.
     const globalBind = "/var/run/docker.sock:/var/run/docker.sock";
     const agentBind = "/home/user/source:/source:rw";
     for (const [scope, globalBinds, agentBinds, expected] of [
@@ -73,7 +71,6 @@ describe("sandbox config merges", () => {
       expect(resolved.prune).toEqual(scope === "agent" ? agentPrune : prune);
     }
   });
-
   it("merges sandbox ssh settings and ignores agent overrides under shared scope", () => {
     const ssh = resolve(
       {
@@ -107,8 +104,10 @@ describe("sandbox config merges", () => {
     ).ssh;
     expect(sshShared.target).toBe("global@example.com:22");
   });
-
-  it("defaults sandbox backend to docker", () => {
+  it("defaults sandbox backend to docker, normalizes builtin ids, keeps custom ids", () => {
     expect(resolveSandboxConfigForAgent().backend).toBe("docker");
+    expect(resolve({ backend: " Podman " }, { backend: "Podman" }).backend).toBe("podman");
+    expect(resolve({ backend: "Podman" }, { backend: "  " }).backend).toBe("podman");
+    expect(resolve({}, { backend: " Remote " }).backend).toBe("Remote");
   });
 });

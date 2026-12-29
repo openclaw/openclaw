@@ -149,7 +149,6 @@ export default definePluginEntry({
           };
         },
         workSessions: listWorkSessions,
-        // Source checkouts, the flattened dist bundle, and installed packages all keep assets/ at the plugin root.
         assetsDir: path.join(api.rootDir ?? path.dirname(fileURLToPath(import.meta.url)), "assets"),
         getStore: async () => {
           await readiness?.catch(() => {});

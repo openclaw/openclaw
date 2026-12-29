@@ -205,7 +205,6 @@ describe("chat model runtime choices", () => {
       result.sessions[0]!.agentRuntime = { id: "codex", source: "session-key" };
       customModel.runtimeChoices = undefined;
       await draw();
-      // Beside the OpenAI mark the trigger drops "GPT"; the picker row keeps the full name.
       expect(triggerLabel(container)).toBe("5.6 Sol");
       expect(container.querySelector(".chat-controls__trigger-provider-icon")).not.toBeNull();
       expect(optionName(row(solSelector))).toBe("GPT-5.6 Sol");
@@ -367,6 +366,61 @@ it("carries provider presentation from the admitted catalog into trigger and pic
   );
   expect(container.querySelector('[data-chat-model-option="workstation/local"]')).not.toBeNull();
   expect(onModelSelect).not.toHaveBeenCalled();
+});
+
+it.each([false, true])(
+  "shows each model's maker icon behind an unbranded proxy without catalog families (reversed: %s)",
+  async (reversed) => {
+    const claude: ModelCatalogEntry = {
+      provider: "cliproxy",
+      id: "claude-opus-5-5",
+      name: "Claude Opus 5.5",
+      available: true,
+    };
+    const gpt: ModelCatalogEntry = {
+      provider: "cliproxy",
+      id: "gpt-6.3-astra",
+      name: "GPT-6.3 Astra",
+      available: true,
+    };
+    const container = await renderControls(
+      sessionsFor(claude),
+      [
+        ...(reversed ? [gpt, claude] : [claude, gpt]),
+        { provider: "workstation", id: "local", name: "Local model", available: true },
+      ],
+      { onModelSelect: vi.fn(async () => {}) },
+    );
+    const icon = (selector: string) => {
+      const brand = container.querySelector<HTMLElement>(selector);
+      return brand?.dataset.providerIcon ?? brand?.textContent;
+    };
+    expect(icon(".chat-controls__trigger-provider-icon")).toBe("claude");
+    expect(
+      icon('[data-chat-model-option="cliproxy/claude-opus-5-5"] .chat-controls__provider-icon'),
+    ).toBe("claude");
+    expect(
+      icon('[data-chat-model-option="cliproxy/gpt-6.3-astra"] .chat-controls__provider-icon'),
+    ).toBe("codex");
+    expect(icon('[data-chat-model-provider-toggle="cliproxy"] .chat-controls__provider-icon')).toBe(
+      "C",
+    );
+  },
+);
+
+it("keeps configured provider artwork when an alternate runtime is selected", async () => {
+  const entry = withChoice({}, { providerIcon: { source: "builtin", name: "server" } });
+  const container = await renderRuntimeModel(entry, "codex");
+  await vi.dynamicImportSettled();
+  flush();
+  const trigger = container.querySelector<HTMLElement>(".chat-controls__trigger-provider-icon");
+  expect(trigger?.dataset.providerIcon).toBeUndefined();
+  expect(trigger?.querySelector("svg")).not.toBeNull();
+  expect(
+    container
+      .querySelector('.chat-controls__runtime-option[data-chat-model-runtime="codex"]')
+      ?.getAttribute("aria-pressed"),
+  ).toBe("true");
 });
 
 it("retains model controls when inference credentials belong to the worker", async () => {

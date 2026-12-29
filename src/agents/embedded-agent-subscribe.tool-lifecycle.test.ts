@@ -65,7 +65,6 @@ it.each([
       `tool_recording_failed: phase=${phase} tool=message toolCallId=nested-call error=Error`,
     );
     if (phase === "activity") {
-      // The card still gets its end event.
       expect(h.toolPhases()).toEqual(["start", "result"]);
     }
   },

@@ -13,7 +13,6 @@ import { handlePendingApprovalRequestWithDelivery } from "./server-methods/appro
 import { bindApprovalRequesterMetadata } from "./server-methods/approval-shared.js";
 import type { GatewayRequestHandlerOptions } from "./server-methods/types.js";
 
-/** A host-admitted App operation uses the same manager, reviewers, delivery and redemption as other plugin work. */
 export async function requestMcpAppToolApproval(params: {
   options: GatewayRequestHandlerOptions;
   agentId: string;

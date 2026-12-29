@@ -1,8 +1,8 @@
-"""Synthetic revision-export benchmark; run with Python 3 and Git on POSIX.
+"""Synthetic revision-export benchmark for POSIX with Bash, Git, Node.js, and Python 3.
 
 Usage: python3 scripts/perf/pr-export-tree.py NEW_DIRECTORY [--samples 5]
-Creates 62,000 files / ~1.1 GB in hundreds of packs, then interleaves archive and
-bounded exports. All data is synthetic. Fresh partial clones isolate hydration;
+Creates 62,000 files / ~1.1 GB in hundreds of packs, then interleaves Git archive,
+Python, and native bounded exports. All data is synthetic. Fresh partial clones isolate hydration;
 warm runs reuse the populated source. Metrics include child CPU, RSS, and on
 Linux physical input bytes from wait4, plus Trace2 and packed-object access logs.
 """
@@ -27,7 +27,7 @@ root = args.directory.resolve()
 root.mkdir(parents=True, exist_ok=False)
 repo = root / "source"
 repo.mkdir()
-exporter = Path(__file__).resolve().parents[1] / "pr-lib/export-tree.py"
+exporters = Path(__file__).resolve().parents[1] / "pr-lib"
 env = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")
 
 
@@ -81,8 +81,6 @@ def measure(kind, state, index):
         access = root / f"{label}.packs"
         run_env = dict(env, GIT_TRACE2_PERF=str(trace), GIT_TRACE_PACK_ACCESS=str(access))
         if state == "cold":
-            # Evict only this synthetic store's clean pack/index pages, never
-            # the host's global cache or another repository's data.
             for file in (source / ".git/objects/pack").iterdir():
                 with file.open("rb") as stream:
                     os.posix_fadvise(stream.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
@@ -90,10 +88,11 @@ def measure(kind, state, index):
             command = ["sh", "-c", 'git -C "$1" archive --output="$2/tree.tar" main -- scripts/pr scripts/pr-lib && tar -xf "$2/tree.tar" -C "$3"',
                        "export", str(source), str(work), str(output)]
         else:
-            command = [sys.executable, "-I", "-B", str(exporter), shutil.which("git"), str(source), "main", str(output), "scripts/pr", "scripts/pr-lib"]
+            launcher = ([sys.executable, "-I", "-B", str(exporters / "export-tree.py")]
+                        if kind == "python" else ["bash", "-p", str(exporters / "export-tree.sh")])
+            command = [*launcher, shutil.which("git"), str(source), "main", str(output), "scripts/pr", "scripts/pr-lib"]
         start = time.perf_counter()
         child = subprocess.Popen(command, env=run_env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        # wait4 records this process tree's peak rather than the harness lifetime peak.
         _, wait_status, usage = os.wait4(child.pid, 0)
         child.returncode = os.waitstatus_to_exitcode(wait_status)
         error = child.stderr.read()
@@ -114,10 +113,9 @@ def measure(kind, state, index):
         (root / "results.json").write_text(json.dumps({"fixture": metadata, "samples": results}, indent=2))
 
 
-# A/A controls followed by paired A/B samples; each partial run starts unhydrated.
 for state in args.states:
     for index in range(2):
         measure("archive", state, f"control-{index}")
     for index in range(args.samples):
-        for kind in ["archive", "export"]:
+        for kind in ["archive", "python", "export"]:
             measure(kind, state, index)

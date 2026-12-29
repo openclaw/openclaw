@@ -223,7 +223,7 @@ class WearContextPickerTest {
             realtimeCapturing = false,
             realtimePlaying = false,
             realtimeMouthLevel = 0f,
-            realtimePlaybackFailed = false,
+            realtimePlaybackFailure = null,
             realtimeThinkingOverride = false,
             actionBusy = busy,
             inputEnabled = true,
@@ -281,6 +281,7 @@ class WearContextPickerTest {
     fun fixture() =
       WearConversationSnapshot(
         gatewayState = WearGatewayState.CONNECTED,
+        activeAgentId = "research-assistant",
         activeSessionId = "watch",
         activeSessionTitle = "Watch research session",
         agents = listOf(WearAgent("research-assistant", "Research assistant", null, true), WearAgent("travel", "Travel assistant", null, false)),

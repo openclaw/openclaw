@@ -8,7 +8,6 @@ export const managedMemoryEntrypoint = {
   distWorkerPath: "tooling/managed-memory-launcher.js",
 } as const;
 
-/** Resolve the standalone launcher in source checkouts and packaged tooling. */
 export function resolveManagedMemoryEntrypointUrl(): URL {
   const current = new URL(import.meta.url);
   const distIndex = current.pathname.lastIndexOf("/dist/");

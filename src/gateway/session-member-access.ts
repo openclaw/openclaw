@@ -18,7 +18,6 @@ export type SessionMemberAccessFacts = {
   incognito?: boolean;
 };
 
-/** Sharing facts only: method scopes, agent admission, and lifecycle remain separate checks. */
 export function resolveSessionMemberAccess(facts: SessionMemberAccessFacts): {
   access: SessionMemberAccess;
   role: SessionSharingRole;
@@ -42,8 +41,6 @@ export function resolveSessionMemberAccess(facts: SessionMemberAccessFacts): {
           ? "member"
           : "viewer";
   const privileged = role === "owner" || role === "admin";
-  // The ceiling bounds every foreign session of an "invited" role, and only member sessions of a
-  // "view" or "suggest" role, which keep their role-wide access elsewhere.
   const invited =
     ceiling !== undefined && !privileged && (cap === "invited" || facts.member.present);
   const canRead =
@@ -56,7 +53,6 @@ export function resolveSessionMemberAccess(facts: SessionMemberAccessFacts): {
   const hidden = !privileged && (cap === "none" || (cap === "invited" && !facts.member.present));
   const capped = cap === "invited" || cap === "view" || cap === "suggest";
   const levels = ["read", "suggest", "send"] as const;
-  // A suggest role keeps its role-wide suggestion level in member sessions that allow suggestions.
   const floor = cap === "suggest" && facts.visibility === "suggest" ? 1 : 0;
   const invitedLevel =
     ceiling && facts.member.present
@@ -76,7 +72,6 @@ export function resolveSessionMemberAccess(facts: SessionMemberAccessFacts): {
   const canSuggest = invited
     ? canRead && (invitedLevel === "suggest" || invitedLevel === "send")
     : !(role === "viewer" && cap === "view") && facts.visibility === "suggest";
-  // Mirrors the existing permission projection; session-only writes cannot start foreign turns.
   const canStart =
     operatorScopeSatisfied("operator.write", facts.scopes) ||
     (facts.creator && operatorScopeSatisfied("operator.sessions.write", facts.scopes));
@@ -107,7 +102,6 @@ export function resolveSessionMemberAccess(facts: SessionMemberAccessFacts): {
   };
 }
 
-/** Validate a requested grant against the invitee's role, never the inviter's scopes. */
 export function resolveSessionInvitationAccess(
   policy: Pick<GatewayOperatorRoleDefinition, "sessions"> | undefined,
   requested: SessionMemberPermissionLevel | undefined,

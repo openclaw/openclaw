@@ -49,9 +49,6 @@ function readOfficialCatalogFileSync(): ChannelCatalogEntryLike[] {
       const entries = Array.isArray(payload.value.entries)
         ? payload.value.entries.filter((entry): entry is ChannelCatalogEntryLike => isRecord(entry))
         : [];
-      // The source catalog is available before dist/channel-catalog.json exists and carries
-      // promotion metadata for external channels. Keep it first so a stale local dist artifact
-      // cannot hide current metadata; the generated dist catalog still contributes bundled rows.
       return [...bundledExternalEntries, ...entries];
     }
   }
@@ -99,7 +96,6 @@ export function listBundledChannelCatalogEntries(): BundledChannelCatalogEntry[]
   for (const entry of readOfficialCatalogFileSync()) {
     const channelEntry = toBundledChannelEntry(entry);
     if (channelEntry) {
-      // Package manifests win over the generated catalog when both describe the same id.
       entries.set(channelEntry.id, entries.get(channelEntry.id) ?? channelEntry);
     }
   }
@@ -110,7 +106,6 @@ export function listBundledChannelCatalogEntries(): BundledChannelCatalogEntry[]
   return catalog;
 }
 
-/** Finds bundled or generated channel metadata by id or alias. */
 export function findBundledChannelCatalogMetadata(
   channelId: string,
 ): PluginPackageChannel | undefined {

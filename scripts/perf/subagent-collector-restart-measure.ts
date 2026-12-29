@@ -1,16 +1,3 @@
-/**
- * Offline completion recovery on a synthetic Team fixture (never use live state).
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/subagent-collector-restart-measure.ts \
- *   --fixture /absolute/synthetic-fixture --output /absolute/result.json \
- *   [--source /absolute/restore-metadata.base.ts] [--control] [--allocation]
- *   [--shutdown-completions]
- * Interleave A/A/B processes, at least five each. Imports, fixture reset and compact
- * hydration are outside timing; restore metadata includes its real worker commit.
- * Acceptance: all 16 interrupted collectors become waitable; completed-cohort controls
- * retain their results without a consistent timing/CPU/allocation regression.
- * Shutdown mode instead requires all 16 legacy quiet kills to retain deliverable errors;
- * compare its already-repaired controls separately from the required one-time writes.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";

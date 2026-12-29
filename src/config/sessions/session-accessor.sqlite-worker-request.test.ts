@@ -108,7 +108,6 @@ test.each(["queued", "qualification"])(
       databaseAuthority:
         phase === "qualification"
           ? {
-              // Only the state access boundary is substituted; transport and settlement are real.
               stateAccess: {
                 canonicalPath: "/synthetic/retired-worker/state.sqlite",
                 processOwner: undefined,

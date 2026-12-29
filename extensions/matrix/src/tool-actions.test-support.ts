@@ -1,4 +1,3 @@
-// Shared public-entry Matrix action fixture; module mocks precede the runtime import.
 import { vi } from "vitest";
 import type { ChannelMessageActionContext } from "../runtime-api.js";
 import type { CoreConfig } from "./types.js";
@@ -91,7 +90,6 @@ vi.mock("./profile-update.js", () => ({
   applyMatrixProfileUpdate: (...args: unknown[]) => mocks.applyMatrixProfileUpdate(...args),
 }));
 
-// Load the adapter only after its lower-operation and read-policy mocks are registered.
 const { matrixMessageActions } = await import("./actions.js");
 
 export const matrixActionResults = results;

@@ -235,6 +235,16 @@ describe("clawhub skills", () => {
     );
   });
 
+  it("keeps the Trending feed display name when the listing supplies only identity and status", async () => {
+    catalogListing({ family: "skill", name: "weather", ownerHandle: "alice", isOfficial: false });
+    await expect(catalog({ feed: "trending" })).resolves.toMatchObject({
+      items: [
+        { installRef: "@alice/weather", displayName: trendingWeather.displayName, official: false },
+      ],
+      nextCursor: "snapshot:next",
+    });
+  });
+
   it.each([{ family: "code-plugin" }, { ownerHandle: "bob" }])(
     "does not borrow official status from mismatched trending metadata: %j",
     async (mismatch) => {

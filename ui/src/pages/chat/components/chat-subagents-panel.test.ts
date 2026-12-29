@@ -3,7 +3,6 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { createComponent } from "solid-js";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.ts";
-import { GatewayRequestError } from "../../../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../../api/types.ts";
 import { childSessionListQuery } from "../../../lib/sessions/child-session-data.ts";
 import {
@@ -13,6 +12,7 @@ import {
 import { disposeSidebarContextLifecycles } from "../../../test-helpers/app-sidebar-context-lifecycle.ts";
 import { createContext, createGatewayHarness } from "../../../test-helpers/app-sidebar.ts";
 import { createTestGatewayClient } from "../../../test-helpers/gateway-client.ts";
+import { gatewayRequestError } from "../../../test-helpers/gateway-errors.test-support.ts";
 import {
   gatewayHelloForMethods,
   SESSION_MUTATION_TEST_METHODS,
@@ -147,6 +147,12 @@ const child = (id: string): GatewaySessionRow => ({
   sharingRole: "owner",
   updatedAt: 1,
 });
+const finishedChild = (id: string, status: "done" | "failed" = "done"): GatewaySessionRow => ({
+  ...child(id),
+  status,
+  hasActiveRun: false,
+  activeRunIds: [],
+});
 const page = (rows: GatewaySessionRow[], extra: Partial<SessionsListResult> = {}) => ({
   ...sessionsResult(rows),
   hasMore: false,
@@ -217,12 +223,7 @@ it("leaves mobile child history with the embedded transcript", async () => {
 });
 
 it("leaves a warm roster on mobile without re-reading a finished detail", async () => {
-  const row = {
-    ...child("finished"),
-    status: "done" as const,
-    activeRunIds: [],
-    hasActiveRun: false,
-  };
+  const row = finishedChild("finished");
   const read = vi.fn(() => history(row.sessionId));
   const f = mountRows(() => [row], false, { history: read });
   await f.waitForCount(openSelector(false), 1);
@@ -320,12 +321,9 @@ it.each([false, true])(
         activeModel: "model-c",
       },
       {
-        ...child("done"),
+        ...finishedChild("done"),
         model: "model-d",
         modelProvider: "google",
-        status: "done" as const,
-        hasActiveRun: false,
-        activeRunIds: [],
       },
       {
         ...child("unknown"),
@@ -385,13 +383,9 @@ it.each([undefined, false, true])(
   "shows working agents before finished history and pages the %s list on demand",
   async (mobile) => {
     const working = child("working");
-    const finished = Array.from({ length: 21 }, (_, index): GatewaySessionRow => ({
-      ...child(`finished-${index}`),
-      // The continuation stays reachable even before the desktop Done group exists.
-      status: index < 10 ? "failed" : "done",
-      hasActiveRun: false,
-      activeRunIds: [],
-    }));
+    const finished = Array.from({ length: 21 }, (_, index) =>
+      finishedChild(`finished-${index}`, index < 10 ? "failed" : "done"),
+    );
     const preview = createDeferred();
     const secondPage = createDeferred();
     const pages: Array<{ offset: number; limit: number }> = [];
@@ -469,16 +463,7 @@ it.each([undefined, false, true])(
   "pages Finished directly while Working also has more in the %s list",
   async (mobile) => {
     const working = Array.from({ length: 101 }, (_, index) => child(`working-${index}`));
-    const finished = Array.from(
-      { length: 11 },
-      (_, index) =>
-        ({
-          ...child(`finished-${index}`),
-          status: "done",
-          hasActiveRun: false,
-          activeRunIds: [],
-        }) satisfies GatewaySessionRow,
-    );
+    const finished = Array.from({ length: 11 }, (_, index) => finishedChild(`finished-${index}`));
     const requests: unknown[] = [];
     const f = mountRows(() => [], mobile, {
       list: ({ subagentView, offset, limit }) => {
@@ -517,12 +502,7 @@ it.each([undefined, false, true])(
 it("identifies a working continuation without assigning its remaining rows to Done", async () => {
   const working = Array.from({ length: 101 }, (_, index) => child(`working-${index}`));
   const pages: Array<{ offset: number; limit: number }> = [];
-  const failed = {
-    ...child("failed"),
-    status: "failed" as const,
-    activeRunIds: [],
-    hasActiveRun: false,
-  };
+  const failed = finishedChild("failed", "failed");
   const f = mountRows(() => [], false, {
     list: (params) => {
       if (params.subagentView === "finished") {
@@ -560,12 +540,7 @@ it.each([undefined, false, true])(
   "keeps the working row and Stop usable when a finished preview needs retry in the %s list",
   async (mobile) => {
     const working = child("active");
-    const done = {
-      ...child("done"),
-      status: "done" as const,
-      hasActiveRun: false,
-      activeRunIds: [],
-    };
+    const done = finishedChild("done");
     let attempts = 0;
     const f = mountRows(() => [], mobile, {
       list: (params) => {
@@ -573,9 +548,7 @@ it.each([undefined, false, true])(
           return page([working]);
         }
         if (++attempts === 1) {
-          throw new GatewayRequestError({
-            code: "UNAVAILABLE",
-            message: "Finished preview unavailable",
+          throw gatewayRequestError("UNAVAILABLE", "Finished preview unavailable", {
             retryable: true,
           });
         }
@@ -742,7 +715,6 @@ it.each([undefined, true])(
       ),
     );
     if (mobile) {
-      // Touch navigation need not focus its row button.
       if (document.activeElement instanceof HTMLElement) {
         document.activeElement.blur();
       }
@@ -898,12 +870,7 @@ it("dismisses a confirmed deletion of the inspected incarnation while finished p
 
 it("holds an off-page successor detail until its own generation is known", async () => {
   const successor = child("successor");
-  const other = {
-    ...child("other"),
-    status: "done" as const,
-    hasActiveRun: false,
-    activeRunIds: [],
-  };
+  const other = finishedChild("other");
   const wait = createDeferred<{ session: GatewaySessionRow }>();
   const started = createDeferred();
   const f = mountPanel((method, params) => {

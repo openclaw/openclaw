@@ -1,6 +1,3 @@
-/**
- * Wraps pi-tui keybindings with OpenClaw-specific actions and per-agent overrides.
- */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -14,7 +11,6 @@ import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coe
 import { createInvalidConfigError } from "../../config/io.invalid-config.js";
 import { getAgentDir } from "../config.js";
 
-/** OpenClaw-specific key ids added to the shared pi-tui keybinding registry. */
 type AppKeybindings = Record<keyof typeof APP_KEYBINDINGS, true>;
 
 declare module "@earendil-works/pi-tui" {
@@ -140,7 +136,6 @@ const RETIRED_KEYBINDING_NAMES = {
   deleteSessionNoninvasive: "app.session.deleteNoninvasive",
 } as const satisfies Record<string, keyof typeof APP_KEYBINDINGS | keyof typeof TUI_KEYBINDINGS>;
 
-/** Validates bindings and orders known entries ahead of unknown extras. */
 function parseKeybindingsConfig(
   rawConfig: Record<string, unknown>,
   configPath: string,
@@ -177,7 +172,6 @@ function orderKeybindingsConfig(config: KeybindingsConfig): KeybindingsConfig {
   return Object.fromEntries([...known, ...extras].map((key) => [key, config[key]]));
 }
 
-/** Keybinding manager that loads OpenClaw defaults plus optional user overrides. */
 export class KeybindingsManager extends TuiKeybindingsManager {
   constructor(
     userBindings: KeybindingsConfig = {},
@@ -186,14 +180,12 @@ export class KeybindingsManager extends TuiKeybindingsManager {
     super(KEYBINDINGS, userBindings);
   }
 
-  /** Creates a manager from the agent keybindings.json file. */
   static create(agentDir: string = getAgentDir()): KeybindingsManager {
     const configPath = join(agentDir, "keybindings.json");
     const userBindings = KeybindingsManager.loadFromFile(configPath);
     return new KeybindingsManager(userBindings, configPath);
   }
 
-  /** Reloads user overrides from disk when this manager was created with a config path. */
   reload(): void {
     if (!this.configPath) {
       return;
@@ -201,7 +193,6 @@ export class KeybindingsManager extends TuiKeybindingsManager {
     this.setUserBindings(KeybindingsManager.loadFromFile(this.configPath));
   }
 
-  /** Returns the currently resolved keybinding map after defaults and overrides. */
   getEffectiveConfig(): KeybindingsConfig {
     return this.getResolvedBindings();
   }

@@ -8,7 +8,6 @@ import type { BrokerResourceResponse } from "./resource-protocol.js";
 
 type ReadResponse = Extract<BrokerResponse, { type: "file-read-chunk" | "file-read-result" }>;
 
-/** Request state only; the existing broker owns process startup, failure, and shutdown. */
 export class BrokerFileReads {
   private readonly pending = new Map<
     number,

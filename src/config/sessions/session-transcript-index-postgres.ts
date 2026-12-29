@@ -27,7 +27,6 @@ export type TranscriptWindowUpdate = UpdateQueryBuilder<
 
 export type TranscriptWindowPostimage = { sessionKey: string; updatedAt: number | null };
 
-/** Writes each bounded PG projection chunk within the caller's existing transaction. */
 export function createPostgresProjectionFlusher(db: EngineConnection, sessionId: string) {
   type Chunk = {
     activeRows: PreparedSessionTranscriptProjection["activeRows"];
@@ -125,8 +124,6 @@ export function createPostgresProjectionFlusher(db: EngineConnection, sessionId:
                       .returning("session_id");
               })
             : withFacts;
-        // All writes target distinct tables and use prepared values. Only FTS content
-        // depends on a sibling write, through the allocation owner's RETURNING rows.
         if (windowUpdate) {
           return withWatermark
             .with("projection_window", () =>
@@ -167,7 +164,6 @@ export function createPostgresProjectionFlusher(db: EngineConnection, sessionId:
       );
       const key = `${chunk.activeRows.length}:${chunk.ftsRows.length}:${chunk.factRows.length}:${finalizedFacts}:${mode}`;
       const finalWindow = offset + TRANSCRIPT_INSERT_BATCH_SIZE >= count ? windowUpdate : undefined;
-      // The supplied mutation contains this append's values; never cache those bindings.
       let write = finalWindow
         ? prepare(
             chunk.activeRows.length,

@@ -18,17 +18,17 @@ import { needsRequesterSettleFindings } from "./subagent-announce.requester-sett
 const REQUESTER_SETTLE_WAKE_ROUTE_NOTICE_MAX_CHARS = 1_024;
 const ROUTE_NOTICE_TRUNCATION = "\n[model-route changes truncated]";
 const PENDING_ROSTER_MAX = 5;
+const READ_RESULT_TASK_MAX_CHARS = 160;
+const READ_RESULT_TASKS_TOTAL_MAX_CHARS = 4_000;
 
 export function buildRequesterSettleWakeMessage(params: {
   findings?: string;
   requireVisibleReply: boolean;
   parentOnly?: boolean;
-  /** A yield handed the conversation back; private results stay input, the final is delivered. */
   yieldedFinalDeliverable?: boolean;
-  /** The bounded descendant-delivery wait expired before every result arrived. */
   descendantsUnsettled?: boolean;
   children: readonly SubagentRunRecord[];
-  /** Members of the same yielded batch that are still working and report later. */
+  hasRemovedChildren?: boolean;
   pendingMembers?: readonly SubagentRunRecord[];
   requesterIsSubagent?: boolean;
   completionChannel?: string;
@@ -46,13 +46,11 @@ export function buildRequesterSettleWakeMessage(params: {
         runId: child.runId,
         label: child.label ?? null,
       }),
-      `The child will resume only through sessions_send to ${child.childSessionKey}. Do not wait for its completion without sending the needed continuation.`,
+      `The child will resume only through sessions_send to ${child.childSessionKey} without mode, or with mode "resume"; mode "followup" starts a separate turn and ends this wait. Do not wait for its completion without sending the needed continuation.`,
       wrapPromptDataBlock({ label: "Acknowledgment", text: pauseNotice.acknowledgment }),
     ].join("\n");
   }
   const deliveredChildren = params.children.filter((entry) => !needsRequesterSettleFindings(entry));
-  // The scheduling row need not be the rerouted child. Keep every current
-  // needed child's producer-owned notice, with stable bytes and one batch-wide cap.
   const routeNotices = [
     ...new Set(
       params.children.flatMap((entry) => {
@@ -73,7 +71,6 @@ export function buildRequesterSettleWakeMessage(params: {
       : routeNotices;
   const completionChannel = normalizeMessageChannel(params.completionChannel);
   const pending = params.pendingMembers ?? [];
-  // Name pending siblings by short identifiers only; their task text stays out of the prompt.
   const pendingNames = pending
     .slice(0, PENDING_ROSTER_MAX)
     .map((member) =>
@@ -82,6 +79,10 @@ export function buildRequesterSettleWakeMessage(params: {
     .concat(
       pending.length > PENDING_ROSTER_MAX ? [`${pending.length - PENDING_ROSTER_MAX} more`] : [],
     );
+  const coversOnlyReadResults =
+    pending.length === 0 &&
+    !params.hasRemovedChildren &&
+    deliveredChildren.length === params.children.length;
   return [
     ...(pending.length
       ? [
@@ -98,7 +99,6 @@ export function buildRequesterSettleWakeMessage(params: {
             : describeSettledBatch(params.children),
           "[Subagent Context] Do not keep waiting or call sessions_yield again for this batch; no further completion events will arrive for it. Other batches may still be running.",
         ]),
-    // Private completion guidance already includes the shared outcome policy.
     ...(params.parentOnly ? [] : [`[Subagent Context] ${SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION}`]),
     params.parentOnly
       ? `[Subagent Context] ${buildSubagentPrivateCompletionInstruction(params.requesterOrigin)}`
@@ -106,7 +106,11 @@ export function buildRequesterSettleWakeMessage(params: {
         ? "[Subagent Context] Child results are internal input, not a message from the user. Write your answer to the user of the original conversation, addressed to them directly, under that conversation's normal reply rules: if replies there must go through the message tool, send your answer with it. Continue any unfinished work, and avoid repeating an update already delivered."
         : params.requireVisibleReply
           ? "[Subagent Context] Child completion delivery is internal; the original user request still requires your visible final answer only after the requested outcome is complete or genuinely blocked."
-          : "[Subagent Context] Review the settled results and continue any unfinished work. Avoid repeating a consolidated final answer that was already delivered.",
+          : `[Subagent Context] Review the settled results and continue any unfinished work. ${
+              coversOnlyReadResults
+                ? "Assume the user has seen only your replies, not these results. This turn covers only the results listed below: check the request each one was for, and if it is still unanswered, answer it now, covering every such request. Leave every other request alone, even if its result is in: another turn answers it, or it was stopped. "
+                : ""
+            }Avoid repeating a consolidated final answer that was already delivered.`,
     ...(modelRouteChange
       ? [
           modelRouteChange,
@@ -116,25 +120,43 @@ export function buildRequesterSettleWakeMessage(params: {
         ]
       : []),
     "",
-    ...(deliveredChildren.length
-      ? [
-          `Already delivered child results (not repeated): ${deliveredChildren
-            .map((entry) => entry.runId)
-            .toSorted()
-            .join(", ")}.`,
-        ]
-      : []),
+    ...(coversOnlyReadResults
+      ? [describeReadResults(deliveredChildren)]
+      : deliveredChildren.length
+        ? [
+            `Already delivered child results (not repeated): ${deliveredChildren
+              .map((entry) => entry.runId)
+              .toSorted()
+              .join(", ")}.`,
+          ]
+        : []),
     params.findings ??
       "(each child result was announced individually in earlier completion events)",
   ].join("\n");
 }
 
-/** The one wording for children that were stopped, killed, or deleted before finishing. */
+function describeReadResults(children: readonly SubagentRunRecord[]): string {
+  const taskMaxChars = Math.min(
+    READ_RESULT_TASK_MAX_CHARS,
+    Math.floor(READ_RESULT_TASKS_TOTAL_MAX_CHARS / Math.max(1, children.length)),
+  );
+  return wrapPromptDataBlock({
+    label: "Already delivered child results (not repeated), by run ID and task",
+    text: children
+      .toSorted((left, right) => left.runId.localeCompare(right.runId))
+      .map((entry) => {
+        const name = entry.label?.trim() || entry.taskName?.trim();
+        const task = [name, entry.task].filter(Boolean).join(": ").replace(/\s+/g, " ").trim();
+        return `- ${entry.taskRunId ?? entry.runId}: ${truncateUtf16Safe(task, taskMaxChars)}`;
+      })
+      .join("\n"),
+  });
+}
+
 export function describeChildrenEndedWithoutResult(labels: readonly string[]): string {
   return `ended without a result: ${labels.length} stopped, killed, or deleted before finishing (${labels.join("; ")})`;
 }
 
-// A cohort whose every member was stopped, killed, or deleted resolves with no result to review.
 function describeSettledBatch(children: readonly SubagentRunRecord[]): string {
   if (children.length === 0 || !children.every(isSubagentObligationRetired)) {
     return "[Subagent Context] Every subagent in this batch has now settled, including its descendants.";

@@ -8,6 +8,7 @@ import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { createPluginRegistryOwner, setActivePluginRegistry } from "../../plugins/runtime.js";
 import type { ProviderPlugin } from "../../plugins/types.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
+import { restoreMocksAndGlobals } from "../../test-utils/mock-cleanup.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { registerProviderPlugin } from "../../test-utils/plugin-registration.js";
 
@@ -31,13 +32,8 @@ beforeAll(async () => {
   ).providers;
 });
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+afterEach(restoreMocksAndGlobals);
 
-// The commands project uses forks so these regressions exercise real credential persistence.
-// Authority is checked once when /login starts (root AGENTS.md); this proves one save per completion.
 it("saves an allowed chat login completion once", () =>
   withOpenClawTestState({ label: "minimax-chat-login", applyEnv: true }, async (state) => {
     const registry = createEmptyPluginRegistry();
@@ -85,7 +81,6 @@ it("saves an allowed chat login completion once", () =>
         getProviderLoginConfig: () => initial,
         onBlockReply: async ({ text }) => {
           messages.push(text ?? "");
-          // A failed browser-button delivery falls back to the device code.
           if (
             text?.includes("https://account.minimax.io/verify") &&
             text.startsWith("Sign in with MiniMax")

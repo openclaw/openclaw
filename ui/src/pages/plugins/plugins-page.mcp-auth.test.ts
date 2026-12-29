@@ -100,10 +100,8 @@ it("starts the server's existing OAuth flow and waits for authoritative status a
       return { done: true, status: "done" };
     },
   });
-  // Until the account is connected, sign-in takes the hero's primary action slot.
   expect(heroSignIn(page)?.textContent?.trim()).toBe("Sign in");
   expect(heroSignIn(page)?.getAttribute("aria-label")).toBe("Sign in to workboard-mcp");
-  // Enabled would claim the plugin is ready; it waits for the account.
   expect(heroEnabled(page)).toBeUndefined();
   expect(accountButton(page)?.textContent?.trim()).toBe("Sign in");
   heroSignIn(page)!.click();
@@ -139,7 +137,6 @@ it("signs out after confirmation and shows the account as signed out again", asy
     title: "Sign out of Workboard?",
     danger: true,
   });
-  // The account stays connected until the operator confirms.
   expect(calls("mcp.authLogout")).toHaveLength(0);
   confirmation.resolve(true);
   await waitForCall("mcp.authLogout");
@@ -196,7 +193,6 @@ it("disables Sign in and refuses sign-in when the gateway does not advertise MCP
   const button = accountButton(page)!;
   expect.soft(button.disabled).toBe(true);
   expect(heroSignIn(page)).toBeNull();
-  // Without a Sign in action to offer, the hero keeps the switch.
   expect(heroEnabled(page)).toBe("Enabled");
   button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
   await page.updateComplete;

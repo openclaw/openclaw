@@ -63,7 +63,6 @@ import {
 } from "./node-bootstrap-prebuilt.js";
 import { resolveNodeBootstrapRuntimeChunks } from "./node-bootstrap-runtime-chunks.js";
 
-// Observe creation policy without process.umask(), whose getter mutates process-wide state.
 async function observeBootstrapModes(root: string): Promise<readonly number[]> {
   const modes: number[] = [];
   for (const requested of [0o644, 0o755]) {
@@ -180,7 +179,6 @@ export async function prepareNodeBootstrapArtifact(
       async function* chunks() {
         let remaining = before.size;
         while (remaining >= 0) {
-          // Read one extra byte to detect growth without allocating for a growing file.
           const buffer = Buffer.allocUnsafe(Math.min(remaining + 1, 64 * 1024));
           const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
           if (!bytesRead) {
@@ -211,19 +209,13 @@ export async function prepareNodeBootstrapArtifact(
   const publicFiles = (
     await collectPackageDistInventory(packageRoot, { packageManifest: packageJson })
   ).filter(
-    // The Gateway serves Control UI assets; nodes install their worker bundle separately.
-    // Neither belongs in the node runtime's packaging, validation, or download work.
     (relative) =>
-      // The node owns its filtered inventory and runtime manifest. Gateway-only
-      // content metadata is finalized later and must not invalidate this archive.
       relative !== PACKAGE_DIST_CONTENT_INVENTORY_RELATIVE_PATH &&
       !relative.startsWith("dist/worker/") &&
       !relative.startsWith("dist/worker-artifacts/") &&
       !relative.startsWith("dist/control-ui/") &&
       !externalPluginPrefixes.some((prefix) => relative.startsWith(prefix)),
   );
-  // The package owns runtime helpers as well as lifecycle scripts; a second
-  // launcher inventory drifts and makes every retry rebuild an invalid archive.
   const runtimeFiles = (sourcePackage.files ?? []).filter(
     (relative) =>
       (relative.startsWith("scripts/") || /\.[cm]?[jt]s$/u.test(relative)) &&
@@ -245,7 +237,6 @@ export async function prepareNodeBootstrapArtifact(
   }
   addFiles(packageRoot, files);
   if (install === "npm") {
-    // Preserve released install/native hooks only for the explicitly selected npm adapter.
     packageJson.scripts = Object.fromEntries(
       Object.entries(packageJson.scripts ?? {}).filter(([name]) =>
         ["preinstall", "install", "postinstall"].includes(name),
@@ -265,8 +256,6 @@ export async function prepareNodeBootstrapArtifact(
 
   let targets: Awaited<ReturnType<typeof collectNodeBootstrapDependencyTargets>> = [];
   if (install === "npm") {
-    // Workspace bundles share root dependencies. Registry bundles carry their installed closure;
-    // unbundled native packages remain npm pins for the destination's OS/CPU.
     const addBundledPackage = async (
       root: string,
       bundled: NodePackageManifest,
@@ -342,7 +331,6 @@ export async function prepareNodeBootstrapArtifact(
               Object.hasOwn(pluginJson.dependencies ?? {}, name) ||
               Object.hasOwn(pluginJson.optionalDependencies ?? {}, name),
           ));
-      // Source plugins execute built files but retain their source installation's dependencies.
       const installationRoot = owner?.installationRoot ?? packageRoot;
       const installed = await installedPackagePath(installationRoot, name);
       if (!installed) {
@@ -355,7 +343,6 @@ export async function prepareNodeBootstrapArtifact(
       if (bundled.name !== name) {
         throw new Error(`Bundled node distribution dependency identity does not match ${name}`);
       }
-      // Linked workspaces share the root dependency graph.
       const workspace =
         sourcePackage.dependencies?.[name]?.startsWith("workspace:") ||
         !root.endsWith(`${path.sep}node_modules${path.sep}${name.split("/").join(path.sep)}`);
@@ -440,8 +427,6 @@ export async function prepareNodeBootstrapArtifact(
         }
         const workspace =
           sourcePackage.dependencies?.[requestedName]?.startsWith("workspace:") ||
-          // Aliases retain their requested name when flattened, but pnpm realpaths
-          // can end in the manifest name. Both are installed registry layouts.
           ![requestedName, name].some((installedName) =>
             root.endsWith(
               `${path.sep}node_modules${path.sep}${installedName.split("/").join(path.sep)}`,
@@ -454,9 +439,6 @@ export async function prepareNodeBootstrapArtifact(
           throw new Error(`Node runtime dependency ${name} has no executable distribution`);
         }
         const scope: BootstrapImportScope = {
-          // The built-package relative-import checker owns our workspaces/bundled patches.
-          // Registry layouts retain their installed resolver graph, including optional CLI
-          // files that are not ESM entrypoints; validate them through real target execution.
           inspectImports: inspectedDependencies.has(name),
           label: name,
           prefix: `${target.prefix}${dependency.prefix}`,
@@ -500,15 +482,12 @@ export async function prepareNodeBootstrapArtifact(
   if (install === "npm") {
     addGeneratedFile(PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH, "pending\n");
   }
-  // Inspect package metadata before JavaScript, independent of each package's file layout.
   const ordered = [...entries].toSorted(
     ([left], [right]) =>
       Number(path.posix.basename(right) === "package.json") -
         Number(path.posix.basename(left) === "package.json") ||
       compareWorkerBundlePaths(left, right),
   );
-  // Root imports may legitimately reach bundled node_modules files; their own
-  // dist imports still receive a separate package-relative closure check.
   mainScope.files = ordered.map(([relative]) => relative);
   for (const scope of scopes) {
     scope.files = ordered.flatMap(([relative]) =>
@@ -550,7 +529,6 @@ export async function prepareNodeBootstrapArtifact(
         const inspected = sourceFacts.get(relative);
         const packageMetadata = path.posix.basename(relative) === "package.json";
         const includeTypeScript = entry.scope === mainScope && runtimeFiles.includes(relative);
-        // Only uninspected JavaScript and package metadata need a complete source string.
         const needsText =
           packageMetadata ||
           (!inspected &&
@@ -625,13 +603,10 @@ export async function prepareNodeBootstrapArtifact(
             ),
           );
           if (size === 0) {
-            // Pack never iterates a zero-length body, so drain it here to finish
-            // hashing the entry and recording its manifest identity.
             for await (const chunk of entryBody) {
               void chunk;
             }
           }
-          // Pack's jobs limit does not bound an added body; drain this entry first.
           await Promise.race([entryConsumed, archiveDone]);
         } else {
           for await (const chunk of entryBody) {
@@ -700,8 +675,6 @@ export async function prepareNodeBootstrapArtifact(
   manifest.sort((left, right) => compareWorkerBundlePaths(left.path, right.path));
   if (prebuiltManifest) {
     if (hashWorkerBundleManifest(manifest) !== hashWorkerBundleManifest(prebuiltManifest)) {
-      // Different builds or execution modes can select different plugin bytes. Re-enter the
-      // canonical builder once with fresh source checks; never trust an adjacent checksum.
       await fs.rm(tarballPath);
       return await prepareNodeBootstrapArtifact(options, temporaryRoot, false);
     }

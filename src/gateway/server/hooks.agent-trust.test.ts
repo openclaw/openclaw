@@ -1,6 +1,3 @@
-/**
- * Hook endpoint trust tests for agent dispatch and gateway network config.
- */
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -114,12 +111,12 @@ function buildMinimalParams(overrides: { agentStartAdmissionTimeoutMs?: number }
   };
 }
 
-function buildAgentPayload(name: string, agentId?: string) {
+function buildAgentPayload(name: string) {
   return {
     message: "test message",
     name,
-    agentId,
-    effectiveAgentId: agentId ?? "main",
+    agentId: undefined,
+    effectiveAgentId: "main",
     idempotencyKey: undefined,
     wakeMode: "now" as const,
     sessionKey: "session-1",
@@ -167,12 +164,12 @@ type HookLogMeta = {
   summary?: string;
 };
 
-function logWarnMetaFor(prefix: string, predicate?: (meta: HookLogMeta) => boolean): HookLogMeta {
+function logWarnMetaFor(prefix: string, predicate: (meta: HookLogMeta) => boolean): HookLogMeta {
   const call = logHooksWarnMock.mock.calls.find(([actual, meta]) => {
     if (!actual.startsWith(prefix)) {
       return false;
     }
-    return predicate ? predicate(meta as HookLogMeta) : true;
+    return predicate(meta as HookLogMeta);
   });
   if (!call) {
     throw new Error(`missing warn log: ${prefix}`);
@@ -328,6 +325,32 @@ describe("dispatchAgentHook trust handling", () => {
     expect(runCronIsolatedAgentTurnMock).not.toHaveBeenCalled();
   });
 
+  it.each([undefined, "123456"])(
+    "refuses a disabled delivery channel before account lookup (to: %s)",
+    async (to) => {
+      loadConfigMock.mockReturnValue({
+        ...mainRosterConfig(),
+        channels: { telegram: { enabled: false } },
+      });
+      const result = await dispatchAgentHook({
+        ...buildAgentPayload("Disabled channel"),
+        deliver: true,
+        channel: "telegram",
+        to,
+        delivery: { mode: "announce", channel: "telegram", to },
+      });
+
+      expect(result).toMatchObject({
+        ok: false,
+        statusCode: 400,
+        error:
+          "Channel telegram is disabled. Choose an enabled channel or ask the operator to enable this one.",
+      });
+      expect(resolveOutboundChannelPluginMock).not.toHaveBeenCalled();
+      expect(runCronIsolatedAgentTurnMock).not.toHaveBeenCalled();
+    },
+  );
+
   it("binds omitted delivery accounts to the channel default", async () => {
     runCronIsolatedAgentTurnMock.mockResolvedValueOnce({
       status: "ok",
@@ -358,7 +381,19 @@ describe("dispatchAgentHook trust handling", () => {
     );
   });
 
-  it("revalidates an explicit delivery account against queued-run config", async () => {
+  it.each([
+    {
+      change: "account removal",
+      telegram: {},
+      error: 'Unknown account "removed" for channel telegram.',
+    },
+    {
+      change: "channel disablement",
+      telegram: { enabled: false, accounts: { removed: {} } },
+      error:
+        "Channel telegram is disabled. Choose an enabled channel or ask the operator to enable this one.",
+    },
+  ] as const)("checks queued hook delivery after $change", async ({ telegram, error }) => {
     let currentConfig: OpenClawConfig = {
       ...mainRosterConfig(),
       channels: { telegram: { accounts: { removed: {} } } },
@@ -396,7 +431,7 @@ describe("dispatchAgentHook trust handling", () => {
 
       currentConfig = {
         ...mainRosterConfig(),
-        channels: { telegram: { accounts: {} } },
+        channels: { telegram },
       };
       firstGate.resolve();
       const result = await queued;
@@ -405,7 +440,7 @@ describe("dispatchAgentHook trust handling", () => {
       expect(result).toMatchObject({
         ok: false,
         statusCode: 400,
-        error: 'Unknown account "removed" for channel telegram.',
+        error,
         runId: expect.any(String),
       });
     } finally {

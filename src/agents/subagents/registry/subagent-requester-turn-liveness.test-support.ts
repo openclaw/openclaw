@@ -3,7 +3,6 @@ import { admitReplyTurn } from "../../../auto-reply/reply/reply-turn-admission.j
 import { replaceSessionEntry } from "../../../config/sessions/session-accessor.sqlite-entry.js";
 import * as requesterTurnLiveness from "./subagent-requester-turn-liveness.js";
 
-/** Reports the given requester turns as running in the session controller until ended. */
 export function holdLiveRequesterTurns(...runIds: string[]) {
   const live = new Set(runIds);
   const spy = vi

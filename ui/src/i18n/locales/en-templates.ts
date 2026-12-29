@@ -52,8 +52,12 @@ const enTemplates = {
     setupRunning: "Setup is still running. This chat will update when it finishes.",
     setupUnconfirmed:
       "OpenClaw couldn’t confirm whether setup finished. Select Check setup status to look for the result without running setup again.",
+    setupRecoveryRequired:
+      "{name} was saved. The Gateway is restarting to finish adding it. When it reconnects, select Retry setup.",
     addFailed: "Couldn’t add the agent. Try again.",
     openChatFailed: "The agent was added, but its chat didn’t open. Select Retry opening chat.",
+    greetingPending: "Your agent was added. Its first reply is taking longer than usual.",
+    openChat: "Open chat",
     retryOpenChat: "Retry opening chat",
     installed: "Installed",
     back: "Back to templates",
@@ -63,6 +67,9 @@ const enTemplates = {
     byCreator: "by {creator}",
     noneIncluded: "None included",
     publisher: "@openclaw",
+    scriptsSection: "Optional scripts",
+    scriptsHint:
+      "Off by default. After adding this agent, review scripts in Settings → Agents → Files.",
     workspaceFiles: "Workspace files",
     personality: "Personality",
     aboutFile: "About {name}",
@@ -86,6 +93,8 @@ const enTemplates = {
     automationDisabled: "Disabled",
     automationEnabled: "Enabled",
     integrations: "Plugins",
+    viewPlugin: "View plugin",
+    pluginSummaryUnavailable: "No description available for this plugin.",
     backToTemplate: "Back to template",
     backToCategory: "Back to {category}",
     description: "Description",

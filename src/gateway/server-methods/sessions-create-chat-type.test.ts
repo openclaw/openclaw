@@ -43,9 +43,6 @@ async function create(
   return created.payload!;
 }
 
-// Memory audience resolution reads the root's durable chat type; a root created
-// without a message and later driven by sessions_send or cron must not lack it,
-// whichever dmScope or session scope the Gateway uses.
 test.each([
   { name: "dmScope main", sessionConfig: undefined },
   { name: "dmScope per-channel-peer", sessionConfig: { dmScope: "per-channel-peer" } },
@@ -74,7 +71,6 @@ test("a per-channel-peer operator root resolves memory audience from the turn's 
     resolution.release();
     return resolution.audience;
   };
-  // Chat type grants nothing by itself: a non-owner turn gets the session's partition.
   expect(await resolve(false)).toEqual({
     kind: "conversation",
     agentId: "main",
@@ -86,7 +82,6 @@ test("a per-channel-peer operator root resolves memory audience from the turn's 
 
 test("incognito, forked, child, spawned and plugin-owned creations do not take the stamp", async () => {
   const storePath = await useSessionConfig({ dmScope: "per-channel-peer" });
-  // A parent without a chat type, so a child could only gain one from creation.
   const parentKey = "agent:main:dashboard:untyped-parent";
   const parentSessionId = crypto.randomUUID();
   await writeSessionStore({
@@ -98,7 +93,6 @@ test("incognito, forked, child, spawned and plugin-owned creations do not take t
     storePath,
     contents: ["hello"],
   });
-  // Incognito rows live outside the durable store; the creation receipt carries the row.
   const incognito = await create({ incognito: true });
   expect(incognito.key).toContain(":dashboard:incognito-");
   expect(incognito.entry.chatType).toBeUndefined();

@@ -1,4 +1,3 @@
-// Startup must wait for a transient schema lease taken after the webhook completion read.
 import fs from "node:fs";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
@@ -38,7 +37,6 @@ vi.mock("../infra/gateway-state-owner-record.js", async (importOriginal) => {
         original.assertPersistedStateDatabaseAccessAllowed(...args);
       } catch (error) {
         if (error instanceof original.StateDatabaseAdmissionPendingError) {
-          // Startup met the held lease; only now may the foreign holder finish.
           hook.onPendingAdmission?.();
         }
         throw error;
@@ -47,7 +45,6 @@ vi.mock("../infra/gateway-state-owner-record.js", async (importOriginal) => {
   };
 });
 
-/** Hold state custody from another process until `releasePath` exists or `signal` aborts. */
 function startForeignStateOwner(params: {
   databasePath: string;
   holder: "schema-lease" | "offline-maintenance";
@@ -55,8 +52,6 @@ function startForeignStateOwner(params: {
   signal: AbortSignal;
 }) {
   const ownerUrl = resolveRuntimeWorkerUrl(stateNativeProcessEntrypoints.gatewayStateOwner);
-  // A schema lease is the transient custody any state CLI takes (e.g. `gateway status`).
-  // The process root is the record Doctor's maintenance lock persists.
   const acquire =
     params.holder === "schema-lease"
       ? `acquireStateDatabaseSchemaLease(${JSON.stringify(params.databasePath)})`

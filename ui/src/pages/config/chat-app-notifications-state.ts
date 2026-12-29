@@ -19,7 +19,6 @@ import type { ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { hasOperatorAdminAccess, hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 
-/** Preference key the Gateway reads for chat app notification settings. */
 const CHAT_APP_NOTIFICATIONS_KEY = "notifications.channels.v1";
 
 export const CHAT_APP_CATEGORIES = [
@@ -37,7 +36,6 @@ export type ChatAppAccount = {
   accountId: string;
   senderId: string;
   channelLabel: string;
-  /** Why the Gateway cannot deliver notifications to this account, when it knows. */
   unreachable?: string;
 };
 
@@ -55,14 +53,12 @@ type StoredSettings = {
 type ChatAppActionError = { kind: "rejected"; message: string } | { kind: "unconfirmed" };
 type EnabledPreview = { key: string; enabled: boolean };
 
-/** Must match the Gateway's per-account key. */
 export function chatAppAccountKey(
   account: Pick<ChatAppAccount, "channelId" | "accountId" | "senderId">,
 ) {
   return JSON.stringify([account.channelId, account.accountId, account.senderId]);
 }
 
-/** First concrete DM allowlist entry, offered to an admin who has no linked accounts. */
 function firstAllowlistEntry(status: ChannelsStatusResult): ChatAppAccount | null {
   for (const channelId of status.channelOrder) {
     for (const account of status.channelAccounts[channelId] ?? []) {
@@ -117,8 +113,6 @@ export class ChatAppNotificationsState {
     const profileId = snapshot.selfUser?.id ?? null;
     const connectionId = snapshot.hello?.server?.connId ?? null;
     const auth = snapshot.hello?.auth ?? null;
-    // The shared owner profile cannot own channel links; people sign in with their own profile.
-    // Listing linked accounts starts with channels.status, which needs operator.read.
     const available =
       snapshot.phase === "connected" &&
       Boolean(profileId) &&
@@ -181,6 +175,9 @@ export class ChatAppNotificationsState {
     this.publish();
     try {
       const status = await client.request<ChannelsStatusResult>("channels.status", {});
+      if (generation !== this.generation) {
+        return false;
+      }
       const linked = await Promise.all(
         status.channelOrder.map(async (channelId) => {
           const result = await client.request<UsersChannelIdentityResult>("users.channelIdentity", {
@@ -203,6 +200,9 @@ export class ChatAppNotificationsState {
           );
         }),
       );
+      if (generation !== this.generation) {
+        return false;
+      }
       const prefs = await client.request<UsersPrefsGetResult>("users.prefs.get", {
         keys: [CHAT_APP_NOTIFICATIONS_KEY],
       });
@@ -236,7 +236,6 @@ export class ChatAppNotificationsState {
     }
   }
 
-  /** Runs one mutation; `apply` publishes its result only while the same connection is current. */
   private async run<Result>(
     work: (client: GatewayBrowserClient) => Promise<Result>,
     apply: (result: Result) => void | Promise<void>,
@@ -258,7 +257,6 @@ export class ChatAppNotificationsState {
       }
     } catch (error) {
       if (generation === this.generation) {
-        // A lost reply is not a rejection. Let the same profile's read-back settle the action.
         const rejected = isGatewayProtocolResponseError(error);
         const readBack = !rejected && (await this.load());
         if (generation === this.generation && (!readBack || !confirmed())) {
@@ -331,7 +329,6 @@ export class ChatAppNotificationsState {
     );
   }
 
-  /** Links the suggested allowlist entry to the signed-in person after they confirm. */
   linkPrompt() {
     const prompt = this.prompt;
     const profileId = this.profileId;

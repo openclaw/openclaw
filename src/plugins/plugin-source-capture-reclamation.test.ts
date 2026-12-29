@@ -85,7 +85,6 @@ it("reclaims a batch off main without disturbing a live host creator lock or nat
     expect(fs.existsSync(retained.file)).toBe(false);
     expect(fs.readFileSync(native, "utf8")).toBe("retained native bytes");
     expect(fs.readFileSync(busy.file, "utf8")).toBe("captured source");
-    // A second independent collector still cannot acquire the host creator's lock.
     await sweepPluginSourceCapturesForTest(stateDir);
     expect(fs.readFileSync(busy.file, "utf8")).toBe("captured source");
   } finally {

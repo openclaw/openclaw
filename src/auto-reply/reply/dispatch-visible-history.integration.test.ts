@@ -117,7 +117,6 @@ describe("same-chat final reply history", () => {
         sessionId: "same-chat",
         storePath,
       };
-      // No delivery hint: the channel resolver must identify the inbound chat by key.
       await replaceSessionEntry(target, { sessionId: target.sessionId, updatedAt: 1 });
       const dispatcher = createReplyDispatcher({
         deliver: async (payload) => {
@@ -164,7 +163,6 @@ describe("same-chat final reply history", () => {
               InboundAccessAuthorized: true,
             },
             replyResolver: async () => {
-              // The model runtime persists its final before dispatching it to the chat.
               expect(
                 await appendExactAssistantMessageToSessionTranscript({
                   ...target,

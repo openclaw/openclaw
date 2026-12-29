@@ -1,5 +1,4 @@
-// Local access uses fs-safe roots; remote access stays with the registered
-// workspace provider and its path/byte/lifecycle checks.
+import { isUtf8 } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { createAsyncLock, readFileWindowFully } from "@openclaw/fs-safe/advanced";
@@ -32,7 +31,7 @@ type WorkspacePathStat = Pick<
 export type WorkspaceDirEntry = WorkspacePathStat & { name: string };
 type WorkspaceFileReadResult = {
   buffer: Buffer;
-  stat: { size: number; mtimeMs: number };
+  stat: { size: number; mtimeMs: number; mode?: number };
   canonicalPath: string;
   readOnly?: boolean;
 };
@@ -40,8 +39,6 @@ type WorkspaceFileReadResult = {
 export const enqueueWorkspaceFileUpdate = createAsyncLock();
 
 export async function openWorkspaceRoot(rootDir: string): Promise<WorkspaceRoot | undefined> {
-  // Resolve the owner before trying local storage. A stopped remote binding must
-  // remain unavailable rather than exposing a Gateway-side copy.
   const access = getAgentWorkspaceAccess(rootDir);
   if (access) {
     return { rootReal: path.resolve(rootDir), access };
@@ -89,7 +86,7 @@ export async function statWorkspacePath(
       : undefined;
   }
   try {
-    return await workspaceRoot.stat(browserPath || ".");
+    return await workspaceRoot.stat(literalHomeRelativePath(browserPath) || ".");
   } catch {
     return undefined;
   }
@@ -114,8 +111,6 @@ export async function listWorkspacePath(
     const entries = await list({ filePath });
     const result: WorkspaceDirEntry[] = [];
     for (const entry of entries) {
-      // Use listing metadata when supplied. Re-statting every child adds a
-      // network round trip per entry; old nodes also reject symlink stats.
       let stat: WorkspacePathStat | undefined;
       if (entry.isFile !== undefined && entry.size !== undefined && entry.mtimeMs !== undefined) {
         stat = {
@@ -146,7 +141,9 @@ export async function listWorkspacePath(
     return result;
   }
   try {
-    return await workspaceRoot.list(browserPath || ".", { withFileTypes: true });
+    return await workspaceRoot.list(literalHomeRelativePath(browserPath) || ".", {
+      withFileTypes: true,
+    });
   } catch (error) {
     if (error instanceof FsSafeError && error.code === "invalid-path") {
       throw new FsSafeError(
@@ -196,12 +193,13 @@ export async function readWorkspaceFile(
       buffer,
       stat: { size: buffer.length, mtimeMs: stat.mtimeMs },
       canonicalPath: workspaceRelativePath(workspaceRoot.rootReal, filePath),
-      // The existing remote bridge does not provide an atomic old-content CAS.
       readOnly: true,
     };
   }
   try {
-    const read = await workspaceRoot.read(browserPath, { maxBytes: opts?.maxBytes });
+    const read = await workspaceRoot.read(literalHomeRelativePath(browserPath), {
+      maxBytes: opts?.maxBytes,
+    });
     return {
       ...read,
       canonicalPath: workspaceRelativePath(workspaceRoot.rootReal, read.realPath),
@@ -214,7 +212,6 @@ export async function readWorkspaceFile(
   }
 }
 
-/** Reads only a bounded prefix after fs-safe opens and verifies the file identity. */
 export async function readWorkspaceFilePrefix(
   rootDir: string | WorkspaceRoot,
   browserPath: string,
@@ -228,11 +225,10 @@ export async function readWorkspaceFilePrefix(
     return undefined;
   }
   if ("access" in workspaceRoot) {
-    // Do not download an oversized remote file just to sniff its prefix.
     return "unsupported";
   }
   try {
-    const opened = await workspaceRoot.open(browserPath);
+    const opened = await workspaceRoot.open(literalHomeRelativePath(browserPath));
     await using handle = opened.handle;
     const buffer = Buffer.allocUnsafe(Math.min(maxBytes, opened.stat.size));
     const bytesRead = await readFileWindowFully(handle, buffer, 0);
@@ -266,13 +262,12 @@ export async function updateWorkspaceFile(
   if ("access" in workspaceRoot) {
     throw new Error("This workspace host supports file previews but not conflict-safe editing");
   }
-  // Serialize every low-frequency editor save. The same physical file can be
-  // exposed through path aliases or nested workspace roots, so narrower queue
-  // keys can let two routes accept one stale hash and overwrite each other.
   return await enqueueWorkspaceFileUpdate<WorkspaceFileUpdateResult>(async () => {
     let current: ReadResult;
     try {
-      current = await workspaceRoot.read(browserPath, { maxBytes: options?.maxBytes });
+      current = await workspaceRoot.read(literalHomeRelativePath(browserPath), {
+        maxBytes: options?.maxBytes,
+      });
     } catch {
       return { status: "unsafe" };
     }
@@ -284,12 +279,12 @@ export async function updateWorkspaceFile(
       return { status: "conflict", currentHash };
     }
     assertCurrent?.();
-    await workspaceRoot.write(browserPath, content, {
+    await workspaceRoot.write(literalHomeRelativePath(browserPath), content, {
       ...(typeof content === "string" ? { encoding: "utf8" as const } : {}),
       renameIdentity: "strict",
       assertBeforeMutation: assertCurrent,
     });
-    const stat = await workspaceRoot.stat(browserPath);
+    const stat = await workspaceRoot.stat(literalHomeRelativePath(browserPath));
     if (!stat.isFile) {
       return { status: "unsafe" };
     }
@@ -302,7 +297,6 @@ export async function updateWorkspaceFile(
   });
 }
 
-/** Publishes user-selected artifacts beneath an unguessable workspace upload directory. */
 export async function createWorkspaceUploadBatch(params: {
   rootDir: string;
   files: ReadonlyArray<{ relativePath: string; data: Buffer }>;
@@ -354,18 +348,18 @@ export async function createWorkspaceUploadBatch(params: {
     });
     paths.push(path.join(root.rootReal, relativePath));
   }
-  // Published uploads are user artifacts, not form scratch: the server reads them after answering.
   return { rootDir: path.join(root.rootReal, directory), paths };
 }
 
+export function isWorkspaceTextBuffer(buffer: Buffer): boolean {
+  return !buffer.includes(0) && isUtf8(buffer);
+}
+
 export function decodeUtf8Strict(buffer: Buffer): string | undefined {
-  // NUL bytes are valid UTF-8 but mark binary payloads we refuse to inline.
   if (buffer.includes(0)) {
     return undefined;
   }
   try {
-    // ignoreBOM keeps a leading BOM in the decoded string so editor saves
-    // round-trip the original bytes instead of silently dropping it.
     return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buffer);
   } catch {
     return undefined;
@@ -376,7 +370,6 @@ export function workspaceRelativePath(root: string, resolved: string): string {
   return path.relative(root, resolved).split(path.sep).join("/");
 }
 
-/** Collapses `.` segments and separators into a canonical root-relative path. */
 export function normalizeRelativePath(value: string | undefined): string {
   if (!value) {
     return "";
@@ -388,10 +381,24 @@ export function normalizeRelativePath(value: string | undefined): string {
     .join("/");
 }
 
-/**
- * Lexical containment pre-check before any fs access; fs-safe re-verifies
- * against the realpathed root so symlinked escapes still fail later.
- */
+export function normalizeWorkspaceRelativePath(value: string | undefined): string {
+  if (!value) {
+    return "";
+  }
+  return (path.sep === "\\" ? value.replaceAll("\\", "/") : value)
+    .split("/")
+    .filter((part) => part && part !== ".")
+    .join("/");
+}
+
+export function literalHomeRelativePath(value: string): string {
+  return /^~(?:$|[\\/])/.test(value) ? `./${value}` : value;
+}
+
+export function literalWorkspaceRelativePath(value: string): string {
+  return value.startsWith("@") ? `./${value}` : literalHomeRelativePath(value);
+}
+
 export function resolveWorkspacePath(
   root: string | undefined,
   filePath: string,
@@ -403,7 +410,6 @@ export function resolveWorkspacePath(
   return isPathInside(root, resolved) ? resolved : undefined;
 }
 
-/** Protocol timestamps are integer milliseconds. */
 export function toUpdatedAtMs(mtimeMs: number): number {
   return Math.floor(mtimeMs);
 }
@@ -427,7 +433,7 @@ export function toWorkspaceBrowserEntry(
     }
   }
   return {
-    path: browserPath,
+    path: literalWorkspaceRelativePath(browserPath),
     name: dirent.name,
     kind,
     ...(kind === "file" ? { size: dirent.size } : {}),
@@ -440,7 +446,6 @@ export function sortDirents<T extends { name: string }>(dirents: readonly T[]): 
   return dirents.toSorted((a, b) => a.name.localeCompare(b.name));
 }
 
-/** Directories first, then name order — the shared browser display order. */
 export function sortWorkspaceEntries<T extends { kind: "file" | "directory"; name: string }>(
   entries: readonly T[],
 ): T[] {

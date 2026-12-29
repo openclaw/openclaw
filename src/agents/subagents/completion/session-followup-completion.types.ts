@@ -51,7 +51,6 @@ export type FollowupSuccessor = {
 };
 
 export type FollowupSettlement = { kind: "yielded" } | { kind: "terminal"; reply: FollowupReply };
-/** Logical result custody outlives each physical execution and its projections. */
 export interface FollowupCompletionOwner<
   Request extends FollowupCompletionRequest = FollowupCompletionRequest,
 > {

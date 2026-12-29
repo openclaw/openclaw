@@ -6,6 +6,7 @@ import {
   extractAssistantTextForPhase,
   extractAssistantTranscriptSourceText,
 } from "../../../shared/chat-message-content.js";
+import type { UltrafastFallback } from "../../../shared/fast-mode.js";
 import { findCodeRegions, isInsideCode } from "../../../shared/text/code-regions.js";
 import { readAccessProgramFallback } from "../../access-program-fallback.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
@@ -44,7 +45,6 @@ import type { EmbeddedRunAttemptResult } from "./types.js";
 
 type EmbeddedAttemptSubscription = ReturnType<typeof subscribeEmbeddedAgentSession>;
 
-/** Keeps attempt-owned state available while retry attempts replace their result object. */
 export function createAttemptCarryover() {
   let latestMcpAppChannelView: EmbeddedRunAttemptResult["latestMcpAppChannelView"];
   let latestMcpConnectAction: EmbeddedRunAttemptResult["latestMcpConnectAction"];
@@ -69,20 +69,19 @@ export function createAttemptCarryover() {
 }
 
 export type EmbeddedRunAttemptWithReceiptEvidence = EmbeddedRunAttemptResult & {
+  toolVoiceMediaUrls?: readonly string[];
+  toolCreatedMediaUrls?: readonly string[];
   answerSegments?: EmbeddedAttemptSubscription["answerSegments"];
+  lastAssistantMessageStartIndex?: number;
   keptAnswer?: CompletedAssistantAnswer;
   successfulNestedToolNames?: string[];
+  ultrafastFallback?: UltrafastFallback;
 };
 
-/**
- * Captures the settled transcript the tool-free finalizer needs when a settled
- * post-tool turn dies on its final provider call. The consumer fails closed
- * without this context, so the attempt-result owner has to supply it; the codex
- * app-server harness already does the same for its own attempts.
- */
 function resolveSettledTurnFinalizationContext(params: {
   assistant: EmbeddedRunAttemptResult["currentAttemptCompletedAssistant"];
   assistantTexts: readonly string[];
+  answerSegments?: EmbeddedAttemptSubscription["answerSegments"];
   messagesSnapshot: EmbeddedRunAttemptResult["messagesSnapshot"];
   terminal: EmbeddedRunAttemptResult["terminal"];
 }): EmbeddedRunAttemptResult["settledTurnFinalizationContext"] {
@@ -93,8 +92,6 @@ function resolveSettledTurnFinalizationContext(params: {
       : params.assistant?.stopReason === "error"
         ? { message: params.assistant.errorMessage, code: params.assistant.errorCode }
         : undefined;
-  // Providers can report their terminal failure either by throwing or through
-  // the completed assistant. Both forms must use the same transient policy.
   if (
     terminal.aborted ||
     terminal.timedOut ||
@@ -105,9 +102,6 @@ function resolveSettledTurnFinalizationContext(params: {
   ) {
     return undefined;
   }
-  // Pre-tool commentary is not a final answer. Only text after the last tool
-  // result, or subscription text that cannot be attributed to that commentary,
-  // means the turn already composed something to keep.
   if (hasComposedVisibleAnswerAfterSettledTools(params)) {
     return undefined;
   }
@@ -131,8 +125,6 @@ function isTransientSettledTurnFailure(failure: unknown): boolean {
     typeof failure.message === "string"
       ? failure.message.trim()
       : "";
-  // A projected bare `terminated` can lack a retryable code. Keep settled tools
-  // eligible for the existing tool-free finalizer.
   return (
     INCOMPLETE_ASSISTANT_STREAM_RE.test(message) || TERMINATED_TRANSPORT_MESSAGE_RE.test(message)
   );
@@ -144,7 +136,11 @@ export function completeEmbeddedAttemptResult(
   prompt: EmbeddedAttemptPromptState &
     Pick<
       EmbeddedRunAttemptResult,
-      "messagesSnapshot" | "sessionIdUsed" | "sessionFileUsed" | "beforeAgentFinalizeRevisionReason"
+      | "messagesSnapshot"
+      | "sessionIdUsed"
+      | "sessionFileUsed"
+      | "beforeAgentFinalizeRevisionReason"
+      | "promptTimeoutOutcome"
     >,
 ): EmbeddedRunAttemptWithReceiptEvidence {
   const { attempt } = input;
@@ -156,12 +152,12 @@ export function completeEmbeddedAttemptResult(
   const { subscription, deferredLifecycleOwner } = input.preparedStreamRuntime.stream;
   const { bootstrapPromptWarning } = bootstrap;
   const hookAgentId = input.setup.sessionAgentId;
-  // Output hooks can reenter the runtime; project only the state settled before they run.
   const state = {
     agentTerminal: input.state.agentTerminal,
     terminal: input.state.terminal,
     requestBoundaryCompacted: prompt.requestBoundaryCompacted,
     engineCompactionRequested: prompt.engineCompactionRequested,
+    boundarySummaryFailure: prompt.boundarySummaryFailure,
     sessionIdUsed: prompt.sessionIdUsed,
     sessionFileUsed: prompt.sessionFileUsed,
     diagnosticTrace: input.diagnostics.diagnosticTrace,
@@ -187,6 +183,7 @@ export function completeEmbeddedAttemptResult(
   };
   const terminal = projectAgentRunAttemptTerminal(state.terminal);
   const { assistantTexts, setTerminalLifecycleMeta } = subscription;
+  const assistant = resolveCurrentAttemptAssistant(state);
   const evidence = readSubscriptionCompletionEvidence(subscription);
 
   const deferCompletionHooksForSupersededRuntime = shouldDeferHooksForSupersededPreparedRuntime({
@@ -206,7 +203,6 @@ export function completeEmbeddedAttemptResult(
     hookRunner?.hasHooks("llm_output") &&
     terminal.promptErrorSource !== "hook:before_agent_run" &&
     !deferCompletionHooksForSupersededRuntime &&
-    // A refresh continues this logical turn; its final attempt reports the output.
     !(state.terminal.kind === "ok" && captureAgentPluginRuntimeRefresh().continuesAfterAttempt())
   ) {
     const contextWindow = {
@@ -235,7 +231,7 @@ export function completeEmbeddedAttemptResult(
             ? { harnessId: attempt.runtimePlan.observability.harnessId }
             : {}),
           assistantTexts,
-          lastAssistant: state.lastAssistant,
+          lastAssistant: assistant,
           usage: state.attemptUsage,
         },
         {
@@ -257,8 +253,6 @@ export function completeEmbeddedAttemptResult(
   const toolAutoDeliveryMediaUrls = subscription
     .getToolAutoDeliveryMediaUrls()
     .filter((url) => !sentMediaUrls.has(url.trim()));
-  // Structured start arguments already updated replayState for mutations and async work.
-  // Reclassifying by tool name would incorrectly mark read-only cron actions as unsafe.
   const observedReplayMetadata = buildAttemptReplayMetadata({ ...evidence, toolMetas: [] });
   const replayMetadata = replayMetadataFromState(
     observeReplayMetadata(subscription.getReplayState(), observedReplayMetadata),
@@ -274,6 +268,7 @@ export function completeEmbeddedAttemptResult(
   const settledTurnFinalizationContext = resolveSettledTurnFinalizationContext({
     assistant: state.currentAttemptCompletedAssistant ?? state.currentAttemptAssistant,
     assistantTexts,
+    answerSegments: subscription.answerSegments,
     messagesSnapshot: state.messagesSnapshot,
     terminal: state.terminal,
   });
@@ -282,7 +277,6 @@ export function completeEmbeddedAttemptResult(
   const finalPresentation = input.preparedStreamRuntime.stream.getFinalPresentation(
     keptAnswer?.assistant ?? terminalAssistant,
   );
-  const assistant = resolveCurrentAttemptAssistant(state);
   let textToolCall: ReturnType<typeof classifyPlainTextToolCall>;
   if (
     state.terminal.kind === "ok" &&
@@ -291,7 +285,6 @@ export function completeEmbeddedAttemptResult(
   ) {
     const { liveAllowedToolNames, capabilityToolNames } =
       input.prepared.toolCatalog.toolSearchRunPlan;
-    // Deferred names need native correction too; detection never executes text.
     const allowedToolNames = new Set([...liveAllowedToolNames, ...capabilityToolNames]);
     const classify = (text: string) =>
       classifyPlainTextToolCall(text, allowedToolNames, (name) =>
@@ -308,8 +301,6 @@ export function completeEmbeddedAttemptResult(
       classify(sourceText) ??
       (renderedSource !== sourceText ? classify(renderedSource) : undefined);
     if (!textToolCall && allowedToolNames.size > 0) {
-      // A reply can also stop inside, or right after, a call written in the middle of a line.
-      // A bare opening tag with nothing else is prose that names the tag.
       const inlineStart = sourceText.lastIndexOf("<function=");
       const inlineTail = sourceText.slice(Math.max(inlineStart, 0));
       const inlineOpen = inlineTail.replace(/<\/function>\s*(?:<\/tool_calls?>\s*)?$/i, "");
@@ -352,9 +343,13 @@ export function completeEmbeddedAttemptResult(
     accessProgram === "daybreak_red"
       ? { cyberAccessProgram: accessProgram }
       : {}),
+    ...(sessionRuntime.transport.ultrafastFallback
+      ? { ultrafastFallback: sessionRuntime.transport.ultrafastFallback }
+      : {}),
     ...(textToolCall ? { textToolCallAttempt: true, textToolCallName: textToolCall.name } : {}),
     ...state,
     ...evidence,
+    ...(prompt.promptTimeoutOutcome ? { promptTimeoutOutcome: prompt.promptTimeoutOutcome } : {}),
     ...(attempt.inputAlreadyDelivered ? { inputAlreadyDelivered: true as const } : {}),
     preparedTerminalReply: keptReply,
     ...(finalPresentation ? { finalPresentation } : {}),
@@ -367,6 +362,7 @@ export function completeEmbeddedAttemptResult(
     bootstrapPromptWarningSignaturesSeen: bootstrapPromptWarning.warningSignaturesSeen,
     bootstrapPromptWarningSignature: bootstrapPromptWarning.signature,
     answerSegments: subscription.answerSegments,
+    lastAssistantMessageStartIndex: subscription.getLastAssistantMessageStartIndex(),
     latestMcpAppChannelView: subscription.getLatestMcpAppChannelView(),
     latestMcpConnectAction: subscription.getLatestMcpConnectAction(),
     lastAssistantTextMessageIndex: subscription.getLastAssistantTextMessageIndex(),
@@ -380,7 +376,6 @@ export function completeEmbeddedAttemptResult(
     yieldDetected: state.yieldDetected || undefined,
   };
   const resultEvidence = { ...result, yieldDetected: state.yieldDetected };
-  // The coarse messaging flag was never terminal evidence at this boundary.
   const { didSendViaMessagingTool: _coarseDelivery, ...terminalEvidence } = resultEvidence;
   const hasTerminalOutput = hasAttemptTerminalState(terminalEvidence);
   const pendingToolMediaPayloadCount =

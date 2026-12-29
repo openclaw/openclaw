@@ -5,8 +5,7 @@ import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   fixtureReceiptClientSource,
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
+  useFixtureReceipts,
 } from "../../../test/helpers/fixture-receipts.js";
 import { isProcessAlive } from "../../../test/helpers/process-wait.js";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
@@ -41,13 +40,7 @@ async function runAnchoredScript(source: string) {
   await run.waitForExtinction!();
   return result;
 }
-let receipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  receipts = await openFixtureReceiptChannel();
-});
-afterAll(async () => {
-  await receipts.close();
-});
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "required");
 
 afterEach(async () => {
   vi.unstubAllEnvs();
@@ -72,7 +65,7 @@ async function createDescendantScope(
     descendantPath,
     `
       import { writeFileSync } from "node:fs";
-      ${fixtureReceiptClientSource(receipts.endpoint)}
+      ${fixtureReceiptClientSource(getReceipts().endpoint)}
       ${options.ignoreTerm ? 'process.on("SIGTERM", () => {});' : ""}
       writeFileSync(process.argv[2], String(process.pid));
       sendReceipt(process.argv[2], "ready");
@@ -138,13 +131,12 @@ async function createDescendantScope(
     scopeKey,
     cleanup,
     readPid: async (signal: AbortSignal) => {
-      // The Windows root may exit before native child boot; readiness belongs to the descendant.
-      await withinTest(receipts.waitFor(descendantPidPath, "ready"), signal);
+      await withinTest(getReceipts().waitFor(descendantPidPath, "ready"), signal);
       const pid = Number(await readFile(descendantPidPath, "utf8"));
       activePids.add(pid);
       return pid;
     },
-    release: () => receipts.release(descendantPidPath, "release"),
+    release: () => getReceipts().release(descendantPidPath, "release"),
   };
 }
 
@@ -260,7 +252,6 @@ describe("supervisor anchored shell real process ownership", () => {
       );
       command = `"${commandPath}"`;
     }
-    // A separate host has no Vitest timers or IPC keeping admission alive.
     const host = spawnSync(
       process.execPath,
       [

@@ -715,17 +715,12 @@ struct ChatSessionSidebarBatchTests {
     @Test(arguments: ["group:Ops", "recent"])
     func `a shared pin can change category on an old Gateway without changing its pin`(section: String) async throws {
         let pinned = try self.row(0, fields: ["pinned": true, "category": "Research"])
-        let suite = "LegacyCategoryDrop.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        let model = OpenClawChatViewModel(
+        let modelFixture = try SidebarModelFixture("LegacyCategoryDrop")
+        let model = modelFixture.model(
+            TestChatTransport(historyResponses: []),
             sessionKey: pinned.key,
-            transport: TestChatTransport(historyResponses: []),
-            activeAgentId: "bulk",
-            modelPickerStore: ChatModelPickerStore(defaults: defaults))
-        defer {
-            model.detachTransport()
-            defaults.removePersistentDomain(forName: suite)
-        }
+            activeAgentId: "bulk")
+        defer { modelFixture.close(model) }
         model.sessions = [pinned]
         let batch = ChatSessionSidebarBatch()
         var requests: [OpenClawChatGatewayRequest] = []
@@ -810,17 +805,12 @@ struct ChatSessionSidebarBatchTests {
     func `a named drop pins through the Gateway before placing the new pin`(snoozedElsewhere: Bool) async throws {
         let target = try self.row(0, fields: ["pinned": true, "agentId": "bulk"])
         let source = try self.row(1, fields: ["agentId": "bulk"])
-        let suite = "NamedPinDrop.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        let model = OpenClawChatViewModel(
+        let modelFixture = try SidebarModelFixture("NamedPinDrop")
+        let model = modelFixture.model(
+            TestChatTransport(historyResponses: []),
             sessionKey: target.key,
-            transport: TestChatTransport(historyResponses: []),
-            activeAgentId: "bulk",
-            modelPickerStore: ChatModelPickerStore(defaults: defaults))
-        defer {
-            model.detachTransport()
-            defaults.removePersistentDomain(forName: suite)
-        }
+            activeAgentId: "bulk")
+        defer { modelFixture.close(model) }
         model.sessions = [target, source]
         var layout = ["route:usage", "session:\(target.key)"]
         var methods: [String] = []

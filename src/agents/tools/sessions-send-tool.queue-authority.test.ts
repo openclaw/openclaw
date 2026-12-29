@@ -40,6 +40,7 @@ import type {
   EmbeddedAgentQueueMessageOptions,
 } from "../embedded-agent-runner/runs.js";
 import { clearTestEmbeddedRun as clearActiveEmbeddedRun } from "../embedded-agent-runner/runs.test-support.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import {
   createSessionsSendTestCaller,
   setSessionsSendTestActiveRun,
@@ -118,8 +119,7 @@ describe("sessions_send direct queue source authority", () => {
         guardSessionManager(manager);
         const { session } = await createTestSession({ sessionManager: manager });
         const queued = vi.spyOn(session.agent, "admitSteeringMessage");
-        const preparation = createDeferredCore();
-        const resumePreparation = createDeferredCore();
+        const preparationGate = createEnteredGate();
         const acceptedInput = createDeferredCore();
         const queueMessage = async (
           text: string,
@@ -132,8 +132,7 @@ describe("sessions_send direct queue source authority", () => {
           }
           const resolveMessage = recorder.resolveMessage.bind(recorder);
           vi.spyOn(recorder, "resolveMessage").mockImplementationOnce(async () => {
-            preparation.resolve();
-            await resumePreparation.promise;
+            await preparationGate.hold();
             return await resolveMessage();
           });
           await steerActiveSessionWithOptionalDeliveryWait(
@@ -172,7 +171,6 @@ describe("sessions_send direct queue source authority", () => {
         await setSessionsSendTestActiveRun(sessionId, handle, sessionKey, requesterSessionKey, cfg);
         const instance = createOperationalRunInstanceRef("queue-source-run");
         const authority = claimAgentRunDelegatedAuthority(instance);
-        // Resolution is read-only; the real queue and SQLite transcript perform every effect.
         const callGateway = vi
           .fn()
           .mockImplementation(async (request: Parameters<AgentToolGatewayRequestCaller>[0]) => {
@@ -347,7 +345,7 @@ describe("sessions_send direct queue source authority", () => {
             expect(manager.buildSessionContext().messages).toEqual([]);
             expect(await answer(questionId, creator)).toBe(true);
           }
-          await Promise.race([preparation.promise, pending]);
+          await Promise.race([preparationGate.entered, pending]);
           expect(queued).not.toHaveBeenCalled();
           const revokeSend = () =>
             setRuntimeConfigSnapshot({
@@ -371,9 +369,8 @@ describe("sessions_send direct queue source authority", () => {
           if (source === "peer-revoked") {
             await revokePeer();
           }
-          resumePreparation.resolve();
+          preparationGate.release();
           await Promise.race([acceptedInput.promise, pending]);
-          // Receiver custody survives sender closure while the durable ACK waits for consumption.
           releaseAgentRunDelegatedAuthority(authority);
           if (crossAgent) {
             revokeSend();
@@ -411,7 +408,7 @@ describe("sessions_send direct queue source authority", () => {
             callGateway.mock.calls.every(([request]) => request.method === "sessions.resolve"),
           ).toBe(true);
         } finally {
-          resumePreparation.resolve();
+          preparationGate.release();
           releaseAgentRunDelegatedAuthority(authority);
           questions.close();
           await Promise.allSettled([pending]);

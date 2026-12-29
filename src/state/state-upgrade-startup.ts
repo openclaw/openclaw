@@ -1,11 +1,13 @@
-// Admit schema maintenance before the starting Gateway opens ordinary store readers.
 import fs from "node:fs";
 import { parseConfigJson5 } from "../config/io.read-helpers.js";
 import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
+import type { ConfigFileSnapshot } from "../config/types.js";
 import { acquireGatewayLock } from "../infra/gateway-lock.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { withPluginGenerationSourceCustody } from "../plugins/plugin-generation-source-lookup.js";
 import { ExitError } from "../runtime.js";
+import { readTrial, resolvePrefix } from "../update/store.js";
+import { getAgentDatabaseStartupAdmission } from "./agent-database-startup.js";
 import { replayInterruptedStateUpgrade } from "./state-upgrade-replay.js";
 import {
   explainMachineFailure,
@@ -16,15 +18,11 @@ import {
 
 const log = createSubsystemLogger("state/upgrade");
 
-/**
- * Upgrade outdated state before any reader admits it, under exclusive state
- * ownership. Prior durable intent completes even when the raw config guard
- * refuses this start; new maintenance runs only for an admitted start.
- */
 export async function upgradeStateOnGatewayStart(
   env: NodeJS.ProcessEnv,
   admits: (start: { configExists: boolean; mode: string | undefined }) => boolean,
   deferRecoveryCleanup?: Parameters<typeof upgradeStateDirectory>[0]["deferRecoveryCleanup"],
+  configRepairSource?: ConfigFileSnapshot,
 ): Promise<StateUpgradeResult | undefined> {
   try {
     await measureStateUpgradeStep("replay", () =>
@@ -36,7 +34,6 @@ export async function upgradeStateOnGatewayStart(
   const configPath = resolveConfigPath(env, resolveStateDir(env));
   const raw = fs.existsSync(configPath) ? fs.readFileSync(configPath, "utf8") : undefined;
   const parsed = raw === undefined ? undefined : parseConfigJson5(raw);
-  // The ordinary Gateway guard still owns mode selection through includes.
   const root: unknown = parsed?.ok ? parsed.parsed : undefined;
   const gateway = root && typeof root === "object" && "gateway" in root ? root.gateway : undefined;
   const modeValue =
@@ -45,10 +42,14 @@ export async function upgradeStateOnGatewayStart(
   if (!admits({ configExists: raw !== undefined, mode })) {
     return undefined;
   }
+  const releaseTrial =
+    getAgentDatabaseStartupAdmission()?.updateCanary ||
+    (await readTrial(resolvePrefix(env)).then(
+      (trial) => trial?.phase === "trial",
+      () => true,
+    ));
   let lock: Awaited<ReturnType<typeof acquireGatewayLock>>;
   try {
-    // Existing offline custody checks the stopped owner read-only, then admits
-    // schema work through lock.run; config-only custody cannot write databases.
     lock = await measureStateUpgradeStep("acquire", () =>
       acquireGatewayLock({
         env,
@@ -61,10 +62,16 @@ export async function upgradeStateOnGatewayStart(
     throw explainMachineFailure(error, resolveStateDir(env));
   }
   try {
-    // One upgrade's Doctor reads share pinned plugin source instead of recapturing it per phase.
     const result = await lock?.run(() =>
       withPluginGenerationSourceCustody(() =>
-        upgradeStateDirectory({ env, log, deferRecoveryCleanup }),
+        upgradeStateDirectory({
+          env,
+          log,
+          deferRecoveryCleanup,
+          skipCorruptAgentStores: !releaseTrial,
+          retainedRecoveryIntegrityCheck: "quick",
+          configRepairSource,
+        }),
       ),
     );
     if (result?.status === "refused") {

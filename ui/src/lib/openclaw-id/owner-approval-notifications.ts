@@ -1,4 +1,3 @@
-// Persistent local-owner notifications reuse the sidebar's admitted Gateway lifetime.
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationGateway } from "../../app/gateway.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
@@ -7,14 +6,35 @@ import { registerEnglishCatalog, t } from "../reactive/i18n.ts";
 import { showToast } from "../toast.ts";
 import { openClawIdUiError } from "./ui-error.ts";
 
-/** Installs notification delivery without mounting approval dialogs or retaining any owner keys. */
+const pauses = new WeakMap<ApplicationGateway, () => () => void>();
+export function pauseOwnerApprovalNotifications(gateway: ApplicationGateway) {
+  return pauses.get(gateway)?.();
+}
+
 export function bindOwnerApprovalNotifications(gateway: ApplicationGateway) {
+  let notices = new AbortController();
+  let upgrade = false;
+  let previews = 0;
+  const sync = () => {
+    if (disposed || upgrade || previews) {
+      notices.abort();
+    } else if (notices.signal.aborted) {
+      notices = new AbortController();
+    }
+  };
+  pauses.set(gateway, () => {
+    previews++;
+    sync();
+    return () => {
+      previews--;
+      sync();
+    };
+  });
   registerEnglishCatalog(registerOpenClawIdEnglish);
   let disposed = false;
   let stop = () => {};
   const failed = (error: unknown) =>
     showToast({ severity: "error", message: openClawIdUiError(error, "open").message });
-  // Toasts outlive this binding; once the feature is off they open nothing.
   const openDevices = (client: GatewayBrowserClient) => {
     if (disposed) {
       return;
@@ -48,6 +68,7 @@ export function bindOwnerApprovalNotifications(gateway: ApplicationGateway) {
         gateway,
         (client, request) =>
           showToast({
+            signal: notices.signal,
             severity: "info",
             message: request.member
               ? t("openclawId.approvalMemberClaim", { member: request.member.name })
@@ -56,9 +77,9 @@ export function bindOwnerApprovalNotifications(gateway: ApplicationGateway) {
             durationMs: 30_000,
             onAction: () => openApproval(client),
           }),
-        // The Gateway mails owners when the recovery kit added a device.
         (client, device) =>
           showToast({
+            signal: notices.signal,
             severity: "warning",
             message: device
               ? t("openclawId.kitUsedNotice", { device })
@@ -70,6 +91,7 @@ export function bindOwnerApprovalNotifications(gateway: ApplicationGateway) {
           }),
         (use) =>
           showToast({
+            signal: notices.signal,
             severity: "info",
             message: use
               ? t("openclawId.memberKitUsedNotice", { name: use.memberName })
@@ -79,6 +101,10 @@ export function bindOwnerApprovalNotifications(gateway: ApplicationGateway) {
               : t("openclawId.memberDeviceAddedNoticeBody"),
             durationMs: 30_000,
           }),
+        (paused) => {
+          upgrade = paused;
+          sync();
+        },
       );
     })
     .catch((error: unknown) => {
@@ -88,6 +114,8 @@ export function bindOwnerApprovalNotifications(gateway: ApplicationGateway) {
     });
   return () => {
     disposed = true;
+    pauses.delete(gateway);
+    notices.abort();
     stop();
   };
 }

@@ -1,4 +1,3 @@
-/** Same-process custody for a followup's result across committed yield cohorts. */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { raceWithTimeout } from "@openclaw/retry";
 import {
@@ -7,9 +6,11 @@ import {
 } from "../../../infra/agent-events.js";
 import { getAgentRunLifecycleGeneration } from "../../../infra/agent-run-registry.js";
 import { materializeErrorStack } from "../../../infra/error-graph-internal.js";
+import { logInfo } from "../../../logger.js";
 import { createDeferredCore, type Deferred } from "../../../shared/deferred.js";
 import { resolveGlobalSingleton } from "../../../shared/global-singleton.js";
 import { buildAgentRunTerminalOutcomeFromWaitResult } from "../../agent-run-terminal-outcome.js";
+import { waitForExecYieldWake } from "../../bash-process-registry.js";
 import { isSubagentCompletionCancelled } from "../registry/subagent-control-kill-intent.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 import { isSameSubagentRunOwner } from "../registry/subagent-run-generation.js";
@@ -27,7 +28,6 @@ import type {
 const state = resolveGlobalSingleton(Symbol.for("openclaw.sessions.followupCompletion"), () => ({
   requests: new AsyncLocalStorage<FollowupRequest>(),
   successors: new AsyncLocalStorage<FollowupSuccessor>(),
-  // Logical obligations are indexed by their current physical execution only.
   executions: new Map<string, SessionFollowupCompletion<FollowupCompletionRequest>>(),
 }));
 export function withFollowupRequest<T>(request: FollowupRequest, run: () => T): T {
@@ -46,7 +46,6 @@ export function readFollowupSuccessor(runId: string, targetSessionKey: string) {
     : undefined;
 }
 
-/** A weak cohort tombstone must survive revocation: missing authority is not System authority. */
 export function getFollowupForCohort(entries: readonly SubagentRunRecord[]) {
   const owner = entries.length ? getFollowupCohortOwner(entries[0]!) : undefined;
   return owner && entries.every((entry) => getFollowupCohortOwner(entry) === owner)
@@ -196,7 +195,6 @@ export class SessionFollowupCompletion<
   ): FollowupSuccessor {
     const cohort =
       this.cohort ?? (this.execution.runId === runId ? this.execution.admittedCohort : undefined);
-    // The settle wake offers the cohort's last partition; earlier partitions already settled.
     if (
       !cohort ||
       entries.length === 0 ||
@@ -265,9 +263,34 @@ export class SessionFollowupCompletion<
     if (this.execution.runId !== runId) {
       throw new Error("Followup terminal execution was replaced.");
     }
-    if (reply.status === "ok" && reply.yielded && this.cohort) {
-      this.execution.yielded = true;
-      return { kind: "yielded" };
+    if (reply.status === "ok" && reply.yielded) {
+      const command =
+        !this.cohort &&
+        "requesterSessionKey" in this.request &&
+        this.request.requesterSessionKey === this.request.targetSessionKey &&
+        waitForExecYieldWake(runId, this.request.targetSessionKey, this.signal);
+      if (command) {
+        void Promise.all([this.execution.settled.promise, command]).then(([, completed]) => {
+          logInfo(
+            `followup: yielded run ${runId} resolved (${completed ? "command result adopted" : this.signal.aborted ? "aborted" : "commands ended without resuming"}).`,
+          );
+          if (this.ownsExecution(runId)) {
+            this.result.resolve(
+              completed
+                ? { status: "ok", terminalReply: { disposition: "silent" } }
+                : {
+                    status: "error",
+                    error:
+                      "The command did not resume the chat. Check its result before running it again.",
+                  },
+            );
+          }
+        });
+      }
+      if (this.cohort || command) {
+        this.execution.yielded = true;
+        return { kind: "yielded" };
+      }
     }
     const result: FollowupReply =
       reply.status === "ok" && reply.yielded
@@ -281,7 +304,6 @@ export class SessionFollowupCompletion<
       : result;
     return { kind: "terminal", reply: this.terminal };
   }
-  /** A timeout transfers observation, not result consumption. No second observer is launched. */
   async take(timeoutMs?: number): Promise<FollowupReply | undefined> {
     this.assertCurrent();
     if (this.consumed || this.taking) {

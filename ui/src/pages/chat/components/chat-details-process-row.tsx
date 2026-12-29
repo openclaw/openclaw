@@ -8,7 +8,6 @@ import { RestoreProcessDetailsFocus } from "./chat-details-process-return.tsx";
 import "./chat-details-processes.css";
 import type { createProcessesPresentation } from "./chat-processes-presentation.ts";
 
-/** Shared compact row; callers retain navigation and presentation policy. */
 export function ChatDetailsProcessRow(props: {
   row: SessionProcessSummary;
   elementRef?: (instanceId: string) => (element: HTMLDivElement) => void;
@@ -27,7 +26,7 @@ export function ChatDetailsProcessRow(props: {
       <span class="chat-details-processes__icon" aria-hidden="true">
         <Icon name="squareTerminal" />
         <span class="chat-details-processes__badge" data-status={props.row.status}>
-          <span class="chat-details-processes__spinner" />
+          <span class="spinner-art chat-details-processes__spinner" />
         </span>
       </span>
       <span
@@ -92,7 +91,7 @@ export function ChatDetailsProcessRow(props: {
           }}
         >
           <Show when={stop().stopping()} fallback={<Icon name="stop" />}>
-            <span class="chat-details-processes__spinner" />
+            <span class="spinner-art chat-details-processes__spinner" />
           </Show>
         </button>
       </Show>

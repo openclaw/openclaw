@@ -75,7 +75,6 @@ export function useSnapshotFixture(defaults: Partial<SnapshotOptions> = {}) {
   });
 }
 
-// Model the public copy receipt; native fallback selection belongs to fs-safe.
 export function exclusiveCopyPublication(alterCopy?: (file: string) => Promise<void>) {
   return vi.fn<PublicationFixture>(async (options) => {
     expect(options.strategy).toBe("link-or-copy");

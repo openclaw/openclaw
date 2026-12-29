@@ -1,4 +1,3 @@
-/** Exact plugin custody for a monitor, separate from its callers' admission authority. */
 import {
   getPluginValueInstance,
   wrapCurrentPluginInstance,
@@ -10,7 +9,6 @@ import type {
 } from "./ingress-monitor-types.js";
 import type { ChannelIngressQueue } from "./ingress-queue.js";
 
-/** Replay-guard retention defaults; changing a value requires a per-channel keyspace audit. */
 export const CHANNEL_INGRESS_RETENTION_DEFAULTS = Object.freeze({
   pruneIntervalMs: 60 * 60 * 1_000,
   completedTtlMs: 30 * 24 * 60 * 60 * 1_000,
@@ -56,7 +54,6 @@ export function createIngressMonitorOwner<TRaw, TBody, TStoredPayload, TMetadata
     if (!pluginOwner) {
       return source;
     }
-    // A shadow target also supports frozen queues. Calls preserve the original receiver.
     custodyQueue ??= new Proxy(
       { ...source },
       {
@@ -66,7 +63,6 @@ export function createIngressMonitorOwner<TRaw, TBody, TStoredPayload, TMetadata
           return typeof value === "function"
             ? (...args: unknown[]) => {
                 const call = () => Reflect.apply(value, source, args);
-                // Late settlements use their caller's authority after the monitor releases custody.
                 return custody ? custody.run(call) : call();
               }
             : value;
@@ -83,7 +79,6 @@ export function createIngressMonitorOwner<TRaw, TBody, TStoredPayload, TMetadata
   let lastPrunedAt = 0;
 
   const pruneIfDue = async (owner: "admission" | "pump"): Promise<void> => {
-    // Zero preserves admission-owned compatibility: prune once per admission, never from a pump.
     if ((owner === "admission") !== pruneIntervalMs <= 0) {
       return;
     }
@@ -111,14 +106,11 @@ export function createIngressMonitorOwner<TRaw, TBody, TStoredPayload, TMetadata
     reportError: (error: unknown): void => {
       try {
         maintenance.onError?.(error);
-      } catch {
-        // Observers cannot corrupt ingress bookkeeping.
-      }
+      } catch {}
     },
     runPump: (pump: () => Promise<void>) =>
       pluginOwner ? pluginOwner.lifecycle.runInBackgroundContext(pump) : pump(),
     start: (wake: () => void) => {
-      // A failed lazy queue startup acquires no hold; pause retains the existing one.
       custody ??= pluginOwner?.retainConsumer(undefined, undefined, "custody");
       maintenance = custody ? custody.wrap(rawMaintenance) : rawMaintenance;
       unsubscribeResume ??= pluginOwner?.onResume(wake);

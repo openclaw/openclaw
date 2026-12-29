@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { afterAll, afterEach, expect, it, vi } from "vitest";
 import { observeSqliteReadSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { requireNodeSqlite } from "../../infra/node-sqlite.js";
 import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transaction.js";
 import {
@@ -19,6 +20,7 @@ import {
   type TranscriptEvent,
 } from "./session-accessor.js";
 import { resolveSqliteTranscriptScope } from "./session-accessor.sqlite-scope.js";
+import { readTranscriptMessageAppendMetadataInTransaction } from "./session-accessor.sqlite-transcript-anchor.js";
 import { resolveTranscriptMessageAppendParent as resolveParent } from "./session-accessor.sqlite-transcript-parent.js";
 import { readTranscriptAppendStateInTransaction } from "./session-accessor.sqlite-transcript-state.js";
 import {
@@ -100,6 +102,33 @@ it.each(["event", "message"] as const)(
     expect(next).toMatchObject({ ok: true, value: { result: { messageId: "committed" } } });
   },
 );
+
+it("reuses the append receipt query without mixing sessions or messages", async () => {
+  const { scope, transaction } = await createTranscript(chain("root", "tail"));
+  const other = { ...scope, sessionId: "second", sessionKey: "agent:main:second" };
+  await upsertEntry(other, { sessionId: other.sessionId, updatedAt: 1 });
+  replaceEvents(other, [{ type: "session", version: 3, id: other.sessionId }, ...chain("other")]);
+  transaction((database) => {
+    const read = (target: typeof scope, entryId: string) =>
+      readTranscriptMessageAppendMetadataInTransaction({
+        database,
+        resolved: resolveSqliteTranscriptScope(target),
+        entryId,
+      });
+    expect(read(scope, "tail").anchor?.activeMessagePosition).toBe(1);
+    using compile = vi.spyOn(getNodeSqliteKysely(database.db).getExecutor(), "compileQuery");
+    expect(read(other, "tail").anchor).toBeUndefined();
+    expect(read(other, "other").anchor).toMatchObject({
+      sessionId: "second",
+      activeMessagePosition: 0,
+    });
+    expect(read(scope, "root").anchor).toMatchObject({
+      sessionId: scope.sessionId,
+      activeMessagePosition: 0,
+    });
+    expect(compile).not.toHaveBeenCalled();
+  });
+});
 
 it.each(["dirty", "unclassified"] as const)(
   "shares append metadata without retaining facts across rollback or foreign %s writes",

@@ -25,7 +25,6 @@ type ParsedAcpElicitationRequest = {
     | { requestId: string | number | null };
 };
 
-/** Adapts ACP wire scope and codex-acp metadata into the shared structured-input compiler. */
 function parseAcpElicitationRequest(request: AcpElicitationRequest): ParsedAcpElicitationRequest {
   const snapshot = snapshotStructuredInput(request);
   if (!isStructuredInputRecord(snapshot)) {
@@ -148,6 +147,7 @@ export type AcpElicitationHandlerParams = {
   runId: string;
   delivery: Parameters<typeof runStructuredInput>[0]["delivery"];
   isActive: () => boolean;
+  declineSecretInput?: boolean;
 };
 
 function questionId(params: {
@@ -174,7 +174,6 @@ function isContextRequestIdValid(value: AcpJsonRpcId): boolean {
   );
 }
 
-/** Creates the turn-owned ACP form/URL bridge used by channel delivery. */
 export function createAcpElicitationHandler(
   params: AcpElicitationHandlerParams,
 ): AcpElicitationHandler {
@@ -187,6 +186,17 @@ export function createAcpElicitationHandler(
       return cancellation("ACP input request is no longer active.");
     }
     const parsed = parseAcpElicitationRequest(request);
+    if (
+      params.declineSecretInput &&
+      parsed.input.kind === "ready" &&
+      parsed.input.plan.kind === "form" &&
+      parsed.input.plan.fields.some((field) => field.question.isSecret)
+    ) {
+      return {
+        action: "decline",
+        _meta: { message: "Secret input can't be answered from this conversation." },
+      };
+    }
     const result = await runStructuredInput({
       input: parsed.input,
       sessionKey: params.targetSessionKey,

@@ -166,7 +166,6 @@ describe("exec GitHub identity", () => {
   });
 
   it("fetches missing partial-clone blobs without launching automatic maintenance", async () => {
-    // This fixture tests repository author inheritance, not the invoking session's override.
     for (const key of authorEnv) {
       deleteTestEnvValue(key);
     }
@@ -221,7 +220,6 @@ describe("exec GitHub identity", () => {
       });
       const tracePath = path.join(root, `trace-${managed}.jsonl`);
       const { env: childEnv, requestedEnv } = prepare("gateway", prepared, false);
-      // Real Git consumes the composed exec environment, including inherited parameters.
       const overlay = { ...childEnv, ...env, GIT_TRACE2_EVENT: tracePath };
       await git(worktree, ["fetch", "origin", blob], overlay);
       expect((await git(worktree, ["cat-file", "blob", blob], overlay)).stdout).toBe(

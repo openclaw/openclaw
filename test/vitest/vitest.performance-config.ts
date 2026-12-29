@@ -1,4 +1,3 @@
-// Vitest performance config helper normalizes performance test environment settings.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -15,8 +14,6 @@ export function createVitestProjectCachePlugin(declaringConfigFile?: string): Pl
       if (!project.config.fsModuleCache) {
         return;
       }
-      // Inline extends:false projects have no config dependencies of their own.
-      // Imported factories also supply their canonical file under either loader.
       const files = [
         ...new Set(
           [
@@ -32,7 +29,6 @@ export function createVitestProjectCachePlugin(declaringConfigFile?: string): Pl
       }
       const fingerprint = hash.digest("hex");
       defineCacheKeyGenerator(() => fingerprint);
-      // Cached imports embed project-specific optimized dependency paths.
       defineCacheKeyGenerator(optimizerCacheKey);
     },
   };
@@ -65,8 +61,6 @@ type VitestPerformanceConfig = {
   };
 };
 
-// Linked worktrees may share node_modules; invalidating that cache would remove
-// another checkout's transforms. Keep writable cache ownership in this checkout.
 export function resolveVitestFsModuleCacheRoot(cwd = process.cwd()): string {
   return path.join(cwd, ".cache", "vitest");
 }
@@ -78,14 +72,11 @@ export function loadVitestPerformanceConfig(
 ): VitestPerformanceConfig {
   const windowsEnv = isWindowsEnv(env, platform);
   const config: VitestPerformanceConfig = {
-    // Vitest defaults to true, so omission does not disable its filesystem cache.
     fsModuleCache: windowsEnv
       ? isEnabled(env.OPENCLAW_VITEST_FS_MODULE_CACHE)
       : !isDisabled(env.OPENCLAW_VITEST_FS_MODULE_CACHE),
   };
   if (config.fsModuleCache) {
-    // The default leaf cannot contain the scheduler's concurrent cache leaves:
-    // Vitest recursively removes its selected directory when lockfiles change.
     config.fsModuleCachePath =
       env.OPENCLAW_VITEST_FS_MODULE_CACHE_PATH?.trim() ||
       path.join(resolveVitestFsModuleCacheRoot(cwd), "default");

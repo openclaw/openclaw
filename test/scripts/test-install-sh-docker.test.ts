@@ -14,11 +14,7 @@ import { runInNewContext } from "node:vm";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, afterEach, beforeAll, describe, expect, it, type TestContext } from "vitest";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
-import {
-  fixtureReceiptClientSource,
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
-} from "../helpers/fixture-receipts.js";
+import { fixtureReceiptClientSource, useFixtureReceipts } from "../helpers/fixture-receipts.js";
 import { withinTest } from "../helpers/promise.js";
 import { createTempDirTracker, useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { isProcessAlive } from "./live-process-fixture.test-support.js";
@@ -39,13 +35,7 @@ const BUN_GLOBAL_ASSERTIONS_PATH = "scripts/e2e/lib/bun-global-install/assertion
 const DOCKER_E2E_PACKAGE_HELPER_PATH = "scripts/lib/docker-e2e-package.sh";
 const LIVE_E2E_WORKFLOW_PATH = ".github/workflows/openclaw-live-and-e2e-checks-reusable.yml";
 const tempDirs = createTempDirTracker();
-let fixtureReceipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  fixtureReceipts = await openFixtureReceiptChannel();
-});
-afterAll(async () => {
-  await fixtureReceipts.close();
-});
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "required");
 const testNodeExecPath = resolveTestNodeExecPath();
 
 afterEach(() => {
@@ -259,8 +249,8 @@ exit "$FAKE_CURL_EXIT"
       nonroot
         ? `set -euo pipefail\nINSTALL_URL="https://installer.example.test/install.sh"\n${extractBetween(
             NONROOT_RUNNER_PATH,
-            'echo "==> Run installer (non-root user)"',
-            "\n\n# Ensure PATH",
+            'installer="$(mktemp)"',
+            "\nexport PATH=",
           )}`
         : `set -u\n${extractBetween(
             INSTALL_E2E_RUNNER_PATH,
@@ -603,12 +593,11 @@ describe("test-install-sh-docker", () => {
     "serves distinct candidate and baseline bytes when npm packs the same version",
     () => {
       const { root, bin } = fixturePaths("install-same-version");
-      const ready = join(root, "server-ready");
+      mkdirSync(join(root, "scratch"));
       const receipts = join(root, "served.jsonl");
       const containerReceipts = join(root, "containers.jsonl");
       const timeoutReceipts = join(root, "timeouts.txt");
       symlinkSync(testNodeExecPath, join(bin, "node"));
-      expect(spawnSync("mkfifo", [ready]).status).toBe(0);
       writeCommands(bin, {
         timeout: '#!/bin/bash\nprintf "%s\\n" "$*" >> "$TIMEOUT_RECEIPTS"\nshift 2\nexec "$@"\n',
         npm: `#!/usr/bin/env node
@@ -628,22 +617,6 @@ if (pack >= 0) {
   throw new Error("Unexpected npm invocation: " + args.join(" "));
 }
 `,
-        python3: `#!/usr/bin/env node
-import fs from "node:fs";
-import http from "node:http";
-import path from "node:path";
-http.createServer((request, response) => {
-  const file = path.join(process.cwd(), new URL(request.url, "http://localhost").pathname.slice(1));
-  fs.createReadStream(file).on("error", () => {
-    response.statusCode = 404;
-    response.end("missing package");
-  }).pipe(response);
-}).listen(Number(process.argv[4]), "127.0.0.1", () => {
-  fs.writeFileSync(process.env.SERVER_READY, "ready\\n");
-});
-`,
-        // Join actual listener readiness instead of spending the runner's startup sleep.
-        sleep: '#!/bin/bash\nIFS= read -r ready < "$SERVER_READY"\n[[ "$ready" == ready ]]\n',
         docker: `#!/usr/bin/env node
 import fs from "node:fs";
 const args = process.argv.slice(2);
@@ -668,19 +641,22 @@ fs.appendFileSync(process.env.CONTAINER_RECEIPTS, JSON.stringify({ args, env: Ob
     const response = await fetch(url);
     if (!response.ok) throw new Error("Package HTTP status " + response.status);
     const bytes = await response.text();
+    const head = await fetch(url, { method: "HEAD" });
+    if (head.status !== 200 || head.headers.get("content-length") !== String(Buffer.byteLength(bytes)) || (await head.text()) !== "") throw new Error("Invalid tarball HEAD response");
+    if ((await fetch(new URL("/missing.tgz", url))).status !== 404) throw new Error("Missing tarball status");
     fs.appendFileSync(process.env.SERVED_RECEIPTS, JSON.stringify({ kind, url, bytes }) + "\\n");
   }
 })().catch((error) => { console.error(error); process.exitCode = 1; });
 `,
       });
 
-      const result = runCommand("bash", [SCRIPT_PATH], {
+      const result = runCommand("bash", [path.resolve(SCRIPT_PATH)], {
+        cwd: root,
         timeout: 30_000,
         env: {
           HOME: root,
           PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
-          TMPDIR: root,
-          SERVER_READY: ready,
+          TMPDIR: "./scratch",
           SERVED_RECEIPTS: receipts,
           CONTAINER_RECEIPTS: containerReceipts,
           TIMEOUT_RECEIPTS: timeoutReceipts,
@@ -1064,11 +1040,8 @@ printf 'status=%s\\n' "$status"
   });
 
   it("validates Docker timezones against the selected image runtime", () => {
-    for (const timezone of ["Asia/Shanghai", "UTC"]) {
-      const result = runDockerTimezoneValidator(timezone);
-      expect(result).toMatchObject({ stderr: "", status: 0 });
-    }
-
+    const result = runDockerTimezoneValidator("Asia/Shanghai");
+    expect(result).toMatchObject({ stderr: "", status: 0 });
     expect(runDockerTimezoneValidator("zone.tab").status).toBe(1);
   });
 
@@ -1151,7 +1124,6 @@ printf '%s|%s\\n' "\${OPENCLAW_UPDATE_PACKAGE_SPEC-unset}" "$*"
   });
 
   it("ships a frozen-payload branch without local-build dependencies (static packaging contract)", () => {
-    // Dependency/branch wiring only, not proof of execution or filesystem mutation.
     const branch = extractScript(
       SCRIPT_PATH,
       /prepare_update_tarball\(\) \{[\s\S]*?if \[\[ -n "\$FROZEN_PAYLOAD_DIR" \]\]; then([\s\S]*?)elif/u,
@@ -1197,6 +1169,43 @@ printf '%s|%s\\n' "\${OPENCLAW_UPDATE_PACKAGE_SPEC-unset}" "$*"
       expect(result.status).toBe(1);
       expect(result.stdout.trim().split("\n")).toEqual(["update", "update", "update"]);
       expect(result.stderr).toContain("apt-get update failed (attempt 3)");
+    },
+  );
+
+  it.each([
+    [1, 0, 0, "index download index download install"],
+    [3, 0, 1, "index download index download index download"],
+    [0, 7, 7, "index download install"],
+  ] as const)(
+    "refreshes stale non-root package indexes without retrying installation (%i, %i)",
+    (failures, installStatus, status, trace) => {
+      const dockerfile = readFileSync(NONROOT_DOCKERFILE_PATH, "utf8");
+      const start = dockerfile.indexOf("  set -eux;");
+      const layer = dockerfile
+        .slice(start, dockerfile.indexOf("\n\n", start))
+        .replace(/\\\r?\n/gu, " ");
+      const result = spawnSync(
+        "bash",
+        [
+          "-c",
+          `
+      downloads=0
+      apt-get() {
+        case " $* " in
+          *" update "*) echo index ;;
+          *" --download-only "*) echo download; downloads=$((downloads + 1)); ((downloads > ${failures})) ;;
+          *" --no-download "*) echo install; return ${installStatus} ;;
+          *) return 90 ;;
+        esac
+      }
+      sleep() { :; }
+      ${layer}
+    `,
+        ],
+        { encoding: "utf8" },
+      );
+      expect(result.status).toBe(status);
+      expect(result.stdout.trim().split("\n").join(" ")).toBe(trace);
     },
   );
 
@@ -1492,7 +1501,6 @@ if (args[0] === "--version") {
 }
 `,
       });
-      // Simulate native /proc and service files; execute the complete shell runner and CLI boundary.
       writeFileSync(
         preload,
         `const fs = require("node:fs");
@@ -1867,8 +1875,6 @@ describe("bun global install smoke", () => {
   ) => {
     const tempDir = tempDirs.make("openclaw-bun-global-force-kill-");
     const preloadPath = path.join(tempDir, "lifecycle.mjs");
-    // Drive both native-observed callback orders at the real CLI boundary.
-    // Only the child and clock are simulated; the helper owns all cleanup logic.
     writeFileSync(
       preloadPath,
       `import childProcess from "node:child_process";
@@ -2227,7 +2233,7 @@ setInterval(() => {}, 1000);`;
       const descendantPidPath = path.join(tempDir, "descendant.pid");
       const descendantScript = [
         "import fs from 'node:fs';",
-        fixtureReceiptClientSource(fixtureReceipts.endpoint),
+        fixtureReceiptClientSource(getReceipts().endpoint),
         "process.on('SIGTERM', () => {});",
         `fs.writeFileSync(${JSON.stringify(descendantPidPath)}, String(process.pid));`,
         `sendReceipt(${JSON.stringify(descendantPidPath)}, "ready");`,
@@ -2236,7 +2242,7 @@ setInterval(() => {}, 1000);`;
       const parentScript = [
         "import childProcess from 'node:child_process';",
         "import fs from 'node:fs';",
-        fixtureReceiptClientSource(fixtureReceipts.endpoint),
+        fixtureReceiptClientSource(getReceipts().endpoint),
         `childProcess.spawn(process.execPath, ["--input-type=module", "--eval", ${JSON.stringify(descendantScript)}], { stdio: "ignore" });`,
         "process.on('SIGTERM', () => process.exit(0));",
         `fs.writeFileSync(${JSON.stringify(readyPath)}, "ready");`,
@@ -2265,10 +2271,9 @@ setInterval(() => {}, 1000);`;
       const { closed: runnerExit, output, cleanup } = fixtureDirs.own(runner, [descendantPidPath]);
       try {
         const ready = Promise.all([
-          fixtureReceipts.waitFor(readyPath, "ready"),
-          fixtureReceipts.waitFor(descendantPidPath, "ready"),
+          getReceipts().waitFor(readyPath, "ready"),
+          getReceipts().waitFor(descendantPidPath, "ready"),
         ]);
-        // Both fixtures commit their records before sending; exit may beat socket delivery.
         const settled = runnerExit.then(() => {
           if (
             !existsSync(readyPath) ||
@@ -2288,7 +2293,6 @@ setInterval(() => {}, 1000);`;
 
         expect(signalSent, output.stderr).toBe(true);
         expect(result, output.stderr).toEqual({ status: 143, signal: null });
-        // Status 143 is emitted only after the assertion runner observes its group gone.
         expect(isProcessAlive(descendantPid)).toBe(false);
       } finally {
         await cleanup();

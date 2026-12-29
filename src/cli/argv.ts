@@ -54,7 +54,6 @@ function isRootInvocationForFlags(argv: string[], targetFlags: ReadonlySet<strin
       i += consumed - 1;
       continue;
     }
-    // Unknown flags and subcommand-scoped help/version should fall back to Commander.
     return false;
   }
   return hasTarget;
@@ -64,7 +63,6 @@ export function isRootHelpInvocation(argv: string[]): boolean {
   return isRootInvocationForFlags(argv, HELP_FLAGS);
 }
 
-/** Match fast-path command help only when no command option can own the help token as a value. */
 export function isSimpleCommandHelpInvocation(
   argv: string[],
   commandNames: ReadonlySet<string>,
@@ -164,8 +162,6 @@ function normalizeRootOptionArgv(
     }
     const consumed = consumeOption(remainingArgs, index);
     if (consumed > 0) {
-      // Commander accepts dash-prefixed option values. Early callers preserve
-      // possible values; the final parse uses the registered command metadata.
       const preserve =
         shouldPreserve(remainingArgs, index, consumed) ??
         isPossibleCommandOptionValue(remainingArgs, index);
@@ -262,8 +258,6 @@ export function getPositiveIntFlagValue(argv: string[], name: string): number | 
   if (raw === null || raw === undefined) {
     return raw;
   }
-  // Keep absent distinct from present-but-invalid so route-first callers can
-  // defer invalid input to Commander instead of silently applying defaults.
   return parseStrictPositiveInteger(raw) ?? null;
 }
 

@@ -78,6 +78,12 @@ export function deleteSessionWithNativeBindings(
         : undefined;
       if (publication) {
         publication.changedKeys = publication.membershipInvalidatedKeys;
+        if (
+          result.kind === "lifecycle-projection-commit" &&
+          result.value.transcriptInventoryUnchanged
+        ) {
+          publication.transcriptInventoryUnchanged = true;
+        }
       }
       const candidate: SessionNativeBindingCandidate = {
         kind: "session-native-binding-deletion",
@@ -96,7 +102,6 @@ export function deleteSessionWithNativeBindings(
   );
 }
 
-/** The caller's whole A transaction retains the same reversible S veto and settlement owner. */
 export function runSessionNativeBindingTransaction(
   input: SessionNativeBindingParticipants,
   context: AgentWorkerOperationContext,
@@ -304,9 +309,7 @@ export function runSessionNativeBindingTransaction(
         failures.push(failure);
       }
     }
-    // Even a failed predicate needs a separate, acknowledged A-rollback fact.
     if (failures.length > 1) {
-      // Admission retains the original host error; the receipt also retains reverse-settlement failures.
       compensationFailure = encodeOpenClawStateWorkerError(
         new AggregateError(failures.slice(1), "Native binding compensation failed"),
         { includeOrdinary: true },

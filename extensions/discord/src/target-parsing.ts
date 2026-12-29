@@ -104,7 +104,6 @@ export function parseDiscordTarget(
 
 const DISCORD_USERNAME_REGEX = /^@?[a-z0-9_.]{2,32}$/i;
 
-/** Outbound sends to `user:<id>` open the Discord DM channel for that user. */
 export function resolveDiscordDirectTarget(params: {
   senderId: string;
 }): ReturnType<NonNullable<ChannelMessagingAdapter["resolveDirectTarget"]>> {

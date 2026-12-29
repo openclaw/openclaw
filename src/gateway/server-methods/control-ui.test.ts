@@ -9,6 +9,7 @@ import {
 } from "../../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.js";
+import * as gitWorker from "../../infra/git-worker.js";
 import { setActiveDegradedSecretOwners } from "../../secrets/runtime-degraded-state.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -18,6 +19,7 @@ import {
   createTestControlUiSessionPrSubscriptions,
   createTestSessionPrReadSource,
 } from "../control-ui-session-pr-subscriptions.test-support.js";
+import * as oauthLifecycle from "../github-oauth-lifecycle.js";
 import { gitHubPublicApi, githubApiToken } from "../github-public-api.js";
 import { createControlUiRequestOptions } from "./control-ui-request.test-support.js";
 import { controlUiHandlers } from "./control-ui.js";
@@ -266,6 +268,77 @@ describe("controlUi.githubPreview", () => {
         expect(prepare).not.toHaveBeenCalled();
       }
     }
+
+    fetchMock.mockClear().mockImplementation(async () => new Response("{}", { status: 403 }));
+    const denied = fixture("githubPreview");
+    await denied.send(
+      { ...githubTarget(91982), agentId: mode === "managed" ? "alternate" : "main", refresh: true },
+      runtime(() => cfg),
+    );
+    const attempts = fetchMock.mock.calls.map(([, init]) =>
+      new Headers(init?.headers).has("authorization"),
+    );
+    expect(attempts).toEqual(mode === "service" ? [true, false] : [mode === "managed"]);
+    expectError(denied.respond, {
+      code: "UNAVAILABLE",
+      message: expect.stringContaining("HTTP 403"),
+      retryable: false,
+      ...(mode === "managed" ? { details: { reason: "github-identity" } } : {}),
+    });
+  });
+
+  it("logs where a slow detail read waited", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "performance"] });
+    try {
+      const sleep = (ms: number) =>
+        new Promise<void>((resolve) => {
+          setTimeout(resolve, ms);
+        });
+      const profileId = `ghp_${"b".repeat(32)}`;
+      const identity = {
+        token: "slow-detail-token",
+        selection: { source: "agent-override" as const, profileId, accountId: 102 },
+        cacheScope: "slow-detail",
+        assertSelected: vi.fn(),
+        revalidate: vi.fn(() => sleep(200)),
+        start: async <T>(start: () => T): Promise<Awaited<T>> => await start(),
+      };
+      vi.spyOn(oauthLifecycle, "requestCurrentGitHubOAuthRefresh").mockImplementation(() =>
+        sleep(300),
+      );
+      vi.spyOn(githubIdentity, "prepareGitHubReadIdentity").mockImplementation(async (params) => {
+        await params.refresh();
+        return identity;
+      });
+      const cfg: OpenClawConfig = {
+        agents: { entries: { main: {}, slow: { tools: { github: { profileId } } } } },
+      };
+      setRuntimeConfigSnapshot(cfg);
+      const fetchMock = mockGitHubFetch(issueFields("Slow detail", { body: "", comments: 0 }), {
+        id: 125,
+        private: false,
+        visibility: "public",
+      });
+      const info = vi.fn();
+      const { respond, send } = fixture("githubDetail");
+      const pending = send(
+        { kind: "issue", number: 88122, owner: "openclaw", repo: "openclaw", agentId: "slow" },
+        { context: { getRuntimeConfig: () => cfg, logGateway: { info } } },
+      );
+      await vi.runAllTimersAsync();
+      await pending;
+      expectReply(respond, expect.objectContaining({ title: "Slow detail" }));
+      const checks = identity.revalidate.mock.calls.length;
+      expect(checks).toBe(fetchMock.mock.calls.length + 1);
+      expect(info).toHaveBeenCalledWith("Slow GitHub detail handler", {
+        identityMs: 300,
+        oauthCheckMs: 300,
+        loadMs: checks * 200,
+        tokenReadMs: checks * 200,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each([
@@ -335,11 +408,9 @@ describe("controlUi.githubPreview", () => {
       expect(prepare).toHaveBeenCalledWith(expect.objectContaining({ agentId: "main" }));
       expect(authorizations.every((value) => value === "Bearer detected-cli-token")).toBe(true);
     } else if (mode === "cli-rejected") {
-      // A rate-limited CLI login retries public reads anonymously, like environment tokens.
       expect(authorizations).toContain("Bearer detected-cli-token");
       expect(authorizations.at(-1)).toBeNull();
     } else {
-      // Signed-out hosts never probe gh per read; environment tokens keep their own path.
       expect(prepare).not.toHaveBeenCalled();
       expect(
         authorizations.every((value) =>
@@ -416,6 +487,7 @@ describe("controlUi.githubPreview", () => {
     expectError(respond, {
       code: "UNAVAILABLE",
       message: previewUnavailable,
+      details: { reason: "github-identity" },
       retryable: false,
     });
     expect(fetchMock).toHaveBeenCalledTimes(3);
@@ -450,6 +522,7 @@ describe("controlUi.githubPreview", () => {
       expectError(respond, {
         code: "UNAVAILABLE",
         message: new githubIdentity.GitHubIdentityError("changed").message,
+        details: { reason: "github-identity" },
         retryable: false,
       });
     },
@@ -488,8 +561,8 @@ describe("controlUi.githubPreview", () => {
   it.each([
     ...(["unavailable", "unverified", "rate_limited"] as const).map((reason) => ({
       failure: `managed identity ${reason}`,
-      managed: true,
-      error: new githubIdentity.GitHubIdentityError(reason),
+      identityFix: reason === "unavailable",
+      status: { unavailable: 401, unverified: 503, rate_limited: 429 }[reason],
       message:
         reason === "unavailable"
           ? "The selected GitHub credential is unavailable; reconnect the agent's GitHub identity in Settings."
@@ -498,17 +571,21 @@ describe("controlUi.githubPreview", () => {
     })),
     {
       failure: "GitHub quota",
-      managed: false,
-      error: new gitHubPublicApi.ControlUiGitHubError(429, "rate limited"),
+      identityFix: false,
+      status: undefined,
       message: "GitHub API rate limit exceeded (HTTP 429). Wait and retry.",
       retryable: true,
     },
-  ])("preserves the $failure diagnostic", async ({ managed, error, message, retryable }) => {
+  ])("preserves the $failure diagnostic", async (scenario) => {
+    const { status, message, retryable, identityFix } = scenario;
+    const managed = status !== undefined;
     const loadPreview = vi.spyOn(gitHubPublicApi, "loadControlUiGitHubPreview");
     if (managed) {
-      vi.spyOn(githubIdentity, "prepareGitHubReadIdentity").mockRejectedValue(error);
+      vi.spyOn(oauthLifecycle, "requestCurrentGitHubOAuthRefresh").mockResolvedValue(undefined);
+      vi.spyOn(gitWorker, "runGitWorkerOperation").mockResolvedValue(`synthetic-preview-${status}`);
+      vi.stubGlobal("fetch", async () => new Response("{}", { status }));
     } else {
-      loadPreview.mockRejectedValue(error);
+      loadPreview.mockRejectedValue(new gitHubPublicApi.ControlUiGitHubError(429, "rate limited"));
     }
     const { respond, send } = fixture("githubPreview");
     await send(
@@ -527,7 +604,12 @@ describe("controlUi.githubPreview", () => {
     if (managed) {
       expect(loadPreview).not.toHaveBeenCalled();
     }
-    expectError(respond, { code: "UNAVAILABLE", message, retryable });
+    expectError(respond, {
+      code: "UNAVAILABLE",
+      message,
+      retryable,
+      ...(identityFix ? { details: { reason: "github-identity" } } : {}),
+    });
   });
 });
 
@@ -568,7 +650,6 @@ describe("controlUi.sessionPullRequests.subscribe", () => {
       await Promise.resolve();
       expectReply(respond, { subscribed: true });
       expect(broadcastToConnIds).not.toHaveBeenCalled();
-      // After the acknowledgement, the UI sends membership changes without repeating refresh.
       await send(
         { sessionKeys: ["agent:main:main"], passiveSessionKeys: ["agent:main:sidebar"] },
         {

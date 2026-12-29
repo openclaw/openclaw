@@ -62,7 +62,6 @@ it("isolates concurrent requester scopes", async () => {
       expect(getActiveRequester()).toBe(requester);
     });
   });
-  // Scope callbacks enter synchronously, so both are waiting at the gate now.
   gate.resolve();
   await Promise.all(runs);
   expect(getActiveRequester()).toBeUndefined();

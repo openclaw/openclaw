@@ -1,4 +1,3 @@
-// Coverage for bootstrap routing across canonical and effective workspaces.
 import { describe, expect, it, vi } from "vitest";
 import { isPrimaryBootstrapRun, resolveWorkspaceBootstrapRouting } from "./bootstrap-routing.js";
 
@@ -43,8 +42,6 @@ describe("resolveWorkspaceBootstrapRouting", () => {
   });
 
   it("records a completed workspace as delivering the whole bootstrap context", async () => {
-    // A setup-complete workspace has no BOOTSTRAP.md to withhold, so its turns
-    // carry every bootstrap file even though onboarding leaves the mode at "none".
     const routing = await resolveRouting({
       isWorkspaceSetupCompleted: vi.fn(async () => true),
       bootstrapContextRunKind: "cron",

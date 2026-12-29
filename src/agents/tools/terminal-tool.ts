@@ -107,22 +107,12 @@ function readDimension(params: Record<string, unknown>, key: "cols" | "rows"): n
   return value;
 }
 
-// Preserve tabs and line breaks; handle carriage-return overwrites below.
 const C0_EXCEPT_TAB_CR_LF = `${String.fromCharCode(0x00)}-${String.fromCharCode(0x08)}${String.fromCharCode(0x0b)}${String.fromCharCode(0x0c)}${String.fromCharCode(0x0e)}-${String.fromCharCode(0x1f)}${String.fromCharCode(0x7f)}`;
-// C1 control characters (0x80-0x9f) include the CSI introducer (0x9b),
-// which is an alternative ANSI escape prefix equivalent to ESC [.
 const C1 = `${String.fromCharCode(0x80)}-${String.fromCharCode(0x9f)}`;
 const CONTROL_BYTES_REGEX = new RegExp(`[${C0_EXCEPT_TAB_CR_LF}${C1}]`, "g");
 
-/**
- * Approximates what a terminal would show without running a VT emulator:
- * strips ANSI sequences, collapses carriage-return overwrites (progress bars
- * emit "10%\r20%\r30%" — keep the last write per line), and drops remaining
- * C0/C1 control bytes. Cursor-movement layouts (vim, htop) will not reconstruct faithfully.
- */
 function renderTerminalBufferText(raw: string): string {
   const stripped = stripAnsiSequences(raw);
-  // A final CR has not overwritten anything; earlier CRs select the last write on each line.
   const text = stripped.includes("\r")
     ? stripped.replace(/\r(?=\n|$)/g, "").replace(/(^|\n)[^\n]*\r/g, "$1")
     : stripped;
@@ -242,8 +232,6 @@ export function createTerminalTool(opts: TerminalToolOptions = {}): AnyAgentTool
           };
         }
         execSession = entry;
-        // A lazy policy read may cross Gateway retirement; the replacement
-        // manager cannot inherit authority over this already-captured PTY.
         if (getContext()?.terminalSessions !== manager) {
           throw new ToolInputError(TERMINAL_UNAVAILABLE_MESSAGE);
         }
@@ -254,7 +242,6 @@ export function createTerminalTool(opts: TerminalToolOptions = {}): AnyAgentTool
         execOverrides: opts.execOverrides,
         agentId,
         sessionKey: agentSessionKey,
-        // Required isolation cannot be supplied by an existing unconfined terminal.
         sandboxAvailable: execSession.sandbox === "required" ? false : undefined,
       };
       const policy = actorPolicy
@@ -311,8 +298,6 @@ export function createTerminalTool(opts: TerminalToolOptions = {}): AnyAgentTool
       }
       signal?.throwIfAborted();
       assertSessionCurrent();
-      // Every write, including unprompted Full access, is bound to its exact live
-      // run and Gateway immediately before synchronous PTY I/O.
       if (getActiveAgentRunDelegatedAuthority(operationalRunInstance) !== delegatedAuthority) {
         throw new ToolInputError("Terminal input denied: agent run is no longer active");
       }

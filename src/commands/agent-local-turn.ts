@@ -1,26 +1,22 @@
-// Runs an `openclaw agent --local` turn in this process and writes its output the way the
-// Gateway route does.
+import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
+import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { FailoverError } from "../agents/failover/error.js";
 import { measureAgentStartup } from "../agents/startup-timing.js";
 import { isExecutionIdentityCollectionEnabled } from "../audit/audit-config.js";
 import { readAgentRunTerminalOutcome } from "../channels/turn/agent-run-terminal-outcome.js";
 import { shouldShowDebugDetails } from "../cli/failure-output.js";
+import { withSqliteAuthReaderReuse } from "../infra/sqlite-readonly-worker-context.js";
 import {
   startOneShotDiagnosticsExporters,
   type OneShotDiagnosticsHandle,
 } from "../plugins/one-shot-diagnostics.js";
 import { readProviderAuthFailure } from "../plugins/provider-auth-failure.js";
+import { parseAgentSessionKey } from "../routing/session-key.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
-import { createYieldFollower } from "./agent-gateway-reply.js";
+import { createYieldFollower, printAgentReplyPayloads } from "./agent-gateway-reply.js";
 
 type EmbeddedAgentCommandOpts = Parameters<typeof import("./agent.js").agentCommand>[0];
 
-/**
- * Run the embedded agent command with OTel diagnostics export for this
- * one-shot process: the Gateway only starts diagnostics exporters in its own
- * process, so embedded runs start one here and flush it before the CLI exits
- * (including signal exits, which happen after this returns).
- */
 async function runEmbeddedAgentCommand(opts: EmbeddedAgentCommandOpts, runtime: RuntimeEnv) {
   const { agentCommand } = await measureAgentStartup("command-import", () => import("./agent.js"));
   const { captureRuntimeConfigAsyncReader } = await import("../config/io.js");
@@ -32,7 +28,6 @@ async function runEmbeddedAgentCommand(opts: EmbeddedAgentCommandOpts, runtime: 
       suppressStdoutDiagnosticLogs: opts.json === true,
     });
   } catch (err) {
-    // Exporter startup must never break the agent run itself.
     runtime.error?.(`diagnostics exporter startup failed for embedded run: ${String(err)}`);
   }
   let stopLocalAuditWriter: (() => Promise<void>) | undefined;
@@ -40,9 +35,7 @@ async function runEmbeddedAgentCommand(opts: EmbeddedAgentCommandOpts, runtime: 
     try {
       const { startAgentLocalAuditWriter } = await import("./agent-local-audit.js");
       stopLocalAuditWriter = startAgentLocalAuditWriter(config);
-    } catch {
-      // Admission emits one bounded warning if evidence cannot be queued.
-    }
+    } catch {}
   }
   try {
     return await agentCommand(opts, runtime);
@@ -57,11 +50,9 @@ async function runEmbeddedAgentCommand(opts: EmbeddedAgentCommandOpts, runtime: 
     }
     const { MODEL_MEMORY_FAILURE_NOTICE } =
       await import("../agents/failover/assistant-request-failure-copy.js");
-    // An exhausted chain keeps its raw diagnostics for debug. Only its fixed memory notice is public.
     if (error.userMessage !== MODEL_MEMORY_FAILURE_NOTICE) {
       throw error;
     }
-    // A typed sign-in refusal or billing on any leg still owns the remedy.
     const signIn = readProviderAuthFailure(error);
     if (signIn) {
       const { formatProviderAuthFailureForCli } = await import("./models/auth-login-gateway.js");
@@ -83,25 +74,15 @@ export function markAgentRunExitCode(status: unknown): void {
   if (status === undefined || status === null || status === "") {
     return;
   }
-  // Unknown reported statuses fail closed; let Node drain stdout before exiting.
   process.exitCode = status === "ok" || status === "completed" ? 0 : 1;
 }
 
-/**
- * `--json` is written the way the Gateway route writes it: one document, after a yielded turn's
- * follow-up, through the same follower. The follow-up's outcome comes from the same agent-job
- * owner `agent.wait` reads, in this process.
- */
 export async function runLocalAgentCliTurn(
   opts: EmbeddedAgentCommandOpts & { abortSignal: AbortSignal },
   runtime: RuntimeEnv,
 ) {
-  const runTurn = async () => await runEmbeddedAgentCommand(opts, runtime);
-  if (!opts.json) {
-    const result = await runTurn();
-    markAgentRunExitCode(readAgentRunTerminalOutcome(result));
-    return result;
-  }
+  const runTurn = () => withSqliteAuthReaderReuse(() => runEmbeddedAgentCommand(opts, runtime));
+  const startedAt = Date.now();
   const [
     { onAgentEvent },
     { projectAgentJobObservation, waitForAgentJob },
@@ -113,11 +94,71 @@ export async function runLocalAgentCliTurn(
     import("../gateway/agent-turn/agent-wait.js"),
     import("../agents/command/delivery.js"),
   ]);
-  // No --timeout bound: --local waits for its follow-up as it did before.
-  const follower = createYieldFollower({ json: true, runtime });
+  const timeoutMs = clampPositiveTimerTimeoutMs(Number(opts.timeout) * 1000);
+  const follower = createYieldFollower({ json: opts.json, runtime });
   let sessionKey = opts.sessionKey;
-  // agentCliCommand always sets opts.runId and the embedded run keeps it (command/prepare.ts),
-  // so the turn's own events name the session it resolved, even without --session-key.
+  let sessionId: string | undefined;
+  let spawned = true;
+  const ownChildren = async (withCollectors = false) => {
+    if (!spawned || !sessionKey) {
+      return [];
+    }
+    const registry = await import("../agents/subagents/registry/subagent-registry.js");
+    const children = await registry.listUnsettledRequesterChildren({
+      requesterSessionKey: sessionKey,
+    });
+    const agentId = parseAgentSessionKey(sessionKey)?.agentId ?? opts.agentId;
+    const collectors =
+      withCollectors && agentId
+        ? await registry.listCollectorRunsForRequester({ sessionKey, agentId })
+        : [];
+    return [
+      ...children.filter((child) => (child.startedAt ?? 0) >= startedAt),
+      ...collectors.filter(
+        (run) => run.execution.endedAt === undefined && run.createdAt >= startedAt,
+      ),
+    ];
+  };
+  const stopped: string[] = [];
+  const stopRunWork = async () => {
+    const [
+      { killSubagentRunAdmin },
+      { getRuntimeConfig },
+      { abortEmbeddedAgentRun, abortAndDrainEmbeddedAgentRun },
+    ] = await Promise.all([
+      import("../agents/subagents/registry/subagent-control.js"),
+      import("../config/config.js"),
+      import("../agents/embedded-agent-runner/runs.js"),
+    ]);
+    const parentAborted = spawned && sessionId ? abortEmbeddedAgentRun(sessionId) : false;
+    try {
+      for (const child of await ownChildren(true)) {
+        const kill = await killSubagentRunAdmin({
+          cfg: getRuntimeConfig(),
+          sessionKey: child.childSessionKey,
+          expectedRunId: child.runId,
+          expectedOwnerKey: sessionKey,
+          suppressTaskDelivery: true,
+        });
+        if (kill.found && (kill.killed || kill.continuationRetired) && !kill.error) {
+          stopped.push(`${sanitizeTerminalText(child.label ?? child.runId)} (cancelled)`);
+        }
+      }
+    } finally {
+      const turn =
+        spawned && sessionId ? await abortAndDrainEmbeddedAgentRun({ sessionId }) : undefined;
+      if (parentAborted || turn?.aborted) {
+        stopped.push(`the follow-up turn (${turn?.drained ? "cancelled" : "still running"})`);
+      }
+    }
+    for (const child of await ownChildren(true)) {
+      stopped.push(`${sanitizeTerminalText(child.label ?? child.runId)} (still running)`);
+    }
+    if (stopped.length > 0) {
+      runtime.error?.(`Stopped unfinished work this run started: ${stopped.join(", ")}`);
+      process.exitCode = 1;
+    }
+  };
   const turnRun = new Set([opts.runId]);
   const stopEvents = onAgentEvent((event) => {
     if (turnRun.has(event.runId) && event.sessionKey) {
@@ -127,14 +168,23 @@ export async function runLocalAgentCliTurn(
   });
   try {
     const result = await runTurn();
-    markAgentRunExitCode(readAgentRunTerminalOutcome(result));
+    const outcome = readAgentRunTerminalOutcome(result);
+    markAgentRunExitCode(outcome);
+    spawned = (result?.acceptedSessionSpawns?.length ?? 0) > 0;
+    sessionId = result?.meta?.agentMeta?.sessionId;
     const envelope = formatAgentCommandJsonEnvelope(result);
+    const stop = timeoutMs
+      ? AbortSignal.any([opts.abortSignal, AbortSignal.timeout(timeoutMs)])
+      : opts.abortSignal;
     const followed = await follower.follow({
       turn: result,
       envelope,
       sessionKey,
-      connection: opts.abortSignal,
-      // The owner agent.wait reads, in this process, with agent.wait's default wait.
+      connection: stop,
+      outstandingChildRunIds:
+        opts.json && outcome === "completed"
+          ? (await ownChildren()).map((child) => child.runId)
+          : [],
       readRun: async ({ runId }) => {
         const snapshot = await waitForAgentJob({
           runId,
@@ -144,12 +194,23 @@ export async function runLocalAgentCliTurn(
         return snapshot ? projectAgentJobObservation(snapshot) : undefined;
       },
     });
-    if (followed) {
-      follower.finish(sessionKey);
-    } else {
+    if (outcome === "completed" && !follower.stoppedEarly && spawned) {
+      const { waitForGatewayRootWorkIdle } = await import("../process/gateway-work-admission.js");
+      await waitForGatewayRootWorkIdle({ signal: stop });
+    }
+    await stopRunWork();
+    if (followed || (opts.json && stopped.length > 0)) {
+      const payloads = follower.finish(sessionKey, stopped);
+      if (payloads?.length) {
+        await printAgentReplyPayloads(payloads, runtime);
+      }
+    } else if (opts.json) {
       writeRuntimeJson(runtime, envelope);
     }
     return result;
+  } catch (error) {
+    await stopRunWork();
+    throw error;
   } finally {
     stopEvents();
   }

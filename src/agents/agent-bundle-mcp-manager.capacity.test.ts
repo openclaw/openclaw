@@ -295,7 +295,6 @@ describe("MCP capacity catalog continuity", () => {
         expect(runtime.callTool).not.toHaveBeenCalled();
       }
       await refused.dispose();
-      // Another sender must never inherit Alice's embedded catalog.
       const bob = await materializeBundleMcpToolsForRun(
         await manager.acquire({ ...mixedParams, requesterSenderId: "bob" }),
       );
@@ -590,7 +589,6 @@ describe("MCP capacity catalog continuity", () => {
       lease.releaseLease();
     }
     expect(manager.listSessionIdsForAgent("test")).toHaveLength(512);
-    // Refused reuse still refreshes retention recency, without creating a runtime.
     for (let index = 256; index < 512; index++) {
       held.push(await manager.acquire(input(index)));
     }
@@ -685,7 +683,6 @@ describe("MCP capacity catalog continuity", () => {
           );
           expect(admitted.runtime.dispose).not.toHaveBeenCalled();
 
-          // A failed requester partition does not poison another sender in the session.
           const unrelated = await acquire(scope === "requester" ? "uncertain" : "unrelated", "bob");
           expect(factory).toHaveBeenCalledTimes(258);
           expect((await unrelated.runtime.getCatalog()).diagnostics).toBeUndefined();

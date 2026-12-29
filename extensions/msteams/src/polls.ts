@@ -118,7 +118,6 @@ export function extractMSTeamsPollVote(
     readNestedString(value, ["data", "openclawPollId"]) ??
     readNestedString(value, ["data", "pollId"]) ??
     readNestedString(value, ["data", "openclaw", "pollId"]) ??
-    // Action.Execute (Universal Action Model) payload shape: value.action.data
     readNestedString(value, ["action", "data", "openclawPollId"]) ??
     readNestedString(value, ["action", "data", "pollId"]);
   if (!pollId) {
@@ -219,7 +218,6 @@ function normalizeMSTeamsPollSelections(poll: StoredMSTeamsPoll, selections: str
     .map((entry) => parseStrictNonNegativeInteger(entry))
     .filter((value): value is number => value !== undefined && value < poll.options.length)
     .map((value) => String(value));
-  // Deduplicate first so repeats do not consume selection slots.
   return uniqueStrings(mapped).slice(0, maxSelections);
 }
 
@@ -270,7 +268,6 @@ export function createMSTeamsPollStoreState(params?: { accountId?: string | null
   const prunePollStoreToLimit = async (): Promise<void> => {
     let voteRows: Map<string, PluginStateEntry<StoredMSTeamsPollVoteBucket>> | undefined;
     const deletePrunedPollVotes = async (pollId: string) => {
-      // Poll mutations hold the same lock, and vote buckets have no store TTL.
       voteRows ??= new Map((await voteBucketStore.entries()).map((row) => [row.key, row]));
       await deletePollVotes(pollId, voteRows);
     };
@@ -300,7 +297,6 @@ export function createMSTeamsPollStoreState(params?: { accountId?: string | null
   const createPoll = async (poll: StoredMSTeamsPoll, options?: { pendingPublication: boolean }) => {
     await withMSTeamsSqliteMutationLock(namespace, async () => {
       await pollStore.register(buildMSTeamsPollStateKey(poll.id), toPluginJsonValue(poll));
-      // A fresh card has no votes. Defer pruning until its publication succeeds.
       if (!options?.pendingPublication) {
         await deletePollVotes(poll.id);
         await prunePollStoreToLimit();

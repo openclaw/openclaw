@@ -8,11 +8,9 @@ type InstallModeOptions<TLogger> = {
 
 export type TimedInstallModeOptions<TLogger> = InstallModeOptions<TLogger> & {
   timeoutMs?: number;
-  /** Resolved work policy: null is unbounded; omission retains install defaults. */
   workTimeoutMs?: number | null;
 };
 
-/** Keep a deliberate work deadline separate from bounded metadata/probe defaults. */
 export function resolveInstallWorkTimeoutMs(
   workTimeoutMs: number | null | undefined,
   defaultTimeoutMs: number | undefined,
@@ -48,8 +46,6 @@ export function resolveTimedInstallModeOptions<TLogger>(
   return {
     ...resolveInstallModeOptions(params, defaultLogger),
     timeoutMs: params.timeoutMs ?? 120_000,
-    // Target publication may switch update to install when the target is absent.
-    // Carry the original request's work policy through that nested operation.
     workTimeoutMs:
       params.workTimeoutMs !== undefined
         ? params.workTimeoutMs

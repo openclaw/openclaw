@@ -1,8 +1,3 @@
-// Nonpublishing unsigned archive measurement, not release qualification. Use a clean source root.
-// node scripts/bench-ios-release-note-overlap.mjs --root ROOT --plan PLAN --output DIR
-// PLAN: { sourceSha, gatewayVersion, appStoreRevision, appStoreVersion, buildNumber,
-//         releaseNotesBaselines: [{ audience: "ios", version, build }] }
-// Use a local explicit build identity; this helper never consults App Store Connect.
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -117,9 +112,7 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
     for (const child of active) {
       try {
         process.kill(-child.pid, signal);
-      } catch {
-        /* Child already exited. */
-      }
+      } catch {}
     }
   });
 }
@@ -153,7 +146,6 @@ function start(command, args, log, childEnv = env) {
       resolve({ code, signal, seconds: (performance.now() - started) / 1000 });
     });
   });
-  // Callers always join both children before reporting a failed pair.
   return result;
 }
 function sourceCheck() {

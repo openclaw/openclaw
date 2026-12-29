@@ -83,7 +83,6 @@ test.each(["archive", "incognito reset"] as const)(
       manager.disposeAll();
     });
 
-    // Synchronize on the PTY action itself; cold RPC loading is not lifecycle timing.
     await Promise.race([drainStarted.promise, mutationPromise]);
     expect(mutationSettled).toBe(false);
     expect(manager.write("conn-1", oldSession.sessionId, "after-reset\n")).toBe(false);

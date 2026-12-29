@@ -8,8 +8,6 @@ const mocks = vi.hoisted(() => ({
   run: vi.fn(async (_params: Record<string, unknown>) => ({ text: "Fixed it." })),
 }));
 
-// The utility route, session entry, transcript and model I/O are fixtures; the real utility
-// completion runs the configured chain over them.
 // mock-isolation: the fixture utility route must not read the real model catalog.
 vi.mock("../agents/utility-model.js", () => ({
   resolveUtilityModelRefForAgent: () => "fixture/small",
@@ -112,7 +110,6 @@ describe("notification summaries", () => {
         defaults: { utilityModel: { primary: "fixture/first", fallbacks: ["fixture/second"] } },
       },
     } as unknown as OpenClawConfig;
-    // A generous bound: cold module loading in the test worker is not model time.
     const summarize = createNotificationSummarizer({
       getRuntimeConfig: () => chained,
       timeoutMs: 60_000,

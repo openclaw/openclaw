@@ -105,7 +105,6 @@ it.each(["write-only", "revoked", "replaced", "authorized"] as const)(
         stateOwner = acquire("replacement");
       }
       const effects = vi.spyOn(commands, "runCommandWithTimeout");
-      // The abandoned caller-selected deletion payload is rejected by the real schema.
       await worktreesHandlers["worktrees.gc"]!({
         ...options,
         params: { ...options.params, orphanBranches: { repoRoot: repo } },

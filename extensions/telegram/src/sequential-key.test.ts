@@ -41,11 +41,20 @@ describe("getTelegramSequentialKey", () => {
     ],
     [addressed("/stop@some_other_bot"), "telegram:-100:topic:5907"],
     [addressed("/stop@openclaw_bot!"), "telegram:-100:control"],
-    // Approval cannot queue behind the run waiting on it.
+    [
+      messageContext({
+        text: "/stop",
+        forward_origin: { type: "hidden_user", date: 0, sender_user_name: "Someone" },
+      }),
+      "telegram:123",
+    ],
     [messageContext({ text: "/approve exec:def456 allow-once" }), "telegram:123:control"],
     [{ message: forumMessage("/new sync tars") }, "telegram:-100:topic:5907"],
     [messageContext({ text: "/btw what is the time?" }), "telegram:123:btw:1"],
     [callback(654, "tga1:p:o:signed-approval"), "telegram:654:approval"],
+    [callback(777, "tgstop"), "telegram:777:control"],
+    [callback(777, "tgstop now"), "telegram:777"],
+    [callback(777, "tgcmd:/status"), "telegram:777"],
     [callback(321, "tgq1:ask_0123456789abcdef0123456789abcdef:2"), "telegram:321:question"],
   ])("resolves key %#", (input, expected) => {
     expect(getTelegramSequentialKey(input)).toEqual(expected);
@@ -66,7 +75,6 @@ describe("getTelegramSequentialKey", () => {
     recordPreparedTelegramWidgetQuery(plainTap, {});
     const me = { has_topics_enabled: true } as never;
     expect(getTelegramSequentialKey({ me, update: topicTap })).toBe("telegram:7:topic:42");
-    // Same lane as an ordinary message in that topic, so /new and later messages queue behind it.
     expect(
       getTelegramSequentialKey({
         me,

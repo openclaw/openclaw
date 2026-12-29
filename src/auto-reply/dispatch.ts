@@ -1,4 +1,3 @@
-/** Auto-reply dispatch orchestration, hook composition, and foreground delivery fencing. */
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeChatType } from "../channels/chat-type.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -121,7 +120,6 @@ function resolveForegroundReplyOrderKey(finalized: FinalizedMsgContext): string 
     return undefined;
   }
 
-  // JSON keeps the composite key unambiguous across account/session/channel ids.
   return JSON.stringify([
     "foreground",
     channel,
@@ -136,8 +134,6 @@ function reserveForegroundReplyLease(
   finalized: FinalizedMsgContext,
   cfg: OpenClawConfig,
 ): KeyedFifoLease | undefined {
-  // Inspection/control commands are allowed beside an active run. They must
-  // not take a FIFO slot behind that run or /status stays silent until it ends.
   if (
     isActiveRunSafeCommandTurn({
       commandTurn: resolveDetectedCommandTurnContext(finalized, cfg),
@@ -188,7 +184,6 @@ function buildDispatchTimelineAttributes(ctx: MsgContext | FinalizedMsgContext) 
 type DispatchInboundResult = DispatchFromConfigResult;
 export { settleReplyDispatcher } from "./dispatch-dispatcher.js";
 
-/** Dispatches one finalized inbound message through reply resolution and queued delivery. */
 export async function dispatchInboundMessage(params: {
   ctx: MsgContext | FinalizedMsgContext;
   cfg: OpenClawConfig;
@@ -199,7 +194,6 @@ export async function dispatchInboundMessage(params: {
   dispatchReplyFromConfig?: DispatchReplyFromConfig;
   onSessionMetadataChanges?: (changes: CommandSessionMetadataChange[]) => void;
   replyPayloadRunState?: ReplyPayloadRunState;
-  /** Observe-only turns run the agent without entering outbound hook stages. */
   outboundHooks?: "enabled" | "disabled";
   onSettled?: () => void | Promise<void>;
 }): Promise<DispatchInboundResult> {
@@ -311,8 +305,6 @@ async function dispatchInboundMessageWithBufferedDispatcherCore(
           const queueAdmissionNotice =
             getReplyPayloadMetadata(payload)?.queueAdmissionNotice !== undefined;
           queueAdmissionNoticeDispatched ||= queueAdmissionNotice;
-          // Runtime queue acknowledgments and question responses must reach the requester
-          // while the preceding turn is still active. Ordinary output retains its fence.
           if (!replyOperationRunState.questionInputHandled && !queueAdmissionNotice) {
             await foregroundReplyLease?.wait();
           }
@@ -418,7 +410,6 @@ async function dispatchInboundMessageWithPlainDispatcherCore(
   });
 }
 
-/** Creates a plain dispatcher, installs global send hooks, and dispatches the inbound message. */
 export async function dispatchInboundMessageWithDispatcher(
   params: Omit<PlainInboundDispatcherParams, "onSessionMetadataChanges">,
 ): Promise<DispatchInboundResult> {
@@ -427,7 +418,6 @@ export async function dispatchInboundMessageWithDispatcher(
 
 type ProjectedOptions = Omit<ReplyDispatcherOptions, "beforeDeliver" | "beforeDeliverOptions">;
 
-/** Creates a core-owned dispatcher whose modifiers fence projected output capture. */
 export async function dispatchInboundMessageWithProjectedDispatcher(
   params: Omit<PlainInboundDispatcherParams, "dispatcherOptions"> & {
     dispatcherOptions: ProjectedOptions;

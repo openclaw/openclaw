@@ -211,15 +211,12 @@ it("starts a process owner's worker from the retained runtime after activation r
       await worker.terminate();
       return message;
     };
-    // A process-wide owner created before the update (state lease heartbeat, file-log pool)
-    // starts later workers from its own async context, outside the generation's scope.
     const owner = new AsyncResource("process-owner");
     const startFromOwner = () => owner.runInAsyncScope(() => createCpuTrackedWorker(installedUrl));
 
     const during = await withRuntimeWorkerGeneration(
       async (bind) => {
         bind((url) => (url.href === installedUrl.href ? pathToFileURL(retained) : url));
-        // Activation replaced the installed package this process was loaded from.
         await fs.rm(path.join(base, "installed"), { recursive: true });
         return await reply(startFromOwner());
       },
@@ -227,7 +224,6 @@ it("starts a process owner's worker from the retained runtime after activation r
     );
     expect(during).toBe("retained");
 
-    // Once the generation settles, the process no longer redirects its workers.
     await writeProbe(installed, "installed");
     expect(await reply(startFromOwner())).toBe("installed");
   }));
@@ -238,7 +234,6 @@ it("resolves a worker once when it was captured in scope and then spawned", asyn
     async (bind) => {
       bind(resolve);
       const { moduleUrl } = captureRuntimeWorkerSource(new URL("file:///installed/worker.mjs"));
-      // The spawn-time process resolver sees the captured URL and leaves it final.
       expect(resolveProcessRuntimeWorkerFile(moduleUrl)).toBe(moduleUrl);
       expect(String(resolveProcessRuntimeWorkerFile("/installed/other.mjs"))).toBe(
         "/installed/other.mjs.retained.mjs",

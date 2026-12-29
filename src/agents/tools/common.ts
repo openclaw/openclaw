@@ -23,27 +23,11 @@ export type AgentToolWithMeta<TParameters extends TSchema, TResult> = AgentTool<
   TResult
 > & {
   displaySummary?: string;
-  /**
-   * Catalog placement when Tool Search or Code Mode is active.
-   * - `direct-only`: always model-visible; hidden catalog bridges cannot preserve its result contract.
-   */
   catalogMode?:
     | "direct-only"
     | /** @deprecated Treated as an ordinary deferred catalog tool; never changes the tool list. */ "on-demand";
-  /** Gateway client capabilities required before this tool can be assembled. */
   requiredClientCaps?: string[];
-  /**
-   * Allow a result's `details.sourceReply` to be delivered to the current source as the
-   * user-visible reply, without another model turn. Only the tool author can declare this;
-   * tool results alone never grant it.
-   */
   canDeliverSourceReply?: boolean;
-  /**
-   * Tool-owned execution and transport wait budget, before any harness completion grace.
-   * Embedded execution publishes this as a liveness allowance without adding a timer.
-   * Its optional context supplies the remaining parent budget (the default agent
-   * budget for an unlimited parent); other harnesses may resolve their own lifetime.
-   */
   getExecutionTimeoutMs?: (
     args: unknown,
     context?: { parentTimeoutMs: number },
@@ -122,7 +106,6 @@ export function readToolStringParam(
   return value;
 }
 
-/** "default" resets a model override to its configured fallback. */
 export function normalizeToolModelOverride(value: string | undefined): string | undefined {
   if (typeof value !== "string") {
     return undefined;
@@ -204,7 +187,6 @@ export function readNumberParam(
   return integer ? Math.trunc(value) : value;
 }
 
-// Blank optional numbers are absent; nonblank invalid input keeps the caller's error.
 function readStrictNumberParam(
   params: Record<string, unknown>,
   key: string,
@@ -300,8 +282,6 @@ export function readStringArrayParam(
   if (values.length > 0) {
     return values;
   }
-  // Callers that replace a collection (for example Discord applied tags) need an
-  // explicit empty array to survive instead of collapsing to undefined.
   if (allowEmpty && Array.isArray(readSnakeCaseParamRaw(params, key))) {
     return [];
   }
@@ -340,8 +320,6 @@ export function readReactionParams(
 
 type PublicToolProgress = Pick<AgentToolProgress, "text" | "id">;
 
-// Long-running tools can arm delayed progress and cancel it on completion or
-// abort. This avoids stale "still working" lines after a fast or canceled call.
 export function scheduleToolProgress(
   onUpdate: AgentToolUpdateCallback | undefined,
   progress: PublicToolProgress,
@@ -351,12 +329,12 @@ export function scheduleToolProgress(
   if (!onUpdate || options.signal?.aborted) {
     return () => {};
   }
-  const clear = () => {
+  const cancelPendingProgress = () => {
     clearTimeout(timer);
-    options.signal?.removeEventListener("abort", clear);
+    options.signal?.removeEventListener("abort", cancelPendingProgress);
   };
   const timer: ReturnType<typeof setTimeout> = setTimeout(() => {
-    clear();
+    cancelPendingProgress();
     const text = progress.text.trim();
     if (!text) {
       return;
@@ -372,12 +350,10 @@ export function scheduleToolProgress(
           ...(progress.id ? { id: progress.id } : {}),
         },
       });
-    } catch {
-      // Progress is best-effort UI state; tool execution must not depend on subscribers.
-    }
+    } catch {}
   }, delayMs);
-  options.signal?.addEventListener("abort", clear, { once: true });
-  return clear;
+  options.signal?.addEventListener("abort", cancelPendingProgress, { once: true });
+  return cancelPendingProgress;
 }
 
 type AvailableTag = {
@@ -409,6 +385,5 @@ export function parseAvailableTags(raw: unknown): AvailableTag[] | undefined {
           : {},
       ),
     );
-  // Return undefined instead of empty array to avoid accidentally clearing all tags
   return result.length ? result : undefined;
 }

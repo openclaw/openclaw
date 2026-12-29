@@ -319,7 +319,6 @@ describe("Chrome navigation event access", () => {
     } finally {
       await releaseLookup();
     }
-    // Events observed without authority must never replay after an async lookup.
     expect(harness.send).not.toHaveBeenCalled();
   });
 
@@ -346,7 +345,6 @@ describe("Chrome navigation event access", () => {
       const commandEpoch = harness.policy.capture(7, "Page.navigate");
       await expect(harness.policy.requireTab(7, commandEpoch)).resolves.toMatchObject({ id: 7 });
       release();
-      // Drain the superseded lookup without introducing a second Chrome event.
       await new Promise<void>((resolve) => {
         setImmediate(resolve);
       });

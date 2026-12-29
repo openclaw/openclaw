@@ -22,8 +22,6 @@ function sourceBetween(start: string, end: string) {
   return helperSource.slice(from, to);
 }
 
-// Execute the shipped settlement, diagnostics and finally blocks with deferred
-// native I/O so cancellation and lease ownership stay observable without a boot.
 const lifecycleSource: string = runInNewContext(
   "String.raw`" +
     sourceBetween("let managedUpdateLease = null;", "function sleep(ms)") +

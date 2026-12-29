@@ -71,13 +71,34 @@ pub(crate) enum ConfirmedTerminalReply {
     Stopped,
 }
 
-#[derive(Clone)]
+impl ConfirmedTerminalReply {
+    pub(crate) fn from_receipt(receipt: &Value) -> Option<Self> {
+        if receipt["status"] == "ok" && receipt["terminalReply"]["disposition"] == "silent" {
+            Some(Self::Silent)
+        } else if receipt["status"] == "error"
+            && matches!(receipt["stopReason"].as_str(), Some("rpc" | "stop"))
+        {
+            Some(Self::Stopped)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub(crate) struct GatewayIdentity {
+    endpoint: String,
+    ownership: GatewayOwnership,
+}
+
+#[derive(Clone, PartialEq)]
 pub struct GatewayWsConfig {
     pub(crate) ws_url: String,
     pub(crate) token: Option<String>,
     pub(crate) password: Option<String>,
     pub(crate) tls_fingerprint: Option<String>,
     pub(crate) node_identity_scope: String,
+    endpoint: String,
     ownership: GatewayOwnership,
 }
 
@@ -91,6 +112,7 @@ impl GatewayWsConfig {
     ) -> Self {
         Self {
             node_identity_scope: ws_url.clone(),
+            endpoint: ws_url.clone(),
             ws_url,
             token,
             password,
@@ -102,6 +124,18 @@ impl GatewayWsConfig {
     pub(crate) fn with_node_identity_scope(mut self, scope: String) -> Self {
         self.node_identity_scope = scope;
         self
+    }
+
+    pub(crate) fn with_endpoint(mut self, endpoint: String) -> Self {
+        self.endpoint = endpoint;
+        self
+    }
+
+    pub(crate) fn identity(&self) -> GatewayIdentity {
+        GatewayIdentity {
+            endpoint: self.endpoint.clone(),
+            ownership: self.ownership,
+        }
     }
 }
 
@@ -166,8 +200,11 @@ struct ChatSendAck {
 
 impl ChatSendAck {
     fn completed_run(&self) -> bool {
-        self.status == "ok"
-            || (self.status == "timeout" && self.summary.as_deref() == Some("aborted"))
+        self.status == "ok" || self.aborted_run()
+    }
+
+    fn aborted_run(&self) -> bool {
+        self.status == "timeout" && self.summary.as_deref() == Some("aborted")
     }
 }
 
@@ -199,6 +236,8 @@ pub(crate) struct ChatSendResult {
     #[serde(flatten)]
     ack: QuickChatAck,
     pub(crate) gateway_generation: GatewayGeneration,
+    #[serde(skip_serializing)]
+    pub(crate) side_question: bool,
 }
 
 impl ChatSendResult {
@@ -211,6 +250,10 @@ impl ChatSendResult {
 
     pub(crate) fn completed_run(&self) -> bool {
         matches!(&self.ack, QuickChatAck::Run(run) if run.completed_run())
+    }
+
+    pub(crate) fn aborted_run(&self) -> bool {
+        matches!(&self.ack, QuickChatAck::Run(run) if run.aborted_run())
     }
 
     pub(crate) fn side_reply(&self) -> Option<Value> {
@@ -424,6 +467,7 @@ impl GatewayConnectionState {
 pub(crate) struct RequestFailure {
     message: String,
     pub(crate) cancelled_chat_input: bool,
+    pub(crate) failed_chat_input: bool,
     disconnect: bool,
     connect_details: ConnectErrorDetails,
     connect_state: Option<GatewayConnectionState>,
@@ -446,6 +490,7 @@ impl RequestFailure {
         Self {
             message: message.into(),
             cancelled_chat_input: false,
+            failed_chat_input: false,
             disconnect: true,
             connect_details: ConnectErrorDetails::default(),
             connect_state: None,
@@ -463,6 +508,7 @@ impl RequestFailure {
         Self {
             message: message.into(),
             cancelled_chat_input: false,
+            failed_chat_input: false,
             disconnect: false,
             connect_details: ConnectErrorDetails::from_value(details),
             connect_state: None,
@@ -489,6 +535,11 @@ impl RequestFailure {
                     && details
                         .as_ref()
                         .is_some_and(|d| d["reason"] == "chat-input-cancelled"),
+                failed_chat_input: method == "chat.send"
+                    && code == "UNAVAILABLE"
+                    && details
+                        .as_ref()
+                        .is_some_and(|d| d["reason"] == "chat-input-failed"),
                 ..Self::method_with_details(message, details.as_ref())
             },
             SharedClientError::DispatchRejected(message) => {
@@ -580,6 +631,18 @@ impl GatewayClient {
 
     pub(crate) fn generation(&self) -> GatewayGeneration {
         GatewayGeneration(self.inner.config_generation.load(Ordering::SeqCst))
+    }
+
+    pub(crate) fn configuration(
+        &self,
+        generation: GatewayGeneration,
+    ) -> Result<GatewayWsConfig, String> {
+        self.with_config_state(generation, |state| {
+            state
+                .config
+                .clone()
+                .ok_or_else(|| "Gateway configuration is unavailable.".to_string())
+        })
     }
 
     pub(crate) fn with_generation<T>(
@@ -695,7 +758,24 @@ impl GatewayClient {
     }
 
     pub fn configure(&self, app: &AppHandle, config: GatewayWsConfig) {
-        self.set_configuration(app, Some(config));
+        if !self.resume_if_configured(&config) {
+            self.set_configuration(app, Some(config));
+        }
+    }
+
+    fn resume_if_configured(&self, config: &GatewayWsConfig) -> bool {
+        let unchanged = self
+            .inner
+            .config
+            .lock()
+            .expect("gateway config mutex poisoned")
+            .config
+            .as_ref()
+            == Some(config);
+        if unchanged && !self.is_connected() {
+            self.resume_reconnect();
+        }
+        unchanged
     }
 
     pub fn clear_configuration(&self, app: &AppHandle) {
@@ -916,6 +996,11 @@ impl GatewayClient {
         generation: GatewayGeneration,
     ) -> Result<ChatSendResult, RequestFailure> {
         self.with_generation(generation, || Ok(()))?;
+        let side_question = message
+            .split_once(|c: char| c == ':' || c.is_whitespace())
+            .is_some_and(|(command, _)| {
+                command.eq_ignore_ascii_case("/btw") || command.eq_ignore_ascii_case("/side")
+            });
         let request = if let Some(run_id) = retry_run_id {
             GatewayRequest::ChatAbort {
                 target: target.clone(),
@@ -957,6 +1042,7 @@ impl GatewayClient {
             target,
             ack,
             gateway_generation: generation,
+            side_question,
         })
     }
 
@@ -987,17 +1073,7 @@ impl GatewayClient {
         generation: GatewayGeneration,
     ) -> Result<Option<ConfirmedTerminalReply>, String> {
         let receipt = self.chat_run_result(run_id, generation, 5000).await?;
-        Ok(
-            if receipt["status"] == "ok" && receipt["terminalReply"]["disposition"] == "silent" {
-                Some(ConfirmedTerminalReply::Silent)
-            } else if receipt["status"] == "error"
-                && matches!(receipt["stopReason"].as_str(), Some("rpc" | "stop"))
-            {
-                Some(ConfirmedTerminalReply::Stopped)
-            } else {
-                None
-            },
-        )
+        Ok(ConfirmedTerminalReply::from_receipt(&receipt))
     }
 
     pub(crate) async fn chat_history(
@@ -2559,6 +2635,13 @@ pub(crate) mod tests {
             self.driver = Self::start_driver(&self.client, generation.0, socket);
         }
 
+        pub(crate) async fn restart(&mut self) {
+            let config = self.client.inner.config.lock().unwrap().config.clone();
+            self.client.replace_configuration(None);
+            self.client.replace_configuration(config);
+            self.reconnect().await;
+        }
+
         pub(crate) async fn request(
             &mut self,
             method: &str,
@@ -2616,6 +2699,28 @@ pub(crate) mod tests {
             })
             .await
             .expect("request queued behind held response");
+        }
+
+        pub(crate) async fn reconfigure(&mut self, path: &str, token: Option<&str>) {
+            let url = self
+                .client
+                .inner
+                .config
+                .lock()
+                .unwrap()
+                .config
+                .as_ref()
+                .unwrap()
+                .ws_url
+                .clone();
+            self.client.replace_configuration(Some(GatewayWsConfig::new(
+                format!("{url}{path}"),
+                token.map(str::to_string),
+                None,
+                None,
+                GatewayOwnership::Remote,
+            )));
+            self.reconnect().await;
         }
 
         pub(crate) fn replace_route(&self) {
@@ -3011,7 +3116,7 @@ pub(crate) mod tests {
                 "chat must be queued before replacement"
             );
             match case {
-                "unchanged" => {}
+                "unchanged" => client.configure(app, config.clone()),
                 "replacement" | "roundtrip" => {
                     client.configure(
                         app,
@@ -4365,6 +4470,25 @@ esac
         }
     }
 
+    #[test]
+    fn local_recovery_resumes_only_the_unchanged_gateway() {
+        let client = GatewayClient::new();
+        let url = "ws://localhost".into();
+        let mut config = GatewayWsConfig::new(url, None, None, None, GatewayOwnership::Local);
+        let owner = client.replace_configuration(Some(config.clone()));
+        let (commands, mut receiver) = mpsc::channel(1);
+        *client.inner.commands.lock().unwrap() = Some(commands);
+
+        assert!(client.resume_if_configured(&config));
+        assert_eq!(client.generation().0, owner);
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(DriverCommand::Reconfigure)
+        ));
+        config.token = Some("rotated".into());
+        assert!(!client.resume_if_configured(&config));
+    }
+
     #[tokio::test]
     async fn reopening_quick_chat_resumes_only_a_paused_reconnect() {
         let client = GatewayClient::new();
@@ -4470,6 +4594,7 @@ esac
                 message: None,
             }),
             gateway_generation: GatewayGeneration(1),
+            side_question: true,
         };
         assert_eq!(
             serde_json::to_value(result).expect("serialized chat send result"),

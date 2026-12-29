@@ -29,8 +29,6 @@ export function buildLmstudioSetupProviderConfig(params: {
     ...(params.apiKey !== undefined ? { apiKey: params.apiKey } : {}),
     headers: params.headers,
     models: params.models.map((model) => {
-      // Discovery caps are synthesized. Saved model limits override provider defaults,
-      // and only the provider default must fit the final selected/served context.
       const modelMaxTokens = params.existingProvider?.models?.find(
         (entry) => entry.id === model.id,
       )?.maxTokens;

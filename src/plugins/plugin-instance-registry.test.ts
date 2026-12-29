@@ -121,7 +121,6 @@ describe("ordinary non-joining registry calls", () => {
       expect(await work).toBe("stopped");
     });
 
-    // The drain deadline would report forced retirement instead.
     await expect(instance.dispose()).resolves.toEqual({ errors: [] });
   });
 

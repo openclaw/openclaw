@@ -109,10 +109,6 @@ export function createModelProviderProfileActions(options: {
     return isLatest;
   }
 
-  /**
-   * Account targets sign out their profiles; removal targets clear a provider or its API key.
-   * `disconnect` revokes the one targeted sign-in at its provider before removing it.
-   */
   async function logout(
     cardId: string,
     targets: Array<ModelProviderLogoutTarget | ModelProviderRemovalTarget>,
@@ -133,7 +129,6 @@ export function createModelProviderProfileActions(options: {
       scope,
       disconnect && {
         ...disconnect,
-        // The toast outlives the page state; retry only under the Gateway and agent it named.
         retry: () => {
           if (scope.isCurrent()) {
             void logout(cardId, targets, disconnect);
@@ -188,7 +183,6 @@ export function createModelProviderProfileActions(options: {
           refreshError = modelProviderErrorMessage(error);
         }
         if (isCurrent() && disconnect) {
-          // The Gateway keeps the sign-in when the provider did not confirm the revoke.
           showToast({
             message: t("modelProviders.disconnect.failed", { account: disconnect.account }),
             description: [result.error, refreshError].filter(Boolean).join(" "),
@@ -292,8 +286,6 @@ export function createModelProviderProfileActions(options: {
       }
     } finally {
       activeOrderProviders.delete(provider);
-      // A stale save can finish after a new agent queued the same provider.
-      // Re-enter after releasing the slot so the new scope's intent is not stranded.
       if (
         pendingOrders.has(provider) &&
         pendingOrders.get(provider) !== pending &&
@@ -339,7 +331,6 @@ export function createModelProviderProfileActions(options: {
     );
     options.setData({ ...data, authStatus: { ...authStatus, providers } });
   }
-  /** Removes config `auth.order` for this credential provider; it applies to every agent. */
   async function clearConfigOrder(cardId: string, provider: string): Promise<void> {
     const client = options.getClient();
     const busyKey = configOrderBusyKey(provider);
@@ -347,7 +338,6 @@ export function createModelProviderProfileActions(options: {
       return;
     }
     const { isCurrent } = captureScope(client);
-    // The Gateway matches auth.order by the credential provider or a route provider id.
     const providerIds = new Set(
       [
         provider,
@@ -538,12 +528,9 @@ export function createModelProviderProfileActions(options: {
       }
     },
     resetOrders(): void {
-      // Retire queued intent, but keep the active slot until the accepted save's
-      // finally releases it and drains any newer scope's order.
       pendingOrders.clear();
       options.setOrders({});
     },
-    /** View callbacks for account priority. */
     orderProps: {
       onProfileOrderChange: setOrder,
       onClearConfigOrder: (cardId: string, provider: string) =>
@@ -570,8 +557,6 @@ export function createModelProviderProfileActions(options: {
       ) {
         return;
       }
-      // Agent changes, reconnects and navigation abort this decision before it can
-      // authorize a logout under a different scope.
       const controller = new AbortController();
       logoutConfirmation = controller;
       const { isCurrent } = captureScope(client);

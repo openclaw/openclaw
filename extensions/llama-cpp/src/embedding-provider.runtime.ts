@@ -19,6 +19,7 @@ import { resolveManagedLlamaCppProviderConfig } from "./managed-provider-config.
 import { inspectLlamaServerRuntime } from "./managed-server-inspection.js";
 import {
   ensureLlamaCppModel,
+  isPinnedHuggingFaceFile,
   prepareManagedLlamaServer,
   resolveKnownLlamaCppModelArtifact,
   reconcileManagedLlamaServer as reconcileLocalService,
@@ -43,8 +44,6 @@ async function prepareEmbeddingServer(
   canonicalSource: string,
 ) {
   const provider = resolveManagedLlamaCppProviderConfig(options.config);
-  // Direct commands do not consume the managed preset, so a new default cannot
-  // replace their loaded model or safely identify its existing vector space.
   const preset = resolveLlamaCppPresetPath(provider.localService);
   if (!preset && !options.local?.modelPath?.trim()) {
     throw new Error(
@@ -57,10 +56,11 @@ async function prepareEmbeddingServer(
     source: embeddingSource,
     cacheDir,
     download: true,
+    refreshChanged: true,
   });
   const pin = resolveKnownLlamaCppModelArtifact(canonicalSource)?.expectedSha256;
   const sha256 =
-    preset && (pin || !/^(?:hf|huggingface):/iu.test(embeddingSource))
+    preset && (pin || !isPinnedHuggingFaceFile(embeddingSource))
       ? await sha256File(embeddingModelPath)
       : undefined;
   const server = await prepareManagedLlamaServer({
@@ -98,7 +98,6 @@ export async function createLlamaCppEmbeddingProvider(
     provider: LLAMA_CPP_PROVIDER_ID,
     model: DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
     remote: undefined,
-    // The local wrapper owns projection; llama-server always returns native vectors.
     dimensions: undefined,
     ...(acquireLocalService
       ? {
@@ -137,7 +136,6 @@ export async function createLlamaCppEmbeddingProvider(
         },
       );
     }
-    // Preserve local GGUF projection: truncate before restoring unit length.
     return sanitizeAndNormalizeEmbedding(
       dimensions === undefined ? vector : vector.slice(0, dimensions),
     );
@@ -170,7 +168,6 @@ export async function createLlamaCppEmbeddingProvider(
     weightsSha256: weights.sha256,
     weightsChanged: weights.changed,
     dimensions,
-    // Reserve BOS/EOS, a possible SentencePiece prefix, and the causal context boundary.
     maxInputTokens: provider.maxInputTokens ?? DEFAULT_LLAMA_CPP_EMBEDDING_CONTEXT_SIZE - 4,
     embed: (input, callOptions) =>
       withFacts(async () => normalize(await provider.embed(input, callOptions))),

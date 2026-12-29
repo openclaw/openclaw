@@ -35,12 +35,10 @@ const owners = new Map(vectors.owners.map((owner) => [owner.device_pub, owner.ca
 const options: VerifyOptions = { now: vectors.now, owners: (key) => owners.get(key) };
 const binding = vectors.valid.find((entry) => entry.statement.type === "ServerBinding")!
   .statement as SignedStatement<"ServerBinding">;
-// The claw's current binding (seq 2): what Discovery checks a ClawUnlink against.
 const binding2 = vectors.valid.find(
   (entry) => entry.name === "root signs server binding seq 2 (new server key)",
 )!.statement as SignedStatement<"ServerBinding">;
 
-// Runs the verifier a vector names and returns ok or the failure code.
 async function verify(
   verifier: string,
   statement: SignedStatement,
@@ -259,7 +257,6 @@ describe("parseStatement", () => {
 });
 
 describe("membership snapshot at the caps", () => {
-  // A snapshot listing every owner device, owner peer key, member and member browser allowed.
   async function snapshotAtCaps(
     members = MAX_MEMBERS,
   ): Promise<SignedStatement<"MembershipSnapshot">> {

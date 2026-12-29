@@ -184,7 +184,6 @@ function listResetArtifacts(
   return { artifacts, unverifiedSibling };
 }
 
-/** Offline reset preview never creates or opens the agent database writable. */
 export function previewSessionStoreReset(
   scope: SessionStoreResetScope,
   stores: SessionResetStorePaths = {},
@@ -211,7 +210,6 @@ export function previewSessionStoreReset(
   };
 }
 
-/** Offline full-history reset preserves auth, memory, and other agent database owners. */
 export async function resetSessionStore(
   scope: SessionStoreResetScope,
   stores: Pick<SessionResetStorePaths, "configured"> = {},
@@ -314,7 +312,6 @@ export async function resetSessionStore(
                 ) {
                   throw new Error("Cannot reset session history while session work is in flight");
                 }
-                // Preserve live files as retryable cleanup before the window cascade removes their descriptors.
                 for (const archive of inventory.cold) {
                   retainSessionColdFilesForReset(database, archive, archive.chunks);
                 }
@@ -344,7 +341,6 @@ export async function resetSessionStore(
                 inventory.retainedColdFiles.length ||
                 inventory.cold.some((archive) => archive.storage === "file")
               ) {
-                // Retry the directory sync even when a previous attempt already unlinked the files.
                 const directory = path.join(resolveSessionArtifactDirectory(resolved.path), "cold");
                 if (fs.lstatSync(directory, { throwIfNoEntry: false })?.isDirectory()) {
                   await syncDirectoryIfSupported(directory);

@@ -1,14 +1,13 @@
 # Control jobs
 
-- `CI` concurrency key version, PR cancellation, and canonical `main`'s two
-  non-canceling parity slots, each with one coalesced pending tip.
+- Preserve the `CI` concurrency key version, PR cancellation and [main parity slots](investigation.md#registration-budget-math).
 - Ordinary canonical same-repository hybrid first attempts keep `preflight`,
   `pr-failure-report`, and `ci-gate` on hosted Ubuntu. October 15's 26-PR sample
   found 148 minutes of Blacksmith preflight queueing, with a 12.9-minute p75.
   RunsOn and admitted qualification/release dispatches
   retain their existing routes. Count these mandatory hosted controls before
   optional offload; keep the 45-row ceiling and all job/worker limits.
-  Core lint uses the 16-class on canonical automatic first attempts with an
+- Core lint uses the 16-class on canonical automatic first attempts with an
   unset, `blacksmith`, or `hybrid` backend, excluding fork PRs. Admitted
   qualifications retain their existing routes. The first packed lint row took
   621s on the 8-class; retain four
@@ -19,28 +18,25 @@
   Core lint additionally retains hosted routing for frozen targets. Normal hybrid
   main/same-repository PRs add two lint assignments within the reserved
   84-row non-Node allowance in [registration budget math](investigation.md#registration-budget-math).
-  Automatic canonical RunsOn first-attempt `preflight` uses
-  the existing 4-class, matching default Blacksmith preflight. The former 16-class
-  placement addressed hosted queue stalls. October 13 observations found 610
-  4-class runs with no OOMs and 113s p95 duration; full and changed manifest plans
-  also fit two CPUs and 4 GiB without swap with unchanged outputs. Keep the
+- Automatic canonical RunsOn first-attempt `preflight` uses
+  the existing 4-class, matching default Blacksmith preflight. October 13: 610 runs, no OOMs, 113s p95; full and changed plans fit two CPUs and 4 GiB without swap or output changes. Keep the
   logical planner profile, cache trust, and 20-minute deadline. Hybrid/RunsOn
   retries, manual dispatches, noncanonical contexts, and the `github` override
   retain hosted routing. Monitor assignment latency before claiming rollout savings.
-  `security-fast` stays hosted
+- `security-fast` stays hosted
   outside eligible hybrid first attempts and when the bounded hosted plan is admitted. Security hooks use pinned installed packages
   and local hook definitions, without remote Git initialization. The `github`
   outage override remains intact. Ordinary same-repository hybrid controls add
   at most one Blacksmith security registration when optional hosted admission is
   closed, none when admitted. Normal Blacksmith runs retain their existing
   control registrations within the reserved non-Node inventory.
-  Selected baseline ratchets and Node rows start independently after preflight.
-  Keep the standalone ratchet owner and exact merge-parent/base checks; the final
-  gate still requires every selected ratchet to pass. Same-repository
-  hybrid first attempts use the existing 4-class for the ratchet job, with its
-  measured 91-second bound adding at most 6.07 class-vCPU-minutes and no jobs.
-  Preserve the existing hosted fallbacks and deadline.
-  The existing `check-plan` prerequisite uses the 16-class for shared compiler
+- Baseline ratchets and Node rows start independently after preflight. Keep
+  the standalone job and exact merge-parent/base checks. The final gate
+  requires the selected checks to pass. Same-repository hybrid first attempts
+  use the 16-GB `blacksmith-4vcpu-ubuntu-2404` tier for baseline ratchets
+  after the ratchet job exhausted the 8-GB tier. Preserve Boat
+  allocation, hosted fallbacks, and the deadline.
+- The existing `check-plan` prerequisite uses the 16-class for shared compiler
   snapshot memory on canonical automatic first attempts with an unset,
   `blacksmith`, or `hybrid` backend, excluding fork PRs. Same-repository hybrid
   PR first attempts instead use hosted planning with the existing serial
@@ -52,12 +48,12 @@
   retries, ordinary manual and frozen targets, RunsOn planners, and noncanonical
   contexts retain hosted planning. Admitted qualification dispatches keep their
   existing routes. Fork standalone ratchets stay hosted. See
-  `docs/ci/runners.md` for the current routing and `docs/ci/routing-costs.md`
+  `contributing/ci/runners.md` for the current routing and `contributing/ci/routing-costs.md`
   for measured latency and cost; older 4-class planner estimates no longer apply.
-  Optional compiler/check offloads reject observed hosted assignment waits at
+- Optional compiler/check offloads reject observed hosted assignment waits at
   sixty seconds; the former three-minute cutoff exceeded the latency objective.
   API and job deadlines remain unchanged.
-  PR jobs finish after sibling failures. `pr-failure-report` waits for the
+- PR jobs finish after sibling failures. `pr-failure-report` waits for the
   planned jobs and reuses `ci-known-main-red.mjs` to classify each failed or
   timed-out job against the newest completed scheduled main CI run. Matching
   job names/shards and supported failure signatures are pre-existing; a main
@@ -66,9 +62,7 @@
   against main before attributing the failure.
   Its table and JSON output reach `openclaw/ci-gate`; the existing gate result
   and known-main-red allowance stay unchanged. Superseded-run cancellation,
-  runner routes, concurrency and fanout caps remain unchanged. The report
-  consumes one existing non-Node reserve slot: the 71-row union
-  leaves thirteen inside the unchanged 84-row allowance and 5,110 bound.
+  runner routes, concurrency and fanout caps remain unchanged. Count one existing non-Node reserve slot for the report.
 
 - Automatic canonical hybrid first attempts count every selected hosted row in
   preflight. `HYBRID_HOSTED_BASE_ROW_LIMIT = 40` admits at most two optional
@@ -112,7 +106,7 @@
   measured requested 8/16/32 labels delivering 2/4/8 CPUs respectively. Treat
   larger requests as a measured capacity workaround, never as worker counts.
   Keep existing routing, fanout, and resource-based worker limits; reassess
-  sizing after provider allocation changes. See `docs/ci.md` for the full table.
+  sizing after provider allocation changes. See `contributing/ci.md` for the full table.
 - CodeQL Critical Quality on `ubuntu-24.04` with no `blacksmith-` labels.
 - Where repository variables are available, `OPENCLAW_CI_RUNNER_BACKEND=github`
   routes configurable `ci.yml` jobs to their existing GitHub-hosted fallback

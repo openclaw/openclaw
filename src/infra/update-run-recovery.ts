@@ -46,7 +46,6 @@ export function pluginCohortRecoveryMatchesSource(
   );
 }
 
-/** Saved facts narrow the selection; only this process's original live executor permits effects. */
 export function assertPluginCohortRecoveryContinuation(
   pair: PluginCohortRecoveryPair,
   continuation: PluginCohortRecoveryContinuation,
@@ -63,7 +62,6 @@ export function assertPluginCohortRecoveryContinuation(
   continuation.fence.assertCurrent();
 }
 
-/** Workers return coherent rows, never executor authority or a pre-admitted continuation. */
 export function assertUpdateRecoveryAdmissionFacts(
   facts: ReturnType<typeof readUpdateRecoveryAdmissionFacts> | undefined,
   options: UpdateRecoveryAdmissionOptions,
@@ -74,20 +72,18 @@ export function assertUpdateRecoveryAdmissionFacts(
       return false;
     }
     const continuation = options.pluginCohort;
-    const pair =
-      continuation?.runId === entry.record.runId
-        ? facts.cohorts.find(({ cohort }) => cohort.runId === entry.record.runId)
-        : undefined;
-    if (!continuation || !pair) {
+    const pair = facts.cohorts.find(({ cohort }) => cohort.runId === entry.record.runId);
+    if (!pair) {
       return true;
+    }
+    if (continuation?.runId !== entry.record.runId) {
+      return !entry.runStatus || entry.runStatus === "running";
     }
     assertPluginCohortRecoveryContinuation(pair, continuation, options);
     admittedCohort = pair;
     return false;
   });
   if (pending) {
-    // Historical completion does not grant current execution authority. An
-    // unfinished legacy operation still requires explicit compatible recovery.
     throw new UpdateRecoveryRequiredError(decodeUpdateRecovery(pending.raw, pending.record.runId));
   }
   return admittedCohort;

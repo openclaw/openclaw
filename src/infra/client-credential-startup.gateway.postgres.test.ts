@@ -49,7 +49,6 @@ it.skipIf(!connection)("starts a restored PostgreSQL home on the first attempt",
 
             await withOpenClawTestState({ label: "restored-postgres-home" }, async (restored) => {
               fs.cpSync(original.stateDir, restored.stateDir, { recursive: true });
-              // Both the anchor's path and inode change when a home is restored elsewhere.
               expect(await prepareClientCredentialStoreAsync(restored.env)).toBe("required");
               await expect(
                 prepareStartupClientCredentials({ env: restored.env, config }),

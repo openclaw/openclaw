@@ -31,10 +31,8 @@ describe("isToolBatchBoundarySafe", () => {
         itemLifecycle: { startedCount: 2, completedCount: 1, activeCount: 1 },
       }),
     ).toBe(false);
-    // A background exec reports into this attempt.
     expect(isToolBatchBoundarySafe({ ...settled, asyncActivity: true })).toBe(false);
     expect(isToolBatchBoundarySafe({ ...settled, approvalPromptSent: true })).toBe(false);
-    // A parked Code Mode `wait` is bound to this session; compaction may rotate it.
     expect(isToolBatchBoundarySafe({ ...settled, parkedCodeModeRun: true })).toBe(false);
   });
 });

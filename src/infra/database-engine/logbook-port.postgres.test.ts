@@ -141,7 +141,6 @@ portSuite("Logbook PostgreSQL port and exact backup", (client) => {
     ]);
     expect(await fs.readFile(framePath)).toEqual(frameBytes);
     expect(await hash(sourcePath)).toBe(sourceHash);
-    // A deleted maximum remains allocated on both engines after the complete round trip.
     await client.query(`SET search_path = "${restored.namespace}"`);
     for (const [sql, id] of [
       [
@@ -171,7 +170,6 @@ portSuite("Logbook PostgreSQL port and exact backup", (client) => {
     const writer = new Client({ connectionString: connection });
     await writer.connect();
     const forward = client.query.bind(client) as (...args: unknown[]) => Promise<unknown>;
-    // A running Gateway commits a row after any pre-snapshot read but before the export snapshot.
     const spy = vi.spyOn(client, "query").mockImplementation((async (...args: unknown[]) => {
       if (args[0] === "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY") {
         spy.mockRestore();

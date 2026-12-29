@@ -96,13 +96,10 @@ export function resolveMSTeamsGroupToolPolicy(
   const teams = cfg.teams ?? {};
   const team = selectMSTeamsPolicyEntry(teams, params.groupSpace);
   const channel = team && selectMSTeamsPolicyEntry(team.channels ?? {}, params.groupId);
-  // Only selected nodes participate in policy resolution; fixed local keys avoid
-  // materializing the whole config tree or encoding user-provided scope names.
   const resolve = (selectedTeam?: MSTeamsTeamConfig, selectedChannel?: MSTeamsChannelConfig) =>
     resolveScopeToolsPolicy({
       tree: { scopes: { team: selectedTeam ?? {}, channel: selectedChannel ?? {} } },
       path: ["team", "channel"],
-      // No messageProvider: channel-prefixed sender keys were historically dead here.
       senderPolicyMode: params.senderPolicyMode,
       senderId: params.senderId,
       senderName: params.senderName,
@@ -110,8 +107,6 @@ export function resolveMSTeamsGroupToolPolicy(
       senderE164: params.senderE164,
     });
   const resolved = resolve(team, channel);
-  // A policy-less team falls through to the first cross-team channel match;
-  // a matched channel never does, even when neither selected node has policy.
   if (resolved !== undefined || channel) {
     return { ...resolved, deny: resolved?.deny ?? [] };
   }

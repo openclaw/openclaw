@@ -2,10 +2,12 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createAssistantMessageEventStream } from "@openclaw/llm-core";
-import { MAX_VIDEO_BYTES } from "@openclaw/media-core/constants";
+import { MAX_AUDIO_BYTES, MAX_VIDEO_BYTES } from "@openclaw/media-core/constants";
+import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import {
   PROVIDER_CONTEXT_HANDOFF,
+  providerAudioOmissions,
   resolveProviderContext,
   type ProviderContext,
   type ProviderStreamOptions,
@@ -161,7 +163,31 @@ describe("direct provider context handoff", () => {
       }
       expect(JSON.stringify(resolved)).not.toContain(stateDir);
       expect(JSON.stringify(context)).toBe(originalJson);
+      expect(providerOptions?.[PROVIDER_CONTEXT_HANDOFF]?.hasAudio?.()).toBe(false);
       await expect(providerOptions?.[PROVIDER_CONTEXT_HANDOFF]?.()).resolves.toBe(resolved);
+      expect(materialize).toHaveBeenCalledTimes(1);
+      const history = {
+        role: "user" as const,
+        timestamp: 1,
+        content: "",
+        __openclaw: {
+          media: [{ nativeAudio: true, contentType: "audio/wav", path: "/workspace/old.wav" }],
+        },
+      };
+      const followUp = { role: "user" as const, content: "next", timestamp: 2 };
+      const probe = wrapStreamFnWithMessageTransform(
+        (_model, _context, options: ProviderStreamOptions | undefined) => {
+          expect(options?.[PROVIDER_CONTEXT_HANDOFF]?.hasAudio?.()).toBe(true);
+          return createAssistantMessageEventStream();
+        },
+        (messages) => messages,
+        materialize,
+      );
+      void probe(model, { messages: [history, followUp] }, {});
+      attachRuntimePromptMediaFacts(followUp, [
+        { nativeAudio: true, contentType: "audio/wav", path: "/workspace/current.wav" },
+      ]);
+      void probe(model, { messages: [followUp] }, {});
       expect(materialize).toHaveBeenCalledTimes(1);
     } finally {
       env.restore();
@@ -192,6 +218,318 @@ describe("direct provider context handoff", () => {
     readFinished.resolve(MP4);
     await expect(dispatching).rejects.toThrow("test abort");
     expect(dispatched).toBe(false);
+  });
+
+  it("marks missing audio on text-only replay without loading it or using captions", async () => {
+    const readFile = vi.fn(async () => MP4);
+    const media = [
+      {
+        path: "/workspace/note.wav",
+        nativeAudio: true as const,
+        contentType: "audio/wav",
+        audioCaption: "display only",
+      },
+    ];
+    const first = { role: "user" as const, content: "", timestamp: 1, __openclaw: { media } };
+    const messages = [
+      first,
+      { ...first, content: "typed" },
+      { role: "user" as const, content: "follow-up", timestamp: 2 },
+    ];
+    const settings = {
+      workspaceDir: "/workspace",
+      model: { input: ["text"] },
+      sandbox: { root: "/workspace", bridge: sandboxBridge(readFile) },
+    };
+    const replay = await hydratePromptMediaMessages(messages, settings);
+    const omitted = text("(audio omitted: model does not support audio input)");
+    expect(replay.map((m) => (m.role === "user" ? m.content : null))).toEqual([
+      [omitted],
+      [text("typed"), omitted],
+      "follow-up",
+    ]);
+    expect(await hydratePromptMediaMessages(replay, settings)).toEqual(replay);
+    const capable = await hydratePromptMediaMessages(replay, {
+      ...settings,
+      supportsNativeAudio: true,
+    });
+    expect(capable[1]).toMatchObject({ content: [text("typed")] });
+    expect(readFile).not.toHaveBeenCalled();
+    await expect(
+      materializeProviderContext({
+        ...settings,
+        supportsNativeAudio: true,
+        context: { messages: [first] },
+      }),
+    ).rejects.toThrow(/Record audio/);
+    const upload = { ...first, __openclaw: { media: [{ ...media[0], audioUpload: true }] } };
+    await expect(
+      materializeProviderContext({
+        ...settings,
+        supportsNativeAudio: true,
+        context: { messages: [upload] },
+      }),
+    ).rejects.toThrow(/attach the original audio file again/i);
+  });
+
+  it("prioritizes current human audio and requested reads over older recordings", async () => {
+    const { createReadAudioReceiver, fitsReadAudioTurn } = await import("../../read-audio.js");
+    const { signal } = new AbortController();
+    const wav = Buffer.from(
+      "524946462800000057415645666d74201000000001000100803e0000007d000002001000646174610400000001000200",
+      "hex",
+    );
+    const readFile = vi.fn(async () => wav);
+    const media = (sizeBytes: number): MediaFact[] => [
+      { nativeAudio: true, contentType: "audio/wav", path: "/workspace/clip.wav", sizeBytes },
+    ];
+    const user = (sizeBytes: number) => ({
+      role: "user" as const,
+      timestamp: 1,
+      content: "",
+      __openclaw: { media: media(sizeBytes) },
+    });
+    const persistent = new AbortController().signal;
+    const pinned = expectDefined(
+      createReadAudioReceiver(persistent, true, "pending"),
+      "persistent reader",
+    );
+    const resume = (messages: Parameters<StreamFn>[1]["messages"]) =>
+      materializeProviderContext({
+        context: { messages },
+        workspaceDir: "/workspace",
+        sandbox: { root: "/workspace", bridge: sandboxBridge(async () => wav) },
+        readAudioOwner: persistent,
+        supportsNativeAudio: true,
+        preserveAudioHistory: true,
+      });
+    const history = [user(wav.length), user(wav.length)];
+    await resume(history);
+    expect(pinned.remainingBytes?.()).toBe(MAX_AUDIO_BYTES - 2 * wav.length);
+    const pending = pinned({ data: wav, mimeType: "audio/wav" });
+    const limit = MAX_AUDIO_BYTES - 3 * wav.length;
+    expect(fitsReadAudioTurn(persistent, media(limit))).toBe(true);
+    expect(fitsReadAudioTurn(persistent, media(limit + 1))).toBe(false);
+    const delayed = {
+      role: "toolResult" as const,
+      toolName: "code_mode",
+      toolCallId: "waiting",
+      content: [pending],
+      timestamp: 3,
+      isError: true,
+    };
+    await resume(history);
+    expect(pinned.remainingBytes?.()).toBe(limit);
+    await resume([...history, delayed]);
+    expect(pinned.remainingBytes?.()).toBe(MAX_AUDIO_BYTES - 2 * wav.length);
+    expect((await resume([{ ...delayed, isError: false }])).messages).toHaveLength(1);
+    const capture = expectDefined(createReadAudioReceiver(signal, true, true), "audio receiver");
+    const block = capture({ data: wav, mimeType: "audio/wav", path: "private.wav" });
+    const context = {
+      messages: [
+        user(MAX_AUDIO_BYTES - wav.length),
+        user(wav.length),
+        {
+          role: "toolResult" as const,
+          toolName: "read",
+          toolCallId: "clip",
+          timestamp: 2,
+          isError: false,
+          content: [block],
+        },
+      ],
+    };
+    const project = () =>
+      materializeProviderContext({
+        context,
+        readAudioOwner: signal,
+        inputTransforms: [{ from: "private", to: "public" }],
+        workspaceDir: "/workspace",
+        supportsNativeAudio: true,
+        sandbox: { root: "/workspace", bridge: sandboxBridge(readFile) },
+      });
+    const { messages } = await project();
+    const audio = { type: "audio", data: wav.toString("base64"), mimeType: "audio/wav" };
+    expect(messages.map((m) => m.content)).toEqual([
+      [text("(audio omitted: recording history limit reached)")],
+      [audio],
+      [block],
+      [text('Recording from tool result clip ("public.wav"):'), audio],
+    ]);
+    expect(readFile).toHaveBeenCalledTimes(1);
+    const replay = (await project()).messages.at(-1)?.content;
+    const replayed = Array.isArray(replay) && replay.find((part) => part.type === "audio");
+    if (!replayed) {
+      throw new Error("Missing replayed recording");
+    }
+    expectDefined(providerAudioOmissions.get(replayed), "provider omission")();
+    await project();
+    expect(capture.remainingBytes?.()).toBe(MAX_AUDIO_BYTES - 2 * wav.length);
+  });
+
+  it("allows a shorter retry when human audio displaced the first read", async () => {
+    const { createReadAudioReceiver } = await import("../../read-audio.js");
+    const { signal } = new AbortController();
+    const capture = expectDefined(
+      createReadAudioReceiver(signal, true, "pending"),
+      "audio receiver",
+    );
+    const wav = Buffer.from(
+      "524946462800000057415645666d74201000000001000100803e0000007d000002001000646174610400000001000200",
+      "hex",
+    );
+    const user = {
+      role: "user" as const,
+      content: "",
+      timestamp: 1,
+      __openclaw: {
+        media: [
+          {
+            nativeAudio: true,
+            contentType: "audio/wav",
+            path: "/workspace/current.wav",
+            sizeBytes: wav.length,
+          },
+        ],
+      },
+    };
+    const read = (data: Buffer) => ({
+      role: "toolResult" as const,
+      toolName: "read",
+      toolCallId: String(data.length),
+      timestamp: 2,
+      isError: false,
+      content: [capture({ data, mimeType: "audio/wav" })],
+    });
+    const project = (messages: Parameters<StreamFn>[1]["messages"]) =>
+      materializeProviderContext({
+        context: { messages },
+        workspaceDir: "/workspace",
+        supportsNativeAudio: true,
+        readAudioOwner: signal,
+        sandbox: { root: "/workspace", bridge: sandboxBridge(async () => wav) },
+      });
+    expect(capture.available?.()).toBe(false);
+    await project([user]);
+    expect(capture.available?.()).toBe(true);
+    const large = read(Buffer.alloc(MAX_AUDIO_BYTES));
+    const retry = await project([user, large, read(wav)]);
+    expect(JSON.stringify(retry.messages.slice(1))).toContain("Audio omitted");
+    expect(retry.messages.at(-1)).toMatchObject({
+      content: expect.arrayContaining([
+        { type: "audio", mimeType: "audio/wav", data: wav.toString("base64") },
+      ]),
+    });
+  });
+
+  it.each([false, true])(
+    "reserves audio for the current recording before reading older clips (shared message: %s)",
+    async (shared) => {
+      const wav = Buffer.from(
+        "524946462800000057415645666d74201000000001000100803e0000007d000002001000646174610400000001000200",
+        "hex",
+      );
+      const readFile = vi.fn(async () => wav);
+      const fact = (name: string, sizeBytes?: number): MediaFact => ({
+        nativeAudio: true,
+        contentType: "audio/wav",
+        path: `/workspace/${name}.wav`,
+        sizeBytes,
+        audioCaption: "display-only",
+      });
+      const clip = (...media: MediaFact[]) => ({
+        role: "user" as const,
+        timestamp: 1,
+        content: "",
+        __openclaw: { media },
+      });
+      const remaining = MAX_AUDIO_BYTES - wav.length;
+      const history = shared
+        ? [clip(fact("old", remaining), fact("recent", remaining))]
+        : [clip(fact("old", MAX_AUDIO_BYTES)), clip(fact("recent"))];
+      const context = { messages: [...history, clip(fact("current", wav.length))] };
+      const { messages } = await materializeProviderContext({
+        context,
+        workspaceDir: "/workspace",
+        supportsNativeAudio: true,
+        sandbox: { root: "/workspace", bridge: sandboxBridge(readFile) },
+      });
+      const audio = { type: "audio", data: wav.toString("base64"), mimeType: "audio/wav" };
+      const omitted = text("(audio omitted: recording history limit reached)");
+      expect(messages.map((m) => m.content)).toEqual(
+        shared ? [[omitted, audio], [audio]] : [[omitted], [audio], [audio]],
+      );
+      expect(readFile).toHaveBeenCalledTimes(2);
+      expect(readFile).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ filePath: "/workspace/current.wav" }),
+      );
+      expect(readFile).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          filePath: "/workspace/recent.wav",
+          maxBytes: MAX_AUDIO_BYTES - wav.length,
+        }),
+      );
+      expect(JSON.stringify(messages)).not.toContain("display-only");
+    },
+  );
+
+  it("retains literal omission text with a recording when rebuilding provider input", async () => {
+    const literal = "(audio omitted: model does not support audio input)";
+    const wav = Buffer.from(
+      "524946462800000057415645666d74201000000001000100803e0000007d000002001000646174610400000001000200",
+      "hex",
+    );
+    const settings = {
+      workspaceDir: "/workspace",
+      model: { input: ["text"] },
+      sandbox: { root: "/workspace", bridge: sandboxBridge(async () => wav) },
+    };
+    const message = {
+      role: "user" as const,
+      timestamp: 1,
+      content: literal,
+      __openclaw: {
+        media: [
+          { nativeAudio: true as const, contentType: "audio/wav", path: "/workspace/voice.wav" },
+        ],
+      },
+    };
+    const canonical = await hydratePromptMediaMessages([message], settings);
+    const replay = await hydratePromptMediaMessages(canonical, settings);
+    expect(replay).toEqual(canonical);
+    const { messages } = await materializeProviderContext({
+      ...settings,
+      supportsNativeAudio: true,
+      context: { messages: replay.filter((m) => m.role === "user") },
+    });
+    expect(messages[0]?.content).toEqual([
+      text(literal),
+      { type: "audio", mimeType: "audio/wav", data: wav.toString("base64") },
+    ]);
+  });
+
+  it("skips unsupported video reads on audio-capable text follow-ups", async () => {
+    const readFile = vi.fn(async () => MP4);
+    const input = {
+      workspaceDir: "/workspace",
+      sandbox: { root: "/workspace", bridge: sandboxBridge(readFile) },
+      context: {
+        messages: [persistedVideo(), { role: "user" as const, content: "continue", timestamp: 2 }],
+      },
+      supportsNativeAudio: true,
+      supportsNativeVideo: false,
+    };
+    const audioRoute = await materializeProviderContext(input);
+    expect(readFile).not.toHaveBeenCalled();
+    expect(audioRoute.messages[0]?.content).toEqual([
+      text("inspect"),
+      text("(video omitted: provider does not support native video)"),
+    ]);
+    const videoRoute = await materializeProviderContext({ ...input, supportsNativeVideo: true });
+    expect(videoRoute.messages[0]?.content).toEqual([text("inspect"), VIDEO]);
+    expect(readFile).toHaveBeenCalledOnce();
   });
 
   it("applies one aggregate byte budget to persisted videos before reading", async () => {
@@ -240,4 +578,53 @@ describe("direct provider context handoff", () => {
     await consume();
     expect(readFile).toHaveBeenCalledTimes(2);
   });
+});
+
+it("hands only the current attempt's accepted read to the audio provider after parallel replies", async () => {
+  const { createReadAudioReceiver } = await import("../../read-audio.js");
+  const { signal } = new AbortController();
+  expect(createReadAudioReceiver(signal, false, true)).toBeUndefined();
+  expect(createReadAudioReceiver(signal, true, false)).toBeUndefined();
+  const capture = expectDefined(createReadAudioReceiver(signal, true, true), "audio receiver");
+  const clip = capture({ data: Buffer.from("clip"), mimeType: "audio/wav" });
+  const message = {
+    role: "toolResult" as const,
+    toolCallId: "read-one",
+    toolName: "read",
+    content: [clip],
+    isError: false,
+    timestamp: 1,
+  };
+  const context = {
+    messages: [message, { ...message, toolCallId: "read-two", content: [{ ...clip }] }],
+  };
+  const project = (
+    input: Parameters<typeof materializeProviderContext>[0]["context"],
+    readAudioOwner = signal,
+  ) =>
+    materializeProviderContext({
+      context: input,
+      readAudioOwner,
+      workspaceDir: "/workspace",
+      supportsNativeAudio: true,
+    });
+  const attached = await project(context, signal);
+  expect(attached.messages).toEqual([
+    ...context.messages,
+    {
+      role: "user",
+      readAudio: true,
+      synthetic: true,
+      timestamp: 1,
+      content: [
+        text("Recording from tool result read-one:"),
+        { type: "audio", mimeType: "audio/wav", data: "Y2xpcA==" },
+      ],
+    },
+  ]);
+  expect(await project(context, new AbortController().signal)).toBe(context);
+  expect((await project(structuredClone(context))).messages).toEqual(context.messages);
+  expect((await project({ messages: [{ ...message, isError: true }] })).messages).toHaveLength(1);
+  clip.text = "Replaced by middleware";
+  expect(await project(context, signal)).toBe(context);
 });

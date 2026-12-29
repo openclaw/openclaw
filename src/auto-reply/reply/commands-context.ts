@@ -11,12 +11,10 @@ import type { MsgContext } from "../templating.js";
 import type { CommandContext, HandleCommandsParams } from "./commands-types.js";
 import { stripMentions } from "./mentions.js";
 
-/** Selection and execution must bind to the same channel, including origin-routed turns. */
 export function resolveCommandChannel(ctx: MsgContext): string {
   return normalizeLowercaseStringOrEmpty(ctx.OriginatingChannel ?? ctx.Provider ?? ctx.Surface);
 }
 
-/** Select on executable text, then restore the selected plugin's original argument bytes. */
 export function resolveOriginalCommandInvocation(
   ctx: MsgContext,
   commandBody: string,
@@ -43,8 +41,6 @@ export function resolveOriginalCommandInvocation(
   if (matches(original)) {
     return original;
   }
-  // A removed leading mention may expose a typed command. Its offset comes from
-  // the channel projection, so the original argument tail is never searched by label.
   const projected = projectChannelCommandText(source);
   const invocation = normalizeOriginal(
     source.text.slice(projected.length - projected.trimStart().length),

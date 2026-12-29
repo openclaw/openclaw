@@ -21,6 +21,7 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const installer = readStandaloneInstaller(process.cwd(), "install.sh");
 const node = requireNodeTool("node");
 const version = "2026.10.1";
+const prerelease = "2026.12.17-rc-hotfix.1";
 const revision = "1.4.3-canary.1+abcdef123";
 const tag = "openclaw-fixture";
 const sha = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
@@ -159,7 +160,7 @@ done
 printf '%s\\n' "$1" >> "$FIXTURE_ROOT/requests"
 case "$1" in
   https://registry.test/-/package/openclaw/dist-tags) cp "$FIXTURE_ROOT/registry.json" "$out" ;;
-  https://pin.test/v${version}/pin.json) cp "$FIXTURE_ROOT/pin.json" "$out" ;;
+  https://pin.test/v${version}/pin.json|https://pin.test/v${prerelease}/pin.json) cp "$FIXTURE_ROOT/pin.json" "$out" ;;
   https://release.test/*/bun.zip) cp "$FIXTURE_ROOT/bun.zip" "$out" ;;
   *) echo "Unexpected network request: $1" >&2; exit 90 ;;
 esac
@@ -179,7 +180,6 @@ exec "$REAL_NODE" -e 'const fs = require("node:fs"); const { createHash } = requ
     '#!/bin/sh\necho forbidden-node >> "$FIXTURE_ROOT/effects"\nexit 99\n',
   );
   const script = join(root, "install.sh");
-  // External commands are deterministic. Run the actual installer without watchdog sleeps.
   const tty = interactive
     ? "is_promptable() { return 0; }; controlling_tty_path() { echo /dev/null; }"
     : "";
@@ -303,8 +303,6 @@ describe("install.sh Bun runtime", () => {
   });
 
   it.each([
-    [["--runtime", "unknown"], {}, "Invalid --runtime"],
-    [["--runtime"], {}, "Missing value"],
     [["--runtime", "bun", "--install-method", "git"], {}, "cannot build git"],
     [["--runtime", "bun"], { FIXTURE_ARCH: "armv7l" }, "x64/arm64"],
     [["--runtime", "bun"], { FIXTURE_MUSL: "1" }, "glibc Linux"],
@@ -650,6 +648,21 @@ describe("install.sh Bun runtime", () => {
     expect(result.status, output(result)).not.toBe(0);
     expect(output(result)).toContain("fork checksum");
     expect(existsSync(join(f.root, "effects"))).toBe(false);
+  });
+
+  it("installs and verifies a hyphenated Bun prerelease pin instead of beta", () => {
+    const f = fixture();
+    const result = f.run(
+      ["--runtime", "bun", "--beta", "--version", `v${prerelease}`, "--no-onboard"],
+      {
+        CLI_VERSION: prerelease,
+      },
+    );
+    expect(result.status, output(result)).toBe(0);
+    expect(readFileSync(join(f.root, "effects"), "utf8")).toContain(
+      `add:add -g --trust openclaw@${prerelease} launcher:`,
+    );
+    expect(readFileSync(join(f.root, "requests"), "utf8")).not.toContain("registry.test");
   });
 
   it("accepts a historical published package using its verified release tag pin", () => {

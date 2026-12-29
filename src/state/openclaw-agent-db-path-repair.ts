@@ -24,10 +24,6 @@ type AgentDatabasePathRepair = {
   sentinel: boolean;
 };
 
-/**
- * The registrations to repair and how many rows they cover, from every `agent_databases` row
- * ordered newest `last_seen_at` first, then by path. Pure: callers own the read.
- */
 export function planOpenClawAgentDatabasePathRepairs(
   pathname: string,
   rows: readonly AgentDatabases[],
@@ -62,10 +58,6 @@ export function planOpenClawAgentDatabasePathRepairs(
   return { repairs, pending };
 }
 
-/**
- * The caller retains shared-state write admission through this synchronous repair.
- * Update Doctor only counts: rollback compares the updater's captured exact-path inventory.
- */
 export function repairOpenClawAgentDatabasePaths(
   database: Pick<OpenClawStateDatabase, "db" | "path">,
   updateDoctor = false,
@@ -121,7 +113,6 @@ export function repairOpenClawAgentDatabasePaths(
           });
           admitSqliteSchema(source);
           const query = getNodeSqliteKysely<Record<string, Record<string, unknown>>>(source);
-          // These tables contain ownership, policy, and index metadata, not user rows.
           const metadata = new Set(["schema_meta", "session_key_contract", "memory_index_state"]);
           for (const { type, name: table } of readMainTableList(source)) {
             if (type === "shadow" || metadata.has(table)) {

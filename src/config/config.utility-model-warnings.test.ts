@@ -222,9 +222,7 @@ it("resolves each utility backend once per validation and refreshes misses on th
 
 it.each([
   { shape: "explicit", defaults: { model: "local/primary", utilityModel: "local/small" } },
-  // The incident's shape: no utilityModel, the provider-declared small model.
   { shape: "automatic", defaults: { model: "local/primary" } },
-  // Roles compare canonical ids: allowing the alias target allows the declared model.
   { shape: "aliased automatic", defaults: { model: "local/primary" }, aliased: true },
 ])(
   "warns when a role allows no $shape utility model for an agent it can use",

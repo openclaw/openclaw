@@ -109,7 +109,6 @@ it("evaluates retained reply authority without main-thread filesystem polling", 
       .mockImplementation((databasePath, owner) => {
         release(databasePath, owner);
         if (databasePath === database && seedMaintenanceCompleted && owner.release) {
-          // The scheduler finishes synchronously after release, before idle-timer continuations.
           const scheduled = observeNextPeriodicMaintenance(
             (delay) =>
               delay > SESSION_ENTRY_MAINTENANCE_INTERVAL_MS / 2 &&
@@ -325,7 +324,6 @@ it.each(["main", "policy", "borrowed"] as const)(
       const classificationKey =
         policyAgent === "borrowed" ? executionKey : `agent:${policyAgent}:authority-policy`;
       await seed(classificationKey, { sessionId: "policy", sandboxMode: "off" }, policyAgentId);
-      // Settle setup maintenance before retaining the readers used across the policy change.
       await cleanupSessionStateForTest({ stateDir: state.stateDir, rootPath: state.root });
       const run = makeRun({
         sessionKey: executionKey,
@@ -371,7 +369,6 @@ it.each(["main", "policy", "borrowed"] as const)(
         });
         try {
           await operation.bindToolAuthoritySnapshotAsync(snapshot);
-          // A separate policy row adds one read of the run session's own row for its sandbox grant.
           expect(initialEntries).toBe(policyAgent === "borrowed" ? 0 : 2);
         } finally {
           initialRead.mockRestore();
@@ -652,8 +649,6 @@ it.each(["current", "revoked policy", "reassigned session"] as const)(
             const store = capabilityReads.createSubagentSessionStore(storePath, "main");
             expect(store.get(sessionKey)?.sessionId).toBe(sessionId);
             return (async () => {
-              // The child inherits stale capability facts before host preparation, not
-              // just before a replay of an already-prepared authority snapshot.
               await patchSessionEntryCore(scope, () => ({ inheritedToolDeny: ["write"] }));
               await expect(
                 submit(async (prepared) => {
@@ -663,7 +658,7 @@ it.each(["current", "revoked policy", "reassigned session"] as const)(
                   });
                   handle.messageInjectionV2 = createSteeredCliMessageInjection({
                     context: {
-                      params: { workspaceDir: state.workspaceDir },
+                      params: { runId: "run", workspaceDir: state.workspaceDir },
                       backendResolved: { id: "claude-cli" },
                     },
                     signal: source.signal,
@@ -671,8 +666,6 @@ it.each(["current", "revoked policy", "reassigned session"] as const)(
                       isAvailable: () => true,
                       async queueMessage(text, withCurrent) {
                         nativeQueueEntered = true;
-                        // The host already projected the refreshed child's policy. A
-                        // native queue wait must not carry it past a later revocation.
                         if (change !== "current") {
                           await patchSessionEntryCore(scope, () =>
                             change === "revoked policy"
@@ -683,8 +676,6 @@ it.each(["current", "revoked policy", "reassigned session"] as const)(
                                 },
                           );
                         }
-                        // Real host adapter owns final worker-backed admission; only
-                        // native transport I/O is substituted by the fixture.
                         await withCurrent(() => submitNative(text));
                       },
                     }),
@@ -787,7 +778,6 @@ it("keeps the run session's required sandbox when a direct-message peer key clas
     });
     const run = makeRun({
       sessionKey: "agent:main:main",
-      // A direct message sharing the main session classifies its mode under this rowless key.
       runtimePolicySessionKey: "agent:main:telegram:default:direct:guest-peer",
       config,
     });
@@ -800,7 +790,6 @@ it("keeps the run session's required sandbox when a direct-message peer key clas
         sandboxRequired: true,
         isolationSubject: { kind: "profile", profileId: "guest" },
       });
-      // A continuation caller validates against the same classification.
       await expect(
         prepareReplyToolAuthorityCallerRead(
           snapshot.projectAsync,

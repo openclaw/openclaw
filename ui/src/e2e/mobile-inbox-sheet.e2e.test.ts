@@ -92,7 +92,6 @@ suite.define(() => {
         await firstRow.locator("a").click();
         await waitForControlUiRoute(page, { pathname: "/chat/main", routeId: "chat" });
         await expectClosed();
-        // An Inbox link to the already-open session must close the drawer too.
         await openInbox();
         await panel.getByRole("tab", { name: /Mentions/ }).click();
         await secondRow.waitFor();
@@ -162,7 +161,6 @@ suite.define(() => {
           });
         let animation = findEntrance();
         if (!animation) {
-          // Finished animations disappear; replay real keyframes on loaded runners.
           element.style.animation = "none";
           void element.getBoundingClientRect();
           element.style.removeProperty("animation");
@@ -172,7 +170,6 @@ suite.define(() => {
           throw new Error("Expected the mobile Inbox sheet entrance animation");
         }
         const timing = animation.effect.getComputedTiming();
-        // Rewind so start geometry is independent of runner scheduling.
         animation.pause();
         animation.currentTime = 0;
         const startTop = element.getBoundingClientRect().top;
@@ -233,7 +230,6 @@ suite.define(() => {
       await suite.closeBrowserContext(context);
       expect(result.startTop).toBeGreaterThan(result.finalTop + 100);
       expect(result.duration).toBeGreaterThanOrEqual(200);
-      // The shared sheet spring: ~0.3 s perceptual pace plus its settle tail.
       expect(result.duration).toBeLessThan(500);
       expect(result.closeWidth).toBeGreaterThanOrEqual(36);
       expect(result.closeHeight).toBeGreaterThanOrEqual(36);

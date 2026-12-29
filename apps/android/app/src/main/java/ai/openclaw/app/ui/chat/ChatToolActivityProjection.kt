@@ -7,7 +7,7 @@ import ai.openclaw.app.chat.unwrapToolCallForDisplay
 /** A presentation-only bridge: history remains the owner of output and reconnect recovery. */
 internal class LiveToolActivityBridge {
   private var scope: String? = null
-  private val calls = linkedMapOf<String, ChatPendingToolCall>()
+  private val calls = linkedMapOf<Pair<String, String?>, ChatPendingToolCall>()
 
   fun update(
     toolScope: String,
@@ -34,15 +34,12 @@ internal class LiveToolActivityBridge {
   }
 }
 
-private fun ChatPendingToolCall.presentationKey(): String = presentationId ?: "${runId.orEmpty()}:$toolCallId"
+private fun ChatPendingToolCall.presentationKey(): Pair<String, String?> = (presentationId ?: "${runId.orEmpty()}:$toolCallId") to toolCallId
 
 /** Merge only presentation, after completed-work selection; do not rewrite transcript data. */
-internal fun projectToolActivity(
+internal fun PreparedChatHistory.projectToolActivity(
   items: List<ChatTimelineItem>,
-  history: List<ChatTimelineItem>,
   live: List<ChatPendingToolCall>,
-  toolScope: String,
-  toolScopesByRun: Map<String, String>,
 ): List<ChatTimelineItem> {
   val groups = linkedMapOf<String, ChatTimelineItem.ToolActivity>()
   // Timeline order is reversed. Preserve invocation order within each disclosure.
@@ -54,72 +51,73 @@ internal fun projectToolActivity(
       } else {
         previous.copy(
           tools = previous.tools + group.tools,
-          toolKeys = previous.toolKeys + group.toolKeys,
           knownRunIds = previous.knownRunIds + group.knownRunIds,
           settledToolKeys = previous.settledToolKeys + group.settledToolKeys,
         )
       }
   }
-  val durable = history.filterIsInstance<ChatTimelineItem.ToolActivity>()
+  val durable = rows.filterIsInstance<ChatTimelineItem.ToolActivity>()
   live.sortedBy { it.startedAtMs }.forEach { call ->
     val scope = call.runId?.let(toolScopesByRun::get) ?: toolScope
     val matches =
-      durable.filter { it.disclosureKey == scope }.flatMap { group ->
-        group.tools.mapIndexedNotNull { index, tool ->
-          group.toolKeys[index].takeIf {
+      durable.filter { it.toolScope == scope }.flatMap { group ->
+        group.tools.mapNotNull { entry ->
+          val tool = entry.activity
+          entry.identity.takeIf {
             tool.toolCallId == call.toolCallId &&
-              (call.runId == null || it.startsWith(":") || it.startsWith("${call.runId}:"))
+              (call.runId == null || it.first.startsWith(":") || it.first.startsWith("${call.runId}:"))
           }
         }
       }
     val key = matches.singleOrNull() ?: call.presentationKey()
     // A row folded under Worked belongs there, not in a duplicate live disclosure.
-    val visible = groups[scope]
-    val folded = matches.size == 1 && visible?.toolKeys?.contains(key) != true
+    val visible = groups.values.firstOrNull { it.toolScope == scope && it.tools.any { tool -> tool.identity == key } }
+    val folded = matches.size == 1 && visible == null
     val alert = if (call.activity != null) call.activity.status in setOf("blocked", "failed") else call.isError == true
     if (folded && !alert) return@forEach
-    val hiddenOwner = if (folded) durable.singleOrNull { it.disclosureKey == scope && key in it.toolKeys } else null
+    val hiddenOwner = if (folded) durable.singleOrNull { it.toolScope == scope && it.tools.any { tool -> tool.identity == key } } else null
+    val liveKey = liveDisclosureKeys[scope] ?: scope
     val group =
       visible ?: hiddenOwner?.let { owner ->
-        val index = owner.toolKeys.indexOf(key)
-        owner.copy(tools = listOf(owner.tools[index]), toolKeys = listOf(key))
-      } ?: ChatTimelineItem.ToolActivity(scope, emptyList(), disclosureKey = scope)
-    var index = group.toolKeys.indexOf(key)
+        groups[owner.disclosureKey] ?: owner.copy(tools = listOf(owner.tools.first { it.identity == key }))
+      } ?: groups[liveKey] ?: ChatTimelineItem.ToolActivity(liveKey, emptyList(), toolScope = scope)
+    var index = group.tools.indexOfFirst { it.identity == key }
     val tools = group.tools.toMutableList()
-    val toolKeys = group.toolKeys.toMutableList()
     val displayCall = unwrapToolCallForDisplay(call.name, call.args)
     if (index < 0) {
-      tools.add(hiddenOwner?.let { it.tools[it.toolKeys.indexOf(key)] } ?: ChatToolActivity(call.toolCallId, displayCall.name, null, null, call.isError == true, displayCall.args, call.activity, true))
-      toolKeys.add(key)
+      tools.add(hiddenOwner?.let { it.tools.first { tool -> tool.identity == key } } ?: ChatTimelineTool(key.first, ChatToolActivity(call.toolCallId, displayCall.name, null, null, call.isError == true, displayCall.args, call.activity, true)))
       index = tools.lastIndex
     }
-    val tool = tools[index]
+    val entry = tools[index]
+    val tool = entry.activity
     tools[index] =
-      tool.copy(
-        arguments = tool.arguments ?: displayCall.args,
-        isError = tool.isError || call.isError == true,
+      entry.copy(
         activity =
-          if (call.activity?.status in setOf("blocked", "failed", "skipped")) {
-            call.activity
-          } else if (tool.activityPrepared) {
-            tool.activity
-          } else {
-            call.activity ?: tool.activity
-          },
+          tool.copy(
+            arguments = tool.arguments ?: displayCall.args,
+            isError = tool.isError || call.isError == true,
+            activity =
+              if (call.activity?.status in setOf("blocked", "failed", "skipped")) {
+                call.activity
+              } else if (tool.activityPrepared) {
+                tool.activity
+              } else {
+                call.activity ?: tool.activity
+              },
+          ),
       )
-    groups[scope] = group.copy(tools = tools, toolKeys = toolKeys, liveTools = group.liveTools + (key to if (key in group.settledToolKeys) call.copy(isComplete = true) else call))
+    groups[group.disclosureKey] = group.copy(tools = tools, liveTools = group.liveTools + (key to if (key in group.settledToolKeys) call.copy(isComplete = true) else call))
   }
   groups.replaceAll { _, group ->
-    val order = group.tools.indices.toMutableList()
-    val positions = order.filter { group.toolKeys[it] in group.liveTools }
-    val byStart = positions.sortedBy { group.liveTools.getValue(group.toolKeys[it]).startedAtMs }
-    positions.forEachIndexed { index, position -> order[position] = byStart[index] }
-    group.copy(tools = order.map { group.tools[it] }, toolKeys = order.map { group.toolKeys[it] })
+    val byStart = group.tools.filter { it.identity in group.liveTools }.sortedBy { group.liveTools.getValue(it.identity).startedAtMs }
+    var liveIndex = 0
+    group.copy(tools = group.tools.map { if (it.identity in group.liveTools) byStart[liveIndex++] else it })
   }
   val emitted = mutableSetOf<String>()
   val visibleScopes = items.filterIsInstance<ChatTimelineItem.ToolActivity>().map { it.disclosureKey }.toSet()
+  val hiddenGroupsByScope = groups.values.filter { it.disclosureKey !in visibleScopes }.groupBy { it.toolScope }
   val anchors = items.filterIsInstance<ChatTimelineItem.Message>().map { it.message.toolScopeKey() }.toSet()
-  val edgeScopes = groups.keys.filter { it !in visibleScopes && (it == toolScope || it !in anchors) }
+  val edgeScopes = groups.keys.filter { it !in visibleScopes && (groups.getValue(it).toolScope == toolScope || groups.getValue(it).toolScope !in anchors) }
   val prefix = items.takeWhile { it is ChatTimelineItem.StreamingAssistant || it is ChatTimelineItem.QuestionPrompt || it is ChatTimelineItem.OutboxCommand || it is ChatTimelineItem.RecoveryOutboxCommand || it is ChatTimelineItem.OutboxRecoveryHeader }
   return buildList {
     addAll(prefix)
@@ -130,7 +128,9 @@ internal fun projectToolActivity(
     items.drop(prefix.size).forEach { item ->
       if (item is ChatTimelineItem.Message) {
         val scope = item.message.toolScopeKey()
-        if (scope in groups && scope !in visibleScopes && emitted.add(scope)) add(groups.getValue(scope))
+        hiddenGroupsByScope[scope]?.forEach { group ->
+          if (emitted.add(group.disclosureKey)) add(group)
+        }
       }
       if (item is ChatTimelineItem.ToolActivity) {
         if (emitted.add(item.disclosureKey)) add(groups.getValue(item.disclosureKey))

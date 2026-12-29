@@ -259,7 +259,7 @@ it("preserves native attachments and embeds, keeping text when one attachment fa
     onDelivered,
   });
 
-  const receipt = `${"x".repeat(100)}\n⚠️ missing.png: Delivery failed. Try sending this file again.`;
+  const receipt = `${"x".repeat(100)}\n⚠️ missing.png: Delivery failed. Try again.`;
   expect(interaction.followUp).toHaveBeenNthCalledWith(1, {
     content: "x".repeat(2_000),
     embeds,

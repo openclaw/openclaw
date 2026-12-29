@@ -8,11 +8,14 @@ import {
   createDueIsolatedJob,
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { StateDatabaseAccessError } from "../../infra/gateway-state-owner-errors.js";
 import type { SqliteWorkerRequest } from "../../infra/sqlite-worker-contract.js";
 import { wrapSqliteWorkerError } from "../../infra/sqlite-worker-error.js";
+import { withExistingOpenClawStateDatabaseReadOnly } from "../../state/openclaw-state-db-readonly.js";
 import * as workerStore from "../../state/openclaw-state-worker-store.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { holdStateDatabaseWriteTransaction } from "../../test-utils/state-database-contention.js";
+import { readCronRunHistoryPageForTests } from "../run-history.test-support.js";
 import { loadCronStore, saveCronStore } from "../store.js";
 import { stop } from "./ops-lifecycle.js";
 import { list } from "./ops-read.js";
@@ -113,15 +116,31 @@ it("services Gateway events and settles the original run after writer contention
   });
 });
 
-it("settles the original run after an uncertain disk-full finalization reply", async () => {
-  await withOpenClawTestState({ label: "cron-finalization-disk-full" }, async (fixture) => {
-    const now = Date.now();
+it.each([
+  {
+    failure: "an uncertain disk-full reply",
+    error: wrapSqliteWorkerError(
+      "SQLite worker transaction outcome is unknown",
+      "outcome-unknown",
+      Object.assign(new Error("database or disk is full"), { errcode: 13 }),
+    ),
+  },
+  {
+    failure: "a transient owner read failure",
+    error: new StateDatabaseAccessError("State ownership could not be verified", {
+      cause: Object.assign(new Error("Too many open files in system"), { code: "ENFILE" }),
+    }),
+  },
+])("settles the original run after $failure", async ({ error }) => {
+  await withOpenClawTestState({ label: "cron-finalization-retry" }, async (fixture) => {
+    let now = Date.now();
     const storePath = fixture.statePath("cron", "jobs.json");
     const job = createDueIsolatedJob({
-      id: "disk-full-finalization",
+      id: "retry-finalization",
       nowMs: now - 2000,
       nextRunAtMs: now - 1000,
     });
+    job.schedule = { kind: "every", everyMs: 60_000, anchorMs: now };
     job.payload = { kind: "command", argv: ["echo", "synthetic"] };
     const runner = vi.fn(async () => ({ status: "ok" as const }));
     const state = createCronRegressionState({
@@ -140,21 +159,28 @@ it("settles the original run after an uncertain disk-full finalization reply", a
       .spyOn(workerStore, "executeOpenClawStateWorker")
       .mockImplementation((context, command) => {
         if (command.type === "cron.finalizeRuns" && ++observed === 1) {
-          return Promise.reject(
-            wrapSqliteWorkerError(
-              "SQLite worker transaction outcome is unknown",
-              "outcome-unknown",
-              Object.assign(new Error("database or disk is full"), { errcode: 13 }),
-            ),
-          );
+          return Promise.reject(error);
         }
         return execute(context, command);
       });
     try {
-      expect(await run(state, job.id, "force")).toMatchObject({ ok: true, ran: true });
-      expect(observed).toBe(2);
-      expect((await loadCronStore(storePath)).jobs[0]?.state.runningAtMs).toBeUndefined();
-      expect(await run(state, job.id, "force")).toMatchObject({ ok: true, ran: true });
+      const runId = "original";
+      expect(await run(state, job.id, "due", { runId })).toMatchObject({ ok: true, ran: true });
+      expect(
+        withExistingOpenClawStateDatabaseReadOnly(({ db }) =>
+          db.prepare("SELECT status FROM cron_run_receipts WHERE job_id = ?").all(job.id),
+        ),
+      ).toEqual([{ status: "ok" }]);
+      const history = readCronRunHistoryPageForTests({
+        storeKey: state.deps.storeKey,
+        jobId: job.id,
+      });
+      expect(history.entries).toMatchObject([{ runId, status: "ok" }]);
+      const stored = (await loadCronStore(storePath)).jobs[0]!;
+      expect(stored.state.runningAtMs).toBeUndefined();
+      now += 60_000;
+      expect(stored.state.nextRunAtMs).toBe(now);
+      expect(await run(state, job.id, "due")).toMatchObject({ ok: true, ran: true });
       expect(runner).toHaveBeenCalledTimes(2);
     } finally {
       mutation.mockRestore();

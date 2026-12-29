@@ -12,24 +12,16 @@ import { showToast } from "../../lib/toast.ts";
 
 const SKILL_WORKSHOP_PLUGIN_ID = "skill-workshop";
 
-/** Why the Gateway serves no Workshop methods, and whether the page can turn the plugin on. */
 export type WorkshopPluginAvailability =
   | { status: "checking"; afterEnable: boolean }
   | { status: "off"; enabling: boolean }
   | { status: "missing" }
   | { status: "failed" }
-  // Turned on, but this connection never learned the Workshop methods.
   | { status: "reload" }
   | { status: "error"; afterEnable: boolean };
 
-/** How long a successful enable may wait for the Gateway to publish the Workshop. */
 const WORKSHOP_PUBLISH_TIMEOUT_MS = 15_000;
 
-/**
- * Reads the plugin's catalog entry for one connection and turns it on. Results for a retired
- * connection are dropped. Enabling publishes `plugins.changed`; the Gateway owner then refreshes
- * the method catalog and the page loads the Workshop like any other connection.
- */
 export class WorkshopPluginAvailabilityOwner {
   state: WorkshopPluginAvailability | null = null;
   private client: GatewayBrowserClient | null = null;
@@ -38,7 +30,6 @@ export class WorkshopPluginAvailabilityOwner {
 
   constructor(private readonly changed: () => void) {}
 
-  /** `client` is the connection to explain, or null while the Workshop is served. */
   sync(client: GatewayBrowserClient | null): void {
     if (client === this.client) {
       return;
@@ -110,8 +101,6 @@ export class WorkshopPluginAvailabilityOwner {
       }
       return;
     }
-    // `plugins.changed` normally loads the Workshop in place; that broadcast may be dropped
-    // for a slow client, so recheck instead of leaving the button busy.
     if (!controller.signal.aborted) {
       this.publishTimer = setTimeout(
         () => void this.check(client, true),

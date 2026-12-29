@@ -7,7 +7,6 @@ type DoctorWorkspaceSuggestionScope = {
   labelAgent: boolean;
 };
 
-/** An explicitly empty roster owns no workspaces to inspect. */
 export function resolveDoctorWorkspaceSuggestionScopes(
   cfg: OpenClawConfig,
 ): DoctorWorkspaceSuggestionScope[] {

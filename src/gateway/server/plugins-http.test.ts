@@ -183,7 +183,6 @@ describe("plugin HTTP route runtime scopes", () => {
       expect(scope?.client?.internal?.operatorRoleActor).toEqual(
         auth === "gateway" ? { kind: "system" } : undefined,
       );
-      // Durable work dispatched from the route keeps the relayed device that authorized it.
       expect(scope?.client?.internal?.openclawIdPrincipal).toEqual(
         auth === "gateway" ? device : undefined,
       );
@@ -204,7 +203,6 @@ describe("plugin HTTP route runtime scopes", () => {
       const { handler, upgrade } = setup([
         createRoute({ auth: "plugin", handler: observe, handleUpgrade: observe }),
       ]);
-      // The spoofed header must not win over the Gateway's own attribution.
       const req = {
         url: SECURE_HOOK_PATH,
         headers: { "x-forwarded-for": "203.0.113.9" },
@@ -295,7 +293,6 @@ describe("plugin HTTP route runtime scopes", () => {
             },
             operatorAccessAuthority: {
               requiredPolicyPlugin: "policy",
-              // Multiple contributing policies cannot be represented by one recovery grant.
               gatewayAccessGrant: undefined,
               signal: new AbortController().signal,
               assertCurrent() {
@@ -600,8 +597,6 @@ describe("plugin HTTP authenticated session reads", () => {
           key: sessionKey("shared"),
           sharingRole: "viewer",
         });
-        // Discovery always hides foreign drafts. Existing no-roles deployments
-        // still allow an explicitly addressed draft; named roles return a null row.
         await expectSession(
           dispatch,
           "foreign-draft",

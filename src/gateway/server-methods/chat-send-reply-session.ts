@@ -24,7 +24,6 @@ export type ChatReplySession = Pick<
     Pick<PreparedChatSendSession, "entry" | "storePath" | "sessionTarget" | "capturedReadSources">
   >;
 
-/** Initialization owns the start binding; later delivery decisions read fresh stored rows. */
 export function createChatReplySessionReader(
   session: ChatReplySession,
   getRuntimeConfig: () => OpenClawConfig,

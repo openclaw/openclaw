@@ -26,7 +26,6 @@ export function resolveXSenderTier(
   return id && allowed.some((entry) => normalizeXUserId(entry) === id) ? "maintainer" : "guest";
 }
 
-/** Guest mentions never reuse a maintainer's session state. */
 export function resolveXMentionSessionKey(
   routeSessionKey: string,
   tier: XSenderTier,
@@ -53,7 +52,6 @@ export function resolveXGuestToolPolicy(account: ResolvedXAccount) {
   const allow = X_GUEST_TOOLS.filter(
     (name) => !configured?.allow || configured.allow.includes(name),
   );
-  // An empty allow array means unrestricted to core; an empty guest selection means no tools.
   return allow.length
     ? { allow, deny: ["skills_read", ...(configured?.deny ?? [])] }
     : { deny: ["*"] };

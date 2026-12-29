@@ -106,7 +106,6 @@ async function suspensionRpc(
   return result.respond;
 }
 
-/** Retain terminal write custody after execution retires so suspension can observe it. */
 async function registerTerminalPersistenceFixture(
   runId: string,
   identity: { sessionId: string; sessionKey: string },

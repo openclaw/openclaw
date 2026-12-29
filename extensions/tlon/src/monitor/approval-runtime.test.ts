@@ -92,6 +92,48 @@ describe("Tlon pending approval limit", () => {
 });
 
 describe("Tlon approval targeting", () => {
+  it.each([
+    { action: "approve", type: "dm", mark: "settings-event" },
+    { action: "approve", type: "channel", mark: "settings-event" },
+    { action: "approve", type: "group", mark: "group-join" },
+    { action: "block", type: "dm", mark: "chat-block-ship" },
+  ] as const)(
+    "keeps a failed $action for $type pending until the owner retries",
+    async ({ action, type, mark }) => {
+      const approval: PendingApproval = {
+        ...createApproval(0),
+        type,
+        ...(type === "channel" ? { channelNest: "chat/~zod/general" } : {}),
+        ...(type === "group"
+          ? { groupFlag: "~zod/group" }
+          : { originalMessage: message, verifiedDirect: true }),
+      };
+      const fixture = createFixture([approval]);
+      fixture.poke.mockRejectedValueOnce(new Error("ship unavailable"));
+      const command = `${action} ${approval.id}`;
+
+      expect(await fixture.handleApprovalResponse(command)).toBe(true);
+      expect(fixture.poke).toHaveBeenNthCalledWith(1, expect.objectContaining({ mark }));
+      expect(fixture.state.pendingApprovals).toEqual([approval]);
+      expect(fixture.state.effectiveDmAllowlist).toEqual([]);
+      expect(fixture.state.currentSettings).toEqual({});
+      expect(fixture.processApprovedMessage).not.toHaveBeenCalled();
+      expect(fixture.poke).toHaveBeenCalledTimes(2);
+      expect(JSON.stringify(fixture.poke.mock.calls[1])).toContain("still pending");
+
+      vi.useFakeTimers();
+      try {
+        expect(await fixture.handleApprovalResponse(command)).toBe(true);
+        expect(fixture.state.pendingApprovals).toEqual([]);
+        expect(fixture.processApprovedMessage).toHaveBeenCalledTimes(
+          action === "approve" && type !== "group" ? 1 : 0,
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("applies a bare decision when exactly one request is pending", async () => {
     const fixture = createFixture([createApproval(0)]);
 

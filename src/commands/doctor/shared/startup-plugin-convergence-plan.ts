@@ -1,4 +1,3 @@
-// Plans first-start plugin convergence without loading the repair/catalog runtime.
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { listAgentEntries } from "../../../agents/agent-scope.js";
@@ -91,7 +90,6 @@ function hasConfiguredCapabilityPlugin(config: OpenClawConfig, env: NodeJS.Proce
   );
 }
 
-/** True when config or environment state can require a missing managed plugin repair. */
 export function configMayRequireStartupPluginConvergence(params: {
   config: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -117,7 +115,6 @@ export function configMayRequireStartupPluginConvergence(params: {
   );
 }
 
-/** Carries the canonical install-record snapshot into the expensive convergence pass. */
 export async function planStartupPluginConvergence(params: {
   config: OpenClawConfig;
   env: NodeJS.ProcessEnv;

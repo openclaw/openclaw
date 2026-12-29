@@ -6,8 +6,9 @@ import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.
 import * as lightPolicy from "../plugins/provider-public-artifacts.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import * as extraParams from "./model-extra-params.js";
-import { createModelSpeedPolicyResolver } from "./model-fast-mode.js";
+import { createModelSpeedPolicyResolver, resolveUltrafastFallback } from "./model-fast-mode.js";
 import * as requestCapabilities from "./provider-attribution.js";
+import { testModel } from "./sessions/agent-session-loop-correctness.test-support.js";
 
 const opus: ModelCatalogEntry = {
   id: "claude-opus-5",
@@ -253,7 +254,6 @@ describe("speed policy context preparation", () => {
     });
     expect(extra).toHaveBeenCalledTimes(1);
     expect(capabilities).toHaveBeenCalledTimes(1);
-    // Interleaved runtime/auth/route variants retain their own prepared policy facts.
     const read = (authMode: string, runtimeId: string, baseUrl = selectedRoute.baseUrl) =>
       resolve(
         entry,
@@ -272,5 +272,76 @@ describe("speed policy context preparation", () => {
     expect(extra).toHaveBeenCalledTimes(4);
     expect(capabilities).toHaveBeenCalledTimes(4);
     expect(kind === "fast" ? fast : tiers).toHaveBeenCalledTimes(4);
+  });
+});
+
+describe("Ultrafast fallback", () => {
+  afterEach(() => vi.restoreAllMocks());
+  const model = (provider: string, api: string, baseUrl: string, tiers?: string[]) => ({
+    ...testModel,
+    provider,
+    id: "speed-fixture",
+    api,
+    baseUrl,
+    ...(tiers ? { compat: { supportedServiceTiers: tiers } } : {}),
+  });
+  const platform = (tiers?: string[]) =>
+    model("openai", "openai-responses", "https://api.openai.com/v1", tiers);
+  it.each([
+    ["OpenAI with Fast only", platform(["default", "priority"]), "api_key", "fast"],
+    ["OpenAI with Standard only", platform(["default"]), "api_key", "standard"],
+    ["OpenAI with Ultrafast", platform(["default", "priority", "ultrafast"]), "api_key", undefined],
+    ["OpenAI with unknown tiers", platform(), "api_key", undefined],
+    [
+      "Google without declared tiers",
+      model("google", "google-interactions", "https://generativelanguage.googleapis.com"),
+      "api_key",
+      undefined,
+    ],
+    [
+      "Anthropic without declared tiers",
+      model("anthropic", "anthropic-messages", "https://api.anthropic.com"),
+      "oauth",
+      undefined,
+    ],
+    [
+      "a provider without speed policy",
+      model("fixture-local", "openai-completions", "http://127.0.0.1:1234/v1"),
+      "api_key",
+      undefined,
+    ],
+  ])("resolves %s", (_label, policyModel, authMode, expected) => {
+    expect(
+      resolveUltrafastFallback({
+        model: policyModel,
+        runtimeId: "openclaw",
+        params: {},
+        authMode,
+      }),
+    ).toBe(expected);
+  });
+
+  it("uses Standard when declared tiers exclude Fast and no Fast hook exists", () => {
+    vi.spyOn(lightPolicy, "resolveProviderPolicySurface").mockReturnValue({
+      resolveServiceTiers: () => ["default"],
+    });
+    expect(
+      resolveUltrafastFallback({
+        model: model("fixture-tiers", "openai-responses", "https://tiers.example/v1"),
+        runtimeId: "openclaw",
+        params: {},
+      }),
+    ).toBe("standard");
+  });
+
+  it("keeps an explicitly configured service tier", () => {
+    expect(
+      resolveUltrafastFallback({
+        model: platform(["default", "priority"]),
+        runtimeId: "openclaw",
+        params: { serviceTier: "flex" },
+        authMode: "api_key",
+      }),
+    ).toBeUndefined();
   });
 });

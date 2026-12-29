@@ -94,8 +94,6 @@ function runtimeUsage(cell: RuntimeParityCell) {
     totalTokens - baseProcessedTokens - (cacheReadTokens ?? 0) - (cacheWriteTokens ?? 0);
   let processedTokens = baseProcessedTokens;
   let processedTokenEvidence: ProcessedTokenEvidence = "unavailable";
-  // Aggregate counters can omit an unmeasured turn. Only exact accounting
-  // proves that omitted nonnegative cache reads and writes were both zero.
   if (
     cacheWriteTokens !== null &&
     unaccountedCacheTokens >= 0 &&
@@ -111,7 +109,6 @@ function runtimeUsage(cell: RuntimeParityCell) {
       processedTokenEvidence = "derived";
     }
   } else if (totalTokens === baseProcessedTokens) {
-    // Nonnegative usage components prove both missing cache counters are zero.
     processedTokenEvidence = "derived";
   }
   return {
@@ -297,7 +294,6 @@ export function buildTokenEfficiencyReport(params: {
     .map((scenario) => scenario.runtimeParity)
     .filter((result): result is RuntimeParityResult => Boolean(result));
 
-  // Keep measured rows, but a live report cannot pass on a completed prefix alone.
   const missingCaptures = liveUsage
     ? params.summary.scenarios
         .filter((scenario) => !scenario.runtimeParity)

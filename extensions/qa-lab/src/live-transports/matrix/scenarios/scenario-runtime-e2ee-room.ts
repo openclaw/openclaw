@@ -23,7 +23,6 @@ import {
   MATRIX_QA_ROOM_KEY_BACKUP_VERSION_ENDPOINT,
   MATRIX_QA_SYNC_ENDPOINT,
   MATRIX_QA_SYNC_STATE_AFTER_FAULT_RULE_ID,
-  MATRIX_QA_SYNC_STATE_AFTER_KEY,
   MATRIX_QA_SYNC_STATE_AFTER_PARAM,
   createMatrixQaE2eeAccountClient,
   createMatrixQaE2eeActorClient,
@@ -65,8 +64,6 @@ export function buildRoomKeyBackupUnavailableFaultRule(
       (request.method === "GET" || request.method === "POST") &&
       request.path === MATRIX_QA_ROOM_KEY_BACKUP_VERSION_ENDPOINT &&
       request.bearerToken === accessToken,
-    // A missing backup alone is recoverable: the SDK creates and activates one.
-    // Reject creation too so both bootstrap paths exercise an unavailable backup.
     response: (request) =>
       request.method === "POST"
         ? {
@@ -101,7 +98,7 @@ function removeMatrixQaSyncStateAfterEncryptionEvents(payload: unknown) {
     if (!isRecord(room)) {
       continue;
     }
-    const stateAfter = room[MATRIX_QA_SYNC_STATE_AFTER_KEY];
+    const stateAfter = room.state_after;
     if (!isRecord(stateAfter) || !Array.isArray(stateAfter.events)) {
       continue;
     }

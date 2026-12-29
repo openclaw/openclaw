@@ -3,7 +3,6 @@ export const DEFAULT_WORKER_PENDING_BYTES = 256 * 1024 * 1024;
 
 export type WorkerComputePermit = { requestCheckpoint: () => boolean };
 
-/** Shared compute admission; database and generation workers keep their own ordering. */
 export function createWorkerComputeCapacity(limit: number) {
   if (!Number.isSafeInteger(limit) || limit < 1) {
     throw new RangeError("compute capacity must be a positive safe integer");
@@ -72,7 +71,6 @@ export function createWorkerComputeCapacity(limit: number) {
       }
     },
     acquire(resume: () => void, requestCheckpoint: () => boolean): WorkerComputePermit | undefined {
-      // A newly submitting pool must not overtake an already waiting pool.
       if (active.size >= limit || (!draining && waiting.size)) {
         waiting.add(resume);
         requestCheckpoints();

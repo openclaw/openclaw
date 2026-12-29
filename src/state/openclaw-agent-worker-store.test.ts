@@ -1,6 +1,9 @@
+import { randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
+import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
+import { performance } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { MessagePort, Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -14,6 +17,11 @@ import { withinTest } from "../../test/helpers/promise.js";
 import { useSqliteWorkerFault } from "../../test/helpers/sqlite-worker-fault.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
+  closeSessionTranscriptReconcileWorkerPool,
+  runSessionTranscriptReconcileOperation,
+} from "../config/sessions/session-transcript-reconcile-pool.js";
+import { resolveStateDir } from "../config/state-dir.js";
+import {
   getResourceProfile,
   initializeGatewayResourceProfile,
 } from "../infra/gateway-resource-profile.js";
@@ -22,8 +30,6 @@ import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { claimsSharedHostSlot } from "../infra/shared-worker-host.js";
 import { sharedHostSqliteKeys } from "../infra/shared-worker-host.types.js";
-import { readSqliteCleanCloseSeal } from "../infra/sqlite-clean-close-seal.js";
-import { readSqliteDatabaseCleanClose } from "../infra/sqlite-database-admission.js";
 import { throwSqliteLifecycleErrors } from "../infra/sqlite-lifecycle-errors.js";
 import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
 import * as admission from "../infra/sqlite-worker-operation-admission.js";
@@ -35,8 +41,17 @@ import {
   markGatewayRestartDraining,
   resetGatewayWorkAdmission,
 } from "../process/gateway-work-admission.js";
+import {
+  describeSpawnTransports,
+  isAlive,
+} from "../process/supervisor/adapters/child.service-lifecycle.test-support.js";
+import { runWithProcessCleanupBudget } from "../process/supervisor/cleanup-budget.js";
+import { createProcessSupervisor } from "../process/supervisor/supervisor.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
+import { killPidIfAlive } from "../test-utils/process-tree.js";
+import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
+import { TRANSCRIPT_PLANNER_LEASE_PREFIX } from "./openclaw-agent-db-contract.js";
 import { closeOpenClawAgentDatabasesAsync } from "./openclaw-agent-db-lifecycle.js";
 import { openOpenClawAgentDatabaseReadOnly } from "./openclaw-agent-db-readonly.js";
 import { revokeAgentDatabaseResources } from "./openclaw-agent-db-resources.js";
@@ -111,7 +126,6 @@ const leaseCleanupFault = useSqliteWorkerFault([
   },
 ]);
 
-// Vitest can enter teardown while a timed-out body is still closing its native owners.
 const fixture = createFixtureLifetime();
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
@@ -207,7 +221,7 @@ it.each([false, true])(
       await closeOpenClawAgentDatabasesAsync();
       await vi.waitFor(() => expect(db.isOpen).toBe(false));
       expect(readLeases()).toEqual([]);
-      expect(readSqliteDatabaseCleanClose(options.path)).toBe(true);
+      expect(walBytes(options.path)).toBe(0);
     } finally {
       await following.close();
       await worker.close();
@@ -462,7 +476,6 @@ describe("pooled agent publication owner (captured source)", () => {
       const result = await Promise.race([committed.promise, first]);
       expect(result).toBeGreaterThan(0);
       expectValues(db, ["first"]);
-      // The test context captures this borrower before the first writer starts cleanup.
       second = worker.run((scope) => scope.execute(append("second")), allow);
       void second.catch(allow);
       release.resolve();
@@ -581,10 +594,8 @@ it.each(["standalone", "pinned reader", "external reader"] as const)(
     const shared = openOpenClawStateDatabase();
     const releaseState = retainOpenClawStateDatabaseForIdle(shared);
     const leases = leaseReader(shared);
-    const sealPath = `${options.path}.seal`;
     try {
       expect(leases()).toHaveLength(1);
-      expect(fs.existsSync(sealPath)).toBe(false); // The setup handle's seal cannot satisfy close.
       if (reader) {
         reader.db.exec("BEGIN");
         expectValues(reader.db, ["before"]);
@@ -601,19 +612,15 @@ it.each(["standalone", "pinned reader", "external reader"] as const)(
       if (reader) {
         expectValues(reader.db, ["before"]);
         expect(fs.statSync(`${options.path}-wal`).size).toBeGreaterThan(0);
-        expect(fs.existsSync(sealPath)).toBe(false);
         await closeOpenClawAgentDatabasesAsync(root);
         expect(leases()).toHaveLength(0);
         if (scenario === "external reader") {
           expectValues(reader.db, ["before"]);
-          expect(fs.existsSync(sealPath)).toBe(false);
           return;
         }
         expect(reader.db.isOpen).toBe(false);
       }
-      expect(
-        readSqliteCleanCloseSeal(options.path, fs.statSync(options.path, { bigint: true })),
-      ).toBeDefined();
+      expect(walBytes(options.path)).toBe(0);
       const mainOnly = path.join(root, "main-only.sqlite");
       fs.copyFileSync(options.path, mainOnly);
       using checkpointed = openNodeSqliteDatabase(mainOnly, { readOnly: true });
@@ -624,6 +631,105 @@ it.each(["standalone", "pinned reader", "external reader"] as const)(
       releaseState();
     }
   },
+);
+
+describeSpawnTransports(
+  "Gateway shutdown with delayed child cleanup",
+  () => {
+    it("closes cleanly after the transcript planner releases its lease and supervised cleanup expires", async () => {
+      proofDatabase();
+      await closeOpenClawAgentDatabasesAsync(root);
+      const writer = await openV2Worker();
+      await writer.execute(append("committed"), allow);
+      {
+        using checkpoint = openNodeSqliteDatabase(options.path);
+        expect(checkpoint.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get()).toMatchObject({
+          busy: 0,
+        });
+      }
+      const shared = openOpenClawStateDatabase();
+      const releaseState = retainOpenClawStateDatabaseForIdle(shared);
+      const leases = leaseReader(shared);
+      const leaseId = `${TRANSCRIPT_PLANNER_LEASE_PREFIX}${randomUUID()}`;
+      const planned = createDeferredCore();
+      const finish = createDeferredCore();
+      const planner = runSessionTranscriptReconcileOperation(async (owner) => {
+        const task = await owner.startTask({
+          mode: "disk",
+          ...options,
+          stateDir: resolveStateDir(),
+          externallySupervised: false,
+          leaseId,
+          sessionIds: [],
+        });
+        try {
+          const [message] = await once(task.port, "message");
+          expect(message).toMatchObject({ type: "done" });
+          planned.resolve();
+          await finish.promise;
+        } finally {
+          task.port.postMessage({ type: "release" }, []);
+          expect(await task.leaseRelease).toMatchObject({ released: true });
+        }
+      }, options);
+      const supervisor = createProcessSupervisor();
+      const scopeKey = "shutdown-close-fixture";
+      const releaseScope = supervisor.acquireScopeCleanup(scopeKey, {
+        processTree: "required-all",
+      });
+      const pidPath = path.join(root, "escapee.pid");
+      let descendantPid: number | undefined;
+      try {
+        await Promise.race([planned.promise, planner]);
+        expect(leases()).toHaveLength(2);
+        expect(leases()).toContainEqual({ lease_id: leaseId });
+        const restorePlatform = mockProcessPlatform("darwin");
+        const child = await supervisor
+          .spawn({
+            mode: "anchored-shell",
+            scopeKey,
+            cwd: root,
+            command: `perl -e '$SIG{TERM}="IGNORE"; setpgrp(0,0); open my $f, ">", "escapee.pid"; print $f $$; close $f; exec "sleep", "15"'; :`,
+          })
+          .finally(() => restorePlatform.mockRestore());
+        await expect
+          .poll(() => {
+            if (fs.existsSync(pidPath)) {
+              descendantPid = Number(fs.readFileSync(pidPath, "utf8"));
+            }
+            return descendantPid ?? 0;
+          })
+          .toBeGreaterThan(0);
+        markGatewayRestartDraining();
+        beginGatewayShutdownCleanup();
+        await writer.close();
+        const transcriptShutdown = closeSessionTranscriptReconcileWorkerPool();
+        finish.resolve();
+        await Promise.all([planner, transcriptShutdown]);
+        const budget = { deadline: performance.now() + 750, warn() {} };
+        const supervisorShutdown = runWithProcessCleanupBudget(budget, () =>
+          supervisor.shutdown().catch((error: unknown) => error),
+        );
+        await expect(child.waitForExtinction?.()).rejects.toThrow(
+          "service child cleanup did not complete before its hard deadline",
+        );
+        await supervisorShutdown;
+        expect(descendantPid && isAlive(descendantPid)).toBe(true);
+        await closeOpenClawAgentDatabasesAsync(root);
+        expect(leases()).toEqual([]);
+        expect(walBytes(options.path)).toBe(0);
+      } finally {
+        killPidIfAlive(descendantPid);
+        await supervisor.shutdown().catch(() => {});
+        await releaseScope().catch(() => {});
+        finish.resolve();
+        await planner.catch(() => {});
+        resetGatewayWorkAdmission();
+        releaseState();
+      }
+    });
+  },
+  process.versions.bun ? ["native"] : ["broker"],
 );
 
 it.each(["preparing", "replied"])("keeps the agent writer on read abort: %s", async (phase) => {
@@ -645,7 +751,6 @@ it.each(["preparing", "replied"])("keeps the agent writer on read abort: %s", as
       checkFreshAdmission: false,
     } as const;
     expect(await pool.run(request, {})).toMatchObject({ ok: true, runs: [] });
-    // Every lane of a lean read pool runs in the shared host.
     expect(claimsSharedHostSlot(readUrl)).toBe(true);
     expect(
       claimsSharedHostSlot(
@@ -662,10 +767,8 @@ it.each(["preparing", "replied"])("keeps the agent writer on read abort: %s", as
       progressSignal: progress,
     });
     if (phase === "preparing") {
-      // The slot is assigned, but the input factory's promise cannot deliver until we yield.
       expect(prepare).toHaveBeenCalledOnce();
     } else {
-      // A noninteractive read only signals after posting its terminal reply. Keep port delivery queued.
       expect(Atomics.wait(progress, 0, 0, 5_000)).not.toBe("timed-out");
     }
     const reason = new Error("reader stopped");
@@ -677,9 +780,7 @@ it.each(["preparing", "replied"])("keeps the agent writer on read abort: %s", as
     expect(await writer.execute(append("after abort"), allow)).toBe(thread);
     await writer.close();
     await closeOpenClawAgentDatabasesAsync(root);
-    expect(
-      readSqliteCleanCloseSeal(options.path, fs.statSync(options.path, { bigint: true })),
-    ).toBeDefined();
+    expect(walBytes(options.path)).toBe(0);
   } finally {
     await pool.close();
     initializeGatewayResourceProfile({ profile });
@@ -801,7 +902,6 @@ it.for(["owner revocation", "crash", "exit", "resource revocation"] as const)(
       });
       const accepted = worker.run(async (scope) => {
         const result = await scope.execute(append("accepted"));
-        // Revoke after native COMMIT, but before publication settles.
         revoked = Promise.all(revokeAgentDatabaseResources(options)).then(allow);
         void revoked.catch(allow);
         terminalBeforePublication = worker.terminalSignal.aborted;
@@ -894,3 +994,7 @@ it("attributes cold worker reservations to bounded commands and actual outer tra
     diagnostics.unsubscribe(observe);
   }
 });
+
+function walBytes(pathname: string): number {
+  return fs.statSync(`${pathname}-wal`, { throwIfNoEntry: false })?.size ?? 0;
+}

@@ -47,6 +47,7 @@ import { commitPreparedSessionEntryLifecycleMutationInDatabase } from "./session
 import { readSessionGenerationIdsForKeys } from "./session-accessor.sqlite-references.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
 import { publishDetachedSessionManifest } from "./session-cold-storage-detach.worker.js";
+import { isDeletedSessionStateKey } from "./session-deleted-state-key.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
 
 const reclamationQueue = resolveGlobalSingleton(
@@ -54,7 +55,6 @@ const reclamationQueue = resolveGlobalSingleton(
   () => new KeyedAsyncQueue(),
 );
 
-/** Bounds materialized archive bytes through the matching reclamation commit. */
 export function runExclusiveSqliteSessionReclamation<T>(run: () => Promise<T>): Promise<T> {
   return reclamationQueue.enqueue("session-reclamation", run);
 }
@@ -110,18 +110,6 @@ export function reclaimSqliteSessionInTransaction(
   plan: SqliteSessionReclamationPlan,
   callbacks: SqliteSessionReclamationCallbacks = {},
 ): SqliteSessionReclamationResult {
-  if (plan.kind === "maintenance-pages") {
-    const database = openOpenClawAgentDatabase(plan.databaseOptions);
-    return {
-      kind: plan.kind,
-      value: database.walMaintenance.reclaimFreePages({
-        maxPages: plan.maxPages,
-        beforeMutation: callbacks.beforeMutation,
-        onCommit: () => callbacks.onCommit?.(database),
-        afterCommit: callbacks.afterCommit,
-      }),
-    };
-  }
   const result = reclaimSqliteRowsInTransaction(plan, callbacks);
   callbacks.afterCommit?.();
   if (result.kind === "history-eviction" && result.value.deleted) {
@@ -131,7 +119,7 @@ export function reclaimSqliteSessionInTransaction(
 }
 
 function reclaimSqliteRowsInTransaction(
-  plan: Exclude<SqliteSessionReclamationPlan, { kind: "maintenance-pages" }>,
+  plan: SqliteSessionReclamationPlan,
   callbacks: SqliteSessionReclamationCallbacks,
 ): SqliteSessionReclamationResult {
   if (plan.kind === "lifecycle-projection-plan") {
@@ -278,6 +266,7 @@ function reclaimSqliteRowsInTransaction(
                 );
               }
             : undefined,
+          true,
         );
         const transcriptInventoryUnchanged = deleteLifecycleTargetRows(
           transactionDb,
@@ -344,14 +333,12 @@ function reclaimSqliteRowsInTransaction(
         if (!current) {
           return { archivedTranscripts: [], deleted: false, expectedEntryMismatch: true as const };
         }
-        // Explicit deletion excludes its validated owner; automatic pressure does not.
         excludedSessionKeys = new Set([
           plan.deleteParams.target.canonicalKey,
           ...plan.deleteParams.target.storeKeys,
           ...current.snapshot.map((row) => row.sessionKey),
         ]);
       } else if (
-        // Node activity can change after the parent dispatches the Worker.
         isRecentHistoricalSessionId({
           database: transactionDb,
           ...plan.diskBudget,
@@ -366,16 +353,17 @@ function reclaimSqliteRowsInTransaction(
         protectedSessionIds,
         excludedSessionKeys,
         diskBudget,
+        undefined,
+        plan.kind === "historical-generation",
       );
       const db = getSessionKysely(transactionDb.db);
-      const deleted =
-        executeSqliteQuerySync(
-          transactionDb.db,
-          db
-            .selectFrom("session_windows")
-            .select("session_id")
-            .where("session_id", "=", plan.sessionId),
-        ).rows.length === 0;
+      const deleted = executeSqliteQuerySync(
+        transactionDb.db,
+        db
+          .selectFrom("session_windows")
+          .select("session_key")
+          .where("session_id", "=", plan.sessionId),
+      ).rows.every((row) => isDeletedSessionStateKey(row.session_key, plan.sessionId));
       if (deleted) {
         callbacks.onCommit?.(transactionDb);
       }
@@ -391,12 +379,9 @@ function reclaimSqliteFreePagesBestEffort(databaseOptions: ReclamationDatabaseOp
   try {
     const database = openOpenClawAgentDatabase(databaseOptions);
     database.walMaintenance.reclaimFreePages({ checkpointMode: "PASSIVE" });
-  } catch {
-    // Deletion is already durable. The next budget pass can reclaim pages.
-  }
+  } catch {}
 }
 
-// The live assertion belongs to runSqliteSessionReclamation, never its cloneable plan.
 export function prepareReclamationDeleteParams({
   commitGuard: _commitGuard,
   env: _env,

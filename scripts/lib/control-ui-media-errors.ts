@@ -51,7 +51,6 @@ export function classifyMediaErrors(input: {
       const parsed = new URL(url);
       const failures = failuresByUrl.get(url) ?? [];
       const errors = consoleByUrl.get(url) ?? [];
-      // Require complete URL multisets; an ambiguous extra failure remains fatal.
       if (
         parsed.origin === input.origin &&
         /\/(?:__openclaw__\/(?:assistant-media|link-favicon)|api\/users\/[^/]+\/avatar)/u.test(

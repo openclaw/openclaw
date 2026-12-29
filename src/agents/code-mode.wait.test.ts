@@ -167,7 +167,6 @@ it("keeps one execution allowance across event-driven required waits", async () 
   vi.spyOn(worker, "runCodeModeExecutor").mockImplementation(async (input, options) => {
     grants.push(input.config.timeoutMs);
     const result = await runWorker(input, options);
-    // Controlled worker/checkpoint cost, not a real delay or waiting allowance.
     vi.advanceTimersByTime(100);
     return result;
   });
@@ -200,7 +199,6 @@ it("keeps one execution allowance across event-driven required waits", async () 
       releases[index]!.resolve();
     }
     expectCompleted(resultDetails(await execution), [{ index: 0 }, { index: 1 }]);
-    // A pending correction never turns this non-shell action into a detachable wait.
     expect(hasPending).toHaveBeenCalled();
     expect(grants).toEqual([1_000, 900, 800]);
     expect(waits).toBe(2);
@@ -313,13 +311,28 @@ it.each([
       `return await ${name}(${JSON.stringify(input)});`,
     );
     await parked.promise;
-    // An unowned `waiting` result would let turn teardown cancel the pending question.
     await vi.advanceTimersByTimeAsync(60_000);
     question.release.resolve();
     expectCompleted(await result, { name, input });
     expect((await question.started.promise)?.aborted).toBe(false);
   },
 );
+
+it("keeps an explicit agents_wait awaitResults false after the cell becomes required", async () => {
+  const collector = fakeTool("agents_wait", "Wait for collectors");
+  const result = await harness([collector]).run(
+    `await agents_wait({ ids: ["a"], awaitResults: true });
+    await agents_wait({ ids: ["b", "c"], awaitResults: false });
+    await agents_wait({ ids: ["d"] });
+    return 1;`,
+  );
+  expectCompleted(result, 1);
+  expect(vi.mocked(collector.execute).mock.calls.map((call) => call[1])).toEqual([
+    { ids: ["a"], awaitResults: true },
+    { ids: ["b", "c"], awaitResults: false },
+    { ids: ["d"], awaitResults: true },
+  ]);
+});
 
 it.each(["failure", "cancel", "replace"] as const)(
   "settles required work on %s without late guest effects",
@@ -466,7 +479,6 @@ it.each([
         if (mode === "yield") {
           expect(result.status).toBe("waiting");
           await requested.promise;
-          // Approval time while parked must not be credited to the next wait.
           await vi.advanceTimersByTimeAsync(5_000);
           result = resultDetails(
             await fixture.wait.execute(
@@ -615,7 +627,6 @@ it.each([-60_000, 60_000])(
     );
     const state = parkedState(first);
     vi.setSystemTime(Date.now() + wallStep);
-    // Parking another run rearms the shared timer against the first run's deadline.
     await exec.execute("clock-step-2", { code: 'await yield_control(); return "done";' });
     await vi.advanceTimersByTimeAsync(59_999);
     expect(state.owner.signal.aborted).toBe(false);
@@ -728,12 +739,12 @@ it("reports bounded output validation details after a mutation without exposing 
   expect(Buffer.byteLength(message, "utf8")).toBeLessThan(2048);
 });
 
-it("rejects stale exec timeout input before starting the command", async () => {
+it("rejects conflicting exec folders before starting the command", async () => {
   const exec = createExecTool({ host: "gateway", security: "full", ask: "off" });
   const execute = vi.spyOn(exec, "execute");
 
   const details = await harness([exec]).run(
-    'await exec({ command: "printf ok", timeout: 5 });',
+    'await exec({ command: "printf ok", cwd: "/a", workdir: "/b" });',
     "preflight",
   );
 
@@ -742,7 +753,7 @@ it("rejects stale exec timeout input before starting the command", async () => {
     status: "failed",
     failurePhase: "bridge",
     bridgeDispatchStarted: true,
-    error: expect.stringContaining("timeout"),
+    error: expect.stringContaining("cwd"),
   });
 });
 
@@ -765,7 +776,6 @@ it("clears host and worker-input aliases after bridge settlement", async () => {
   const arrays: SettledBridgeRequest[][] = [];
   const aliases: SettledBridgeRequest[] = [];
   vi.spyOn(worker, "runCodeModeExecutor").mockImplementation(async (input, ...args) => {
-    // Production owns the worker input; retain its exact aliases to detect premature accounting-only release.
     const resume = input as { kind: string; settledRequests?: SettledBridgeRequest[] };
     if (resume.kind === "resume" && resume.settledRequests) {
       arrays.push(resume.settledRequests);

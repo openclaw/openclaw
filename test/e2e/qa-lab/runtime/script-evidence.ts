@@ -1,4 +1,3 @@
-// Shared QA script evidence writer keeps producer logs and artifact paths bounded.
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
@@ -111,8 +110,6 @@ function createSafeRedactionBuffer(maxBytes: number) {
       }
       const buffer = Buffer.from(chunk);
       if (totalBytes + buffer.byteLength > maxBytes) {
-        // Arbitrary configured patterns need the complete raw context. Omit an
-        // oversized log instead of truncating before redaction and leaking a tail.
         chunks.length = 0;
         totalBytes = 0;
         overflowed = true;
@@ -144,7 +141,6 @@ export function createQaScriptBlockedStatusTracker(blockedPatterns: readonly Reg
         pattern.lastIndex = 0;
         return pattern.test(text);
       });
-      // Keep enough overlap for a prerequisite phrase split across stream chunks.
       carry = text.slice(-QA_SCRIPT_STATUS_MATCH_CARRY_CHARS);
     },
     status(): QaScriptEvidenceStatus {
@@ -156,7 +152,6 @@ export function createQaScriptBlockedStatusTracker(blockedPatterns: readonly Reg
 export function createQaScriptEvidenceWriter(options: QaScriptEvidenceWriterOptions) {
   const coverage =
     options.coverageBinding === "none" ? undefined : readQaScenarioById(options.target.id).coverage;
-  // The catalog owns semantic coverage; producers own execution facts only.
   const evidenceTarget = {
     codeRefs: options.target.codeRefs,
     docsRefs: options.target.docsRefs,

@@ -504,6 +504,7 @@ it("records only the confirmed question when Stop wins during reconnect history 
   reconnect(h.agent);
   try {
     await reading.promise;
+    await h.recorded;
     await h.agent.cancel({ sessionId });
     await expect(first.result).resolves.toEqual({ stopReason: "cancelled" });
   } finally {
