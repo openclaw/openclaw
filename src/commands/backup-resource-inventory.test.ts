@@ -51,3 +51,32 @@ it.each(["plan", "inventory"] as const)(
     });
   },
 );
+
+it("checks protected roots only when they can change a volatility decision", async () => {
+  await withTempDir("backup-volatility-", async (stateDir) => {
+    const workspace = path.join(stateDir, "logs", "workspace");
+    const resources = await createBackupResourcePlan({
+      stateDir,
+      configPaths: [],
+      oauthDirs: [],
+      workspaceDirs: [workspace],
+      excludedWorkspaceDirs: [],
+      agentRoots: [],
+      pluginResources: [],
+      pluginRoots: [],
+    });
+    const inventory = sealBackupResourceInventory(resources, []);
+    const ordinary = path.join(stateDir, "notes.md");
+    using relative = vi.spyOn(path, "relative");
+    expect(inventory.isVolatile(ordinary)).toBe(false);
+    const touchedWorkspace = () =>
+      relative.mock.calls.some((pair) =>
+        pair.some((value) => path.basename(value) === "workspace"),
+      );
+    expect(touchedWorkspace()).toBe(false);
+    expect(inventory.isVolatile(path.join(stateDir, "logs", "session.log"))).toBe(true);
+    expect(touchedWorkspace()).toBe(true);
+    expect(inventory.isVolatile(path.join(workspace, "session.log"))).toBe(false);
+    expect(inventory.isVolatile(path.join(workspace, "session.tmp"))).toBe(true);
+  });
+});
