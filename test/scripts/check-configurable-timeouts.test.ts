@@ -1820,7 +1820,7 @@ it("reads the actual positive duration operand of shell timeout", async () => {
   ]);
 });
 
-it("compares proven shell deadlines by duration and keeps unparsed PowerShell advisory", async () => {
+it("compares proven shell deadlines by operation and duration and keeps unparsed PowerShell advisory", async () => {
   const { root, write, git } = timeoutFixture();
   const run = (duration: string) => `timeout ${duration} worker`;
   const cases = [
@@ -1848,10 +1848,98 @@ it("compares proven shell deadlines by duration and keeps unparsed PowerShell ad
       run("120s") + "\n" + run("2.00m"),
       ["2 fixed timeout 2.00m"],
     ],
+    [
+      "scripts/transferred.sh",
+      "timeout 60 fetch\ntimeout 2m build",
+      'timeout "$config" fetch\ntimeout 1m build',
+      ["2 fixed timeout 1m"],
+    ],
+    [
+      "scripts/reordered.sh",
+      "timeout 60 fetch\ntimeout 2m build",
+      'timeout "120s" "build"\ntimeout 1m \'fetch\'',
+    ],
+    [
+      "scripts/repeated.sh",
+      "timeout 60 fetch\ntimeout 60 build\ntimeout 60 build",
+      "timeout 1m build\ntimeout 1m build\ntimeout 1m build",
+      ["3 fixed timeout 1m"],
+    ],
+    [
+      "scripts/paths.sh",
+      "timeout 60 ./release/build",
+      "timeout 1m ./debug/build",
+      ["1 fixed timeout 1m"],
+    ],
+    [
+      "scripts/redirect.sh",
+      "timeout 60 ./jobs/fetch >out --format json",
+      'timeout 1m >new "./jobs/fetch" --format "json"',
+    ],
+    [
+      "scripts/argv.sh",
+      "timeout 60 runner 'fetch task'",
+      "timeout 1m runner fetch task",
+      ["1 fixed timeout 1m"],
+    ],
+    [
+      "scripts/script.sh",
+      'timeout 60 sh "./fetch task.sh"',
+      "timeout 1m sh './build task.sh'",
+      ["1 fixed timeout 1m"],
+    ],
+    [
+      "scripts/wrapped.sh",
+      "timeout 60 env -i sh -c 'command fetch'",
+      "timeout 1m env -i sh -c 'command build'",
+      ["1 fixed timeout 1m"],
+    ],
+    [
+      "scripts/dispatch.sh",
+      "timeout 60 sh -c '\"$@\"' command fetch",
+      "timeout 1m sh -c '\"$@\"' command build",
+      ["1 fixed timeout 1m"],
+    ],
+    [
+      "scripts/quoted.sh",
+      'timeout 60 env -i sh -c "command fetch"',
+      "timeout 1m 'env' -i sh -c 'command fetch'",
+    ],
+    ["scripts/dynamic.sh", 'timeout 60 "$fetch"', 'timeout 1m "$build"', ["1 fixed timeout 1m"]],
+    ["scripts/literal.sh", "timeout 60 '$target'", 'timeout 1m "$target"', ["1 fixed timeout 1m"]],
+    ["scripts/unchanged-expression.sh", 'timeout 60 "$target"', 'timeout 1m "$target"'],
+    ["scripts/glob.sh", "timeout 60 './jobs/*'", "timeout 1m ./jobs/*", ["1 fixed timeout 1m"]],
+    ["scripts/nested.sh", "timeout 120 timeout 60 fetch", "timeout 2m timeout 1m fetch"],
+    [
+      "scripts/duration-data.sh",
+      "timeout 60 printf '%s' 60s",
+      "timeout 1m printf '%s' 1m",
+      ["1 fixed timeout 1m"],
+    ],
+    [
+      "scripts/word-parts.sh",
+      'timeout 60 ./jobs/f"et"ch one\\ two "\\$value"',
+      "timeout 1m './jobs/fetch' 'one two' '$value'",
+    ],
     ["scripts/owner.sh", "curl --max-time 60 example.test", run("1m"), ["1 fixed timeout 1m"]],
     ["scripts/promoted.sh", "echo 'timeout 60 worker'", run("60"), ["1 fixed timeout 60"]],
     ["scripts/invalid.sh", "", "timeout 12ms worker; timeout .0m worker; timeout 0 worker"],
-    ["Dockerfile", "RUN timeout 60 worker", 'RUN ["timeout","1m","worker"]'],
+    [
+      "Dockerfile",
+      [
+        "RUN timeout 60 worker",
+        "RUN timeout 60 env fetch",
+        'RUN ["timeout","60","$target"]',
+        "RUN timeout 60 './jobs/*'",
+      ].join("\n"),
+      [
+        'RUN ["timeout","1m","worker"]',
+        'RUN ["timeout","1m","env","build"]',
+        'RUN timeout 1m "$target"',
+        'RUN ["timeout","1m","./jobs/*"]',
+      ].join("\n"),
+      ["2 fixed timeout 1m", "3 fixed timeout 1m"],
+    ],
     [
       "scripts/install.ps1",
       "",

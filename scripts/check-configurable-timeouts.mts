@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, extname, join, posix, resolve } from "node:path";
@@ -6,6 +7,7 @@ import * as ts from "typescript/ast";
 import { createFileSystem, createFileSystemWithLib } from "typescript/fs";
 import { JsxEmit, ModuleDetectionKind } from "typescript/proto";
 import { API, type Checker, ElementFlags, isUnionType, TypeFlags } from "typescript/sync";
+import type { Node as ShellNode } from "web-tree-sitter";
 import { splitPromptArgs } from "../src/utils/shell-argv.ts";
 import { isConfigurableTimeoutSource } from "./lib/changed-path-facts.mjs";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
@@ -786,7 +788,38 @@ const commandOptions = new Map([
   ["openclaw", /^(?:--[^=]+|-\w)$/u],
 ]);
 
-type ShellWord = { value: string; start: number; concatenated?: boolean };
+type ShellWord = {
+  value: string;
+  start: number;
+  concatenated?: boolean;
+  node?: ShellNode;
+  seconds?: string;
+};
+
+function shellOperationWord(node: ShellNode): string | [string] {
+  const text = node.text;
+  if (!node.hasError) {
+    if (node.type === "raw_string") {
+      return text.slice(1, -1);
+    }
+    if (
+      node.type === "string" &&
+      node.namedChildren.every((part) => part.type === "string_content")
+    ) {
+      return text.slice(1, -1).replace(/\\([$`"\\\n])/gu, (_, c: string) => (c === "\n" ? "" : c));
+    }
+    if (node.type === "word" && /^(?:[-\w.,/:@%+=]|\\[^\n])+$/u.test(text)) {
+      return text.replace(/\\(.)/gsu, "$1");
+    }
+    if (node.type === "concatenation") {
+      const parts = node.children.map(shellOperationWord);
+      if (parts.every((part) => typeof part === "string")) {
+        return parts.join("");
+      }
+    }
+  }
+  return [text];
+}
 
 function envCommand(words: ShellWord[], from: number): number {
   let options = true;
@@ -910,7 +943,15 @@ function shellDuration(literal: string) {
   return { literal, seconds: digits.slice(0, point) + (decimal && "." + decimal) };
 }
 
-type ShellArguments = Map<number, ReturnType<typeof shellDuration>>;
+type ShellDuration = NonNullable<ReturnType<typeof shellDuration>>;
+type ShellArguments = Map<number, (ShellDuration & { operation: string }) | undefined>;
+
+function shellOperation(words: ShellWord[]) {
+  const argv = words.map(({ value, node, seconds }) =>
+    seconds ? { seconds } : node ? shellOperationWord(node) : value,
+  );
+  return createHash("sha256").update(JSON.stringify(argv)).digest("hex");
+}
 
 async function shellScanner(resources: DisposableStack) {
   const { Language, Parser } = await import("web-tree-sitter");
@@ -918,7 +959,7 @@ async function shellScanner(resources: DisposableStack) {
   const grammar = createRequire(import.meta.url).resolve("tree-sitter-bash/tree-sitter-bash.wasm");
   const parser = new Parser().setLanguage(await Language.load(grammar));
   resources.defer(() => parser.delete());
-  function* commandsIn(text: string) {
+  function* commandsIn(text: string): Generator<ShellWord[]> {
     const tree = parser.parse(text);
     if (!tree) {
       throw new Error("Could not parse shell script for timeout checks");
@@ -943,6 +984,7 @@ async function shellScanner(resources: DisposableStack) {
             value: quoted ? node.text.slice(1, -1) : node.text,
             start: node.startIndex + (quoted ? 1 : 0),
             concatenated: node.type === "concatenation",
+            node,
           };
         });
       }
@@ -953,6 +995,7 @@ async function shellScanner(resources: DisposableStack) {
   return function argumentsIn(text: string, argv?: ShellWord[], pathOnly = false): ShellArguments {
     const argumentsAt: ShellArguments = new Map();
     for (const words of argv ? [[...argv]] : commandsIn(text)) {
+      const deadlines: { at: number; duration: ShellDuration; command: ShellWord[] }[] = [];
       let restricted = pathOnly;
       let commandBuiltin = false;
       let wrapper = true;
@@ -985,7 +1028,8 @@ async function shellScanner(resources: DisposableStack) {
             }
             const duration = words[index + 1] && shellDuration(value);
             if (duration) {
-              argumentsAt.set(durationAt, duration);
+              words[index]!.seconds = duration.seconds;
+              deadlines.push({ at: durationAt, duration, command: words.slice(index + 1) });
             }
             durationAt = undefined;
             continue;
@@ -1048,6 +1092,9 @@ async function shellScanner(resources: DisposableStack) {
           }
           operand = takesValue?.test(value) ?? /^--[^=]+$/u.test(value);
         }
+      }
+      for (const { at, duration, command } of deadlines) {
+        argumentsAt.set(at, { ...duration, operation: shellOperation(command) });
       }
     }
     return argumentsAt;
@@ -1220,6 +1267,7 @@ async function nativeTimeouts(file: string, text: string, shellArguments?: Shell
           label: "timeout " + duration.literal,
           api: "shell.timeout",
           amount: duration.seconds,
+          consumers: [{ api: duration.operation, advisory: false }],
           line: index + 1,
         });
         continue;
