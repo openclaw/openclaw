@@ -572,3 +572,42 @@ it.each([false, true])(
     await settleUserTurnPendingInput(retry.recorder);
   },
 );
+
+it.each([false, true])(
+  "preserves exact video URLs across legacy redelivery (mixed: %s)",
+  async (mixed) => {
+    const files = mixed ? [(await download("abcd", false)).fact] : [];
+    const video = {
+      url: "https://example.invalid/old.mp4",
+      kind: "video" as const,
+      contentType: "video/mp4",
+    };
+    const receipt = await failFirstAppend([...files, video]);
+    const message = parseSessionPendingInputMessage(String(receipt?.message_json));
+    const meta = message["__openclaw"];
+    assert(meta && Array.isArray(meta.media));
+    expect(meta.mediaSourceRecorded).toBe(true);
+    delete meta.mediaSourceRecorded;
+    const verified = await identifyInboundMedia(meta.media);
+    expect(Boolean(verified)).toBe(mixed);
+    const legacy = sourceTurnMediaRequestHash(message, verified?.identities ?? meta.media);
+    openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteScope(scope())))
+      .db.prepare(
+        "UPDATE session_pending_inputs SET request_hash = ?, message_json = ? WHERE input_id = ?",
+      )
+      .run(legacy, JSON.stringify(message), String(receipt?.input_id));
+    const quoted = { ...video, source: "quote" as const };
+    await expect(
+      attempt("changed", [
+        ...files,
+        { ...quoted, url: "https://example.invalid/other.mp4" },
+      ]).stage(),
+    ).rejects.toThrow("idempotency key conflicts");
+    const retry = await answer([...files, quoted]);
+    const restored = (await retry.recorder.resolveMessage())["__openclaw"];
+    expect(restored?.mediaSourceRecorded).toBeUndefined();
+    expect(restored?.media).toContainEqual(expect.objectContaining(quoted));
+    await retry.recorder.persistApproved();
+    await settleUserTurnPendingInput(retry.recorder);
+  },
+);

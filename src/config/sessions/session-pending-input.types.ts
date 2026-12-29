@@ -40,6 +40,7 @@ export type SessionPendingInputWorkerFacts = {
   messageJson: string;
   redeliveredMedia?: readonly (
     | { path: string; url?: string; workspaceDir?: string; source?: "quote" }
+    | { source: "quote" }
     | undefined
   )[];
   mentionInvitation?: SessionMentionInvitation;
