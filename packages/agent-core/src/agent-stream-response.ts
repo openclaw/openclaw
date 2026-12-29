@@ -525,16 +525,22 @@ export async function streamAgentResponse(
               if (
                 !delivery &&
                 !signal?.aborted &&
-                hasFinalAnswerAfterToolCalls(message) &&
+                hasFinalAnswerAfterToolCalls(message, config.enforceFinalTag) &&
                 (message.content.length === 1 ||
-                  (finalAnswerPhaseAfterToolCalls({
-                    stopReason: message.stopReason,
-                    content: [block],
-                  }) === "final_answer" &&
-                    !hasFinalAnswerAfterToolCalls({
+                  (finalAnswerPhaseAfterToolCalls(
+                    {
                       stopReason: message.stopReason,
-                      content: message.content.filter((_, i) => i !== contentIndex),
-                    })))
+                      content: [block],
+                    },
+                    config.enforceFinalTag,
+                  ) === "final_answer" &&
+                    !hasFinalAnswerAfterToolCalls(
+                      {
+                        stopReason: message.stopReason,
+                        content: message.content.filter((_, i) => i !== contentIndex),
+                      },
+                      config.enforceFinalTag,
+                    )))
               ) {
                 delete update.holdForToolSettlement;
                 (releasedText ??= new Map()).set(index, block);
@@ -769,11 +775,7 @@ export async function streamAgentResponse(
                   }
                   prefix = prepareAssistantMessage(ensureToolTurnIdentity(prefix));
                   streamedTurnId ??= prefix.turnId;
-                  const progressOnly =
-                    lastHeldIndex >= committedContentCount ||
-                    hasHeldLead(prefix.content) ||
-                    shouldHoldForSettlement(message.content, unfinishedCalls);
-                  await commitFragment(prefix, progressOnly ? "prefix" : undefined);
+                  await commitFragment(prefix, recoveryEnabled ? "prefix" : undefined);
                   committedContentCount = event.contentIndex + 1;
                   enqueueTools(prefix);
                 }
@@ -845,7 +847,7 @@ export async function streamAgentResponse(
             (committedContentCount > 0 ||
               (pendingTools &&
                 (finalMessage.stopReason !== "toolUse" ||
-                  hasFinalAnswerAfterToolCalls(finalMessage) ||
+                  hasFinalAnswerAfterToolCalls(finalMessage, config.enforceFinalTag) ||
                   signal?.aborted)));
           if (split) {
             const boundary =
@@ -868,7 +870,7 @@ export async function streamAgentResponse(
             if (
               partialIndex === undefined &&
               !signal?.aborted &&
-              hasFinalAnswerAfterToolCalls(finalMessage)
+              hasFinalAnswerAfterToolCalls(finalMessage, config.enforceFinalTag)
             ) {
               if (repeatDecision && shouldHoldForSettlement(result.content)) {
                 await repeatDecision;
@@ -892,7 +894,9 @@ export async function streamAgentResponse(
             }
             finalMessage = await commitFragment(
               finalMessage,
-              progress && !hasFinalAnswerAfterToolCalls(finalMessage) ? "progress" : undefined,
+              progress && !hasFinalAnswerAfterToolCalls(finalMessage, config.enforceFinalTag)
+                ? "progress"
+                : undefined,
             );
             if (executedIds.size > 0) {
               enqueueTools(finalMessage);

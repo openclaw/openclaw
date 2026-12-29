@@ -176,6 +176,7 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
     ),
     toolRepeatPolicy: {
       ...repeat,
+      enforceFinalTag: attempt.enforceFinalTag,
       state: repeatState,
       resumeInput: Boolean(
         repeatState && (attempt.replayCurrentTranscript || attempt.skipPreparedUserTurnMessage),

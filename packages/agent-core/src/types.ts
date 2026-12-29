@@ -125,6 +125,7 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
 
   toolRepeatGuard?: boolean;
   toolRepeatRecoveryAttempts?: number;
+  enforceFinalTag?: boolean;
   resumeToolRepeatInput?: boolean;
 
   /** @internal Preserves the repeat streak across Agent.continue() retries. */

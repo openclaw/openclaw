@@ -413,7 +413,7 @@ it.each(["stop", "toolUse", "commentary", "signed", "stop-commentary"] as const)
       .fn<StreamFn>()
       .mockReturnValueOnce(response)
       .mockImplementationOnce(completedResponse);
-    const { run, waitForMessage } = runFixture({
+    const { run, waitForMessage, events } = runFixture({
       tools: [fixtures.makeTool("lookup")],
       config: { toolRepeatRecoveryAttempts: 1 },
       streamFn,
@@ -441,6 +441,11 @@ it.each(["stop", "toolUse", "commentary", "signed", "stop-commentary"] as const)
     expect(snapshots).toEqual(returned);
     const saved = assistants(snapshots);
     expect(saved).toHaveLength(3);
+    expect(
+      events
+        .filter((event) => event.type === "message_end" && event.responseContinues)
+        .map((event) => event.type === "message_end" && event.message),
+    ).toEqual([saved[0]]);
     expect(saved[1]).toMatchObject({ content: tail, openclawSplitAnswer: true, endTurn: false });
     expect(saved[2]?.content).toEqual([{ type: "text", text: "done" }]);
     const continuation = streamFn.mock.calls[1]?.[1].messages;
@@ -644,6 +649,35 @@ it("resumes a paused recovery after a blocked async call with provider commentar
     openclawSplitAnswer: true,
     endTurn: false,
   });
+  const retry = vi.fn(
+    fixtures.createTurnSequenceStream([
+      [fixtures.makeCall("read", "retried")],
+      [{ type: "text", text: "Unexpected answer" }],
+    ]),
+  );
+  await expect(
+    runAgentLoopContinue(
+      {
+        systemPrompt: "",
+        messages: structuredClone(agent.state.messages),
+        tools: [fixtures.makeTool("read", reads)],
+      },
+      { ...fixtures.config, toolRepeatRecoveryAttempts: 1 },
+      () => {},
+      undefined,
+      retry,
+    ),
+  ).rejects.toMatchObject({ role: "assistant" });
+  const rebuilt = new Agent({
+    initialState: {
+      model,
+      messages: structuredClone(agent.state.messages),
+      tools: [fixtures.makeTool("read", reads)],
+    },
+    streamFn: retry,
+  });
+  await expect(rebuilt.continue()).rejects.toMatchObject({ role: "assistant" });
+  expect(retry).not.toHaveBeenCalled();
   await agent.continue();
   expect(reads).toHaveLength(19);
   expect(requests).toHaveLength(3);

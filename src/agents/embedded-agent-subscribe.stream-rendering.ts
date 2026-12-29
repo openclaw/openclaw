@@ -5,6 +5,7 @@ import {
   createInlineCodeState,
 } from "../../packages/markdown-core/src/code-spans.js";
 import type { FenceScanState } from "../../packages/markdown-core/src/fences.js";
+import { selectFinalText } from "../../packages/markdown-core/src/final-tags.js";
 import { parseReasoningTagAt } from "../../packages/markdown-core/src/reasoning-tag-parser.js";
 import {
   addReplyPayloadMediaFailures,
@@ -278,34 +279,11 @@ export function createStreamRendering({
       return stripFinalTagsOutsideCodeSpans(processed, finalCodeSpans.isInside);
     }
 
-    let result = "";
-    let lastFinalIndex = 0;
-    let inFinal = stateLocal.final;
-    let everInFinal = stateLocal.final;
-
-    for (const match of findFinalTagMatches(processed)) {
-      const idx = match.index;
-      if (finalCodeSpans.isInside(idx)) {
-        continue;
-      }
-      const isClose = match.isClose;
-      const isSelfClosing = match.isSelfClosing;
-
-      if (inFinal && (isSelfClosing || isClose)) {
-        result += processed.slice(lastFinalIndex, idx);
-        inFinal = false;
-      } else if (!inFinal && (isSelfClosing || !isClose)) {
-        inFinal = true;
-        everInFinal = true;
-      } else {
-        continue;
-      }
-      lastFinalIndex = idx + match.text.length;
-    }
-
-    if (inFinal) {
-      result += processed.slice(lastFinalIndex);
-    }
+    const { result, inFinal, everInFinal } = selectFinalText(
+      processed,
+      stateLocal.final,
+      finalCodeSpans.isInside,
+    );
     stateLocal.final = inFinal;
 
     if (!everInFinal) {

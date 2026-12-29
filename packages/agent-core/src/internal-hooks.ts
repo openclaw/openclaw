@@ -49,6 +49,7 @@ type InternalToolRepeatPolicy = {
   enabled: boolean;
   state?: AgentLoopConfig["toolRepeatState"];
   resumeInput?: boolean;
+  enforceFinalTag?: boolean;
   recoveryAttempts?: number;
   onVerdict?: NonNullable<AgentLoopConfig["onToolRepeat"]>;
 };

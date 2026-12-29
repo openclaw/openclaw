@@ -1,5 +1,9 @@
 import { skipWhitespace } from "../../tool-call-repair/src/grammar.js";
-import { findMarkdownCodeRegions as findCodeRegions } from "./markdown-code-regions.js";
+import {
+  findMarkdownCodeRegions as findCodeRegions,
+  findMarkdownCodeSpans,
+} from "./markdown-code-regions.js";
+import { isInsideCode } from "./reasoning-tag-syntax.js";
 
 type FinalTagMatch = {
   index: number;
@@ -69,6 +73,51 @@ export function findFinalTagMatches(text: string): FinalTagMatch[] {
     });
   }
   return matches;
+}
+
+export function selectFinalText(
+  processed: string,
+  initiallyInFinal: boolean,
+  isInside: (index: number) => boolean,
+) {
+  let inFinal = initiallyInFinal;
+  let result = "";
+  let lastFinalIndex = 0;
+  let everInFinal = inFinal;
+
+  for (const match of findFinalTagMatches(processed)) {
+    const idx = match.index;
+    if (isInside(idx)) {
+      continue;
+    }
+    const isClose = match.isClose;
+    const isSelfClosing = match.isSelfClosing;
+
+    if (inFinal && (isSelfClosing || isClose)) {
+      result += processed.slice(lastFinalIndex, idx);
+      inFinal = false;
+    } else if (!inFinal && (isSelfClosing || !isClose)) {
+      inFinal = true;
+      everInFinal = true;
+    } else {
+      continue;
+    }
+    lastFinalIndex = idx + match.text.length;
+  }
+
+  if (inFinal) {
+    result += processed.slice(lastFinalIndex);
+  }
+  return { result, inFinal, everInFinal };
+}
+
+export function visibleFinalText(text: string, enforceFinalTag: boolean): string {
+  if (!enforceFinalTag) {
+    return stripFinalTags(text);
+  }
+  const spans = findMarkdownCodeSpans(text);
+  const { result } = selectFinalText(text, false, (index) => isInsideCode(index, spans));
+  return stripFinalTags(result);
 }
 
 export function stripFinalTags(

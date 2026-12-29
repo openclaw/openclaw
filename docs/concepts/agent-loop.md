@@ -120,6 +120,8 @@ fragment once, in order. Don't send each fragment as a reply.
   publishing: a pause, error, cancellation, or deliberate `NO_REPLY` is not a
   visible answer. A draft with `endTurn: false` stays unfinished even if
   `openclawToolTurnEnded: true` means a terminal tool prevents resuming it.
+  Resume a paused recovery on the same agent. A copied transcript alone
+  cannot restore the blocked calls or the remaining attempt budget.
 
 For example, a lookup can save “Checking” and later return “Counter B is open.”
 Show only the latter as the answer. For Gateway runs, use `agent.wait`'s

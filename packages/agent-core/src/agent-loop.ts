@@ -97,6 +97,15 @@ export async function runAgentLoop(
 ): Promise<AgentMessage[]> {
   const newMessages: AgentMessage[] = [];
   const repeatState = config.toolRepeatState ?? createToolRepeatState();
+  const tail = context.messages.at(-1);
+  if (
+    !prompts.length &&
+    tail?.role === "assistant" &&
+    tail.openclawRecoveryPending &&
+    !repeatState.recovery
+  ) {
+    throw new TranscriptNotContinuableError(tail.role);
+  }
   const state = { context: { ...context, messages: [...context.messages] } };
   const promptContext = prompts.filter(isOpenClawSystemUpdateMessage);
   const inputPrompts = prompts.filter((message) => !isOpenClawSystemUpdateMessage(message));
@@ -139,7 +148,10 @@ export async function runAgentLoopContinue(
   if (!lastMessage) {
     throw new Error("Cannot continue: no messages in context");
   }
-  if (lastMessage.role === "assistant" && !canResumeSplitAnswer(lastMessage)) {
+  if (
+    lastMessage.role === "assistant" &&
+    !canResumeSplitAnswer(lastMessage, Boolean(config.toolRepeatState?.recovery))
+  ) {
     throw new TranscriptNotContinuableError(lastMessage.role);
   }
   return runAgentLoop([], context, config, emit, signal, streamFn, runtime);
@@ -388,6 +400,7 @@ async function runLoop(
             ...message,
             stopReason: recovering ? "toolUse" : message.stopReason,
             endTurn: false,
+            ...(toolRepeatState.recovery ? { openclawRecoveryPending: true as const } : {}),
           };
         } else if (message.endTurn === false) {
           message = { ...message, openclawToolTurnEnded: true };

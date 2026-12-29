@@ -7,12 +7,19 @@ import type { AgentEvent, AgentMessage } from "./types.js";
 export function canResumeSplitAnswer(
   message: Pick<
     AssistantMessage,
-    "stopReason" | "endTurn" | "openclawSplitAnswer" | "openclawToolTurnEnded" | "content"
+    | "stopReason"
+    | "endTurn"
+    | "openclawSplitAnswer"
+    | "openclawToolTurnEnded"
+    | "openclawRecoveryPending"
+    | "content"
   >,
+  hasRecoveryState: boolean,
 ): boolean {
   return (
     isPendingSplitAnswer(message) &&
     !message.openclawToolTurnEnded &&
+    (!message.openclawRecoveryPending || hasRecoveryState) &&
     message.endTurn === false &&
     !message.content.some((item) => item.type === "toolCall")
   );

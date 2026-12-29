@@ -312,11 +312,14 @@ describe("prepareEmbeddedAttemptAgentSession", () => {
             },
           },
           toolRepeatScope: work,
+          enforceFinalTag: true,
           replayCurrentTranscript: resumed && mode !== "internal" ? (true as const) : undefined,
           skipPreparedUserTurnMessage: resumed && mode === "internal",
         };
         await prepareEmbeddedAttemptAgentSession({ ...input, attempt: preparedAttempt });
-        return hoisted.createAgentSession.mock.lastCall?.[0].toolRepeatPolicy;
+        const policy = hoisted.createAgentSession.mock.lastCall?.[0].toolRepeatPolicy;
+        expect(policy?.enforceFinalTag).toBe(true);
+        return policy;
       };
       const first = captureAgent(tools, {
         streamFn: createTurnSequenceStream(

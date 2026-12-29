@@ -95,7 +95,7 @@ export function hasTerminalToolOutput(batches: readonly ExecutedToolCallBatch[])
 }
 
 export function combineExecutedToolBatches(
-  config: Pick<AgentLoopConfig, "completesToolTurn" | "toolRepeatState">,
+  config: Pick<AgentLoopConfig, "completesToolTurn" | "toolRepeatState" | "enforceFinalTag">,
   message: AssistantMessage,
   batches: readonly ExecutedToolCallBatch[],
 ): ExecutedToolCallBatch {
@@ -130,7 +130,7 @@ export function combineExecutedToolBatches(
       completesToolTurn ||
       message.stopReason === "error" ||
       message.stopReason === "aborted" ||
-      hasFinalAnswerAfterToolCalls(message)
+      hasFinalAnswerAfterToolCalls(message, config.enforceFinalTag)
     ) {
       terminate = true;
       repeatStop = undefined;

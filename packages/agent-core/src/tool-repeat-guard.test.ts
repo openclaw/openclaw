@@ -605,6 +605,7 @@ describe("agent loop repeat guard", () => {
     { body: "<think>Checking.</think><FINAL>[[reply_to_current]]</FINAL>", recover: true },
     { body: '<final lang="en">[[reply_to:42]]</final>', recover: true },
     { body: "<final>NO_REPLY</final>", recover: false },
+    { body: "Counter B. <final>[[reply_to_current]]</final>", recover: false },
     { body: "`<final>[[reply_to_current]]</final>`", recover: false },
     { body: "[[reply_to:42]] [[audio_as_voice]]", recover: true },
     { body: "<think>Checking.</think>[[reply_to_current]]", recover: true },

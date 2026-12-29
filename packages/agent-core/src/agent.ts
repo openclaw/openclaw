@@ -339,12 +339,11 @@ export class Agent {
       throw new Error("No messages to continue from");
     }
 
-    const pendingRecovery = (this.toolRepeatState ?? getInternalToolRepeatPolicy(this)?.state)
-      ?.recovery?.pendingGuidance;
+    const recovery = (this.toolRepeatState ?? getInternalToolRepeatPolicy(this)?.state)?.recovery;
     if (
       lastMessage.role === "assistant" ||
       lastMessage.role === "toolResult" ||
-      (pendingRecovery && isOpenClawSystemUpdateMessage(lastMessage))
+      (recovery?.pendingGuidance && isOpenClawSystemUpdateMessage(lastMessage))
     ) {
       const queuedSteering = this.steeringQueue.drain();
       if (queuedSteering.length > 0) {
@@ -363,7 +362,7 @@ export class Agent {
       lastMessage.role === "assistant" &&
       lastMessage.stopReason !== "error" &&
       lastMessage.stopReason !== "aborted" &&
-      !canResumeSplitAnswer(lastMessage)
+      !canResumeSplitAnswer(lastMessage, Boolean(recovery))
     ) {
       throw new TranscriptNotContinuableError(lastMessage.role);
     }
@@ -483,6 +482,7 @@ export class Agent {
       beforeToolCall: this.beforeToolCall,
       toolRepeatGuard: repeat?.enabled,
       toolRepeatRecoveryAttempts: repeat?.recoveryAttempts,
+      enforceFinalTag: repeat?.enforceFinalTag,
       resumeToolRepeatInput: resumeInput,
       onToolRepeat: repeat?.onVerdict,
       completesToolTurn: getInternalToolTurnCompletion(this),

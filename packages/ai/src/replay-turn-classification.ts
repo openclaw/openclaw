@@ -4,7 +4,7 @@ import {
   type Context,
 } from "@openclaw/llm-core/types";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { stripFinalTags } from "../../markdown-core/src/final-tags.js";
+import { visibleFinalText } from "../../markdown-core/src/final-tags.js";
 import { leadingDeliveryDirectiveEnd } from "../../markdown-core/src/inline-reply-tags.js";
 import { stripReasoningTagsFromMarkdown } from "../../markdown-core/src/reasoning-tags-batch.js";
 import { readAnthropicProgressUpdateSignature } from "./providers/anthropic-progress-update.js";
@@ -113,6 +113,7 @@ export function hasUnphasedAnswerBesideCommentary(message: AssistantMessage): bo
 
 export function finalAnswerPhaseAfterToolCalls(
   message: Pick<AssistantMessage, "content" | "stopReason" | "endTurn">,
+  enforceFinalTag = false,
 ): "final_answer" | "unphased" | undefined {
   if (
     message.endTurn === false ||
@@ -138,17 +139,23 @@ export function finalAnswerPhaseAfterToolCalls(
     answer += block.text;
   }
   const visible = answer.includes("<")
-    ? stripFinalTags(stripReasoningTagsFromMarkdown(answer, { mode: "strict", scope: "all" }))
-    : answer;
+    ? visibleFinalText(
+        stripReasoningTagsFromMarkdown(answer, { mode: "strict", scope: "all" }),
+        enforceFinalTag,
+      )
+    : enforceFinalTag
+      ? ""
+      : answer;
   const start = visible.includes("[[") ? leadingDeliveryDirectiveEnd(visible, undefined, true) : 0;
   return visible.slice(start).trim() ? (marked ? "final_answer" : "unphased") : undefined;
 }
 
 export function hasFinalAnswerAfterToolCalls(
   message: Pick<AssistantMessage, "content" | "stopReason" | "endTurn" | "openclawDelivery">,
+  enforceFinalTag = false,
 ): boolean {
   return (
-    finalAnswerPhaseAfterToolCalls(message) !== undefined ||
+    finalAnswerPhaseAfterToolCalls(message, enforceFinalTag) !== undefined ||
     (message.endTurn !== false &&
       (message.stopReason === "stop" || message.stopReason === "toolUse") &&
       message.openclawDelivery?.mediaUrls?.some((url) => url.trim().length > 0) === true)
