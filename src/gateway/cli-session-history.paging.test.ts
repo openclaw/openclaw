@@ -967,3 +967,68 @@ describe.each([
     });
   });
 });
+
+it("expands an incognito stopped reply with no covering native text without a full build", async () => {
+  await withPagingHistory("cli-stopped-uncovered", async (fixture) => {
+    const { scope, entry, readers, filePath, homeDir } = fixture;
+    const question = local("question", null, "Which customer ordered most?", 1_000, "user");
+    const stopped = local("stopped", "question", "Checking orders.", 5_000);
+    await fixture.setEvents([
+      {
+        ...question,
+        message: {
+          ...question.message,
+          __openclaw: { id: "question", idempotencyKey: "run-1:user" },
+        },
+      },
+      {
+        ...stopped,
+        message: {
+          ...stopped.message,
+          content: [
+            { type: "text", text: "Checking orders." },
+            { type: "text", text: "[Response interrupted]" },
+          ],
+          openclawDisplayContent: [{ type: "text", text: "Checking orders." }],
+          openclawAbort: { aborted: true, origin: "rpc", runId: "run-1" },
+          idempotencyKey: "run-1:assistant",
+          provider: "openclaw",
+          model: "gateway-injected",
+        },
+      },
+    ]);
+    // The native file has the prompt but no assistant text covering the
+    // stopped reply, so the whole stopped text is what shows.
+    await fs.writeFile(
+      filePath,
+      native("native-question", "Which customer ordered most?", 1_001, "user"),
+    );
+    await fixture.owner.run(fixture.target.database, async () => {
+      const params = {
+        ...historyParams({ scope, entry }, homeDir),
+        entry: { ...entry, incognito: true },
+      };
+      let localPageReads = 0;
+      const countingReaders = {
+        ...readers,
+        readSessionMessagesPageWithStatsAsync: async (
+          ...args: Parameters<typeof readers.readSessionMessagesPageWithStatsAsync>
+        ) => {
+          localPageReads += 1;
+          return readers.readSessionMessagesPageWithStatsAsync(...args);
+        },
+      };
+      const direct = await readChatHistoryMessageFromReaders(
+        { ...params, sessionId: scope.sessionId, messageId: "stopped" },
+        countingReaders,
+      );
+      expect(direct.found).toBe(true);
+      expect(
+        readAssistantDisplayContent(asOptionalRecord(direct.message)).map((block) => block.text),
+      ).toEqual(["Checking orders."]);
+      // The bounded read proves the result on its own; falling back to the
+      // full merged-history build would read more local pages.
+      expect(localPageReads).toBeLessThanOrEqual(1);
+    });
+  });
+});

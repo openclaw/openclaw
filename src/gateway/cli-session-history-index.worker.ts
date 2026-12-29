@@ -211,7 +211,9 @@ export class CliSessionHistoryIndex {
 
   appendLocal(messages: readonly { message: unknown; seq: number }[]): void {
     for (let offset = 0; offset < messages.length; offset += INDEX_INSERT_BATCH_ROWS) {
-      let aggregates: Array<{ id: number; stoppedText: string | null; runId: string | null }> | undefined;
+      let aggregates:
+        | Array<{ id: number; stoppedText: string | null; runId: string | null }>
+        | undefined;
       const rows = messages
         .slice(offset, offset + INDEX_INSERT_BATCH_ROWS)
         .map(({ message, seq }) => {

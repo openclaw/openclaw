@@ -701,8 +701,14 @@ async function readBoundedIncognitoStoppedMessage(
     const row = ordinal === undefined ? undefined : index.rows(ordinal, ordinal + 1)[0];
     const uncovered = row ? index.uncoveredText(row.id) : undefined;
     const record = asOptionalRecord(missing.message);
-    if (uncovered === undefined || !record) {
+    if (!row || !record) {
       return undefined;
+    }
+    // No native text covers this reply, so the bounded read already proves
+    // the full stopped text is what shows, exactly as the full build leaves
+    // it. Falling back would rebuild the whole merged history for nothing.
+    if (uncovered === undefined) {
+      return missing;
     }
     return {
       ...missing,
