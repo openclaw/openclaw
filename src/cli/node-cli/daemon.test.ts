@@ -1210,6 +1210,20 @@ describe("runNodeDaemonInstall", () => {
     { name: "keeps the installed system CA setting", expected: "1" },
     { name: "prefers a system CA setting from the shell", shell: "0", expected: "0" },
     {
+      name: "keeps the saved system CA choice over dotenv on Linux",
+      platform: "linux" as const,
+      installed: "0",
+      fallback: "1",
+      expected: "0",
+    },
+    ...(["darwin", "win32"] as const).map((platform) => ({
+      name: `keeps dotenv before the saved system CA choice on ${platform}`,
+      platform,
+      installed: "0",
+      fallback: "1",
+      expected: "1",
+    })),
+    {
       name: "ignores process-local system CA placeholders from the shell",
       shell: "oc-sent-v2.synthetic-fixture.end",
       expected: "1",
@@ -1252,21 +1266,33 @@ describe("runNodeDaemonInstall", () => {
       fallback: "1\n",
       expected: "1",
     },
-  ])("$name", async ({ shell, fallback, installed = "1", source, expected, expectedSource }) => {
-    mocks.service.isLoaded.mockResolvedValue(true);
-    mocks.service.readCommand.mockResolvedValue({
-      programArguments: [NODE_RUNTIME_PATH, "node", "run"],
-      environment: installed === null ? {} : { NODE_USE_SYSTEM_CA: installed },
-      ...(source ? { environmentValueSources: { NODE_USE_SYSTEM_CA: source } } : {}),
-    });
+  ])(
+    "$name",
+    async ({
+      platform = "linux",
+      shell,
+      fallback,
+      installed = "1",
+      source,
+      expected,
+      expectedSource,
+    }) => {
+      vi.spyOn(process, "platform", "get").mockReturnValue(platform);
+      mocks.service.isLoaded.mockResolvedValue(true);
+      mocks.service.readCommand.mockResolvedValue({
+        programArguments: [NODE_RUNTIME_PATH, "node", "run"],
+        environment: installed === null ? {} : { NODE_USE_SYSTEM_CA: installed },
+        ...(source ? { environmentValueSources: { NODE_USE_SYSTEM_CA: source } } : {}),
+      });
 
-    await withEnvAsync({ NODE_USE_SYSTEM_CA: shell ?? fallback }, () =>
-      runNodeDaemonInstall({ force: true, shellUseSystemCa: shell }),
-    );
+      await withEnvAsync({ NODE_USE_SYSTEM_CA: shell ?? fallback }, () =>
+        runNodeDaemonInstall({ force: true, shellUseSystemCa: shell }),
+      );
 
-    expect(installedPlan().environment?.NODE_USE_SYSTEM_CA).toBe(expected);
-    expect(installedPlan().environmentValueSources?.NODE_USE_SYSTEM_CA).toBe(expectedSource);
-  });
+      expect(installedPlan().environment?.NODE_USE_SYSTEM_CA).toBe(expected);
+      expect(installedPlan().environmentValueSources?.NODE_USE_SYSTEM_CA).toBe(expectedSource);
+    },
+  );
 
   it.each<{
     name: string;
