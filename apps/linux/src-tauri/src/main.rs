@@ -466,23 +466,26 @@ impl NavigationState {
         current: &Url,
         recovery: &Url,
         settings: &Url,
-        present: impl FnOnce() -> Result<bool, String>,
+        present: impl FnOnce(&Url) -> Result<bool, String>,
     ) -> Result<bool, String> {
         // An SSH retry can update the transport status without restoring the
         // document. Check the committed page and its recovery URL instead.
         if !self.remote_presentation_is_current() {
             return Ok(false);
         }
-        let recovering = match &self.settings_return {
-            None => current == recovery,
+        let fallback = match &self.settings_return {
+            None if current == recovery => recovery,
             // Edit connection opens in place. The tray opens a separate Settings page.
-            Some(previous) => {
-                (current == recovery || current == settings)
+            Some(previous)
+                if (current == recovery || current == settings)
                     && previous.generation == self.watch_generation
-                    && matches!(&previous.target, SettingsReturnTarget::Local(url) if url == recovery)
+                    && matches!(&previous.target, SettingsReturnTarget::Local(url) if url == recovery) =>
+            {
+                settings
             }
+            _ => return Ok(false),
         };
-        if !recovering || !present()? {
+        if !present(fallback)? {
             return Ok(false);
         }
         self.finish_settings_handoff();
@@ -879,7 +882,7 @@ impl DesktopState {
                                 &url,
                                 &self.local_url("remoteError"),
                                 &self.local_url("connectionSettings"),
-                                || windows.restore_remote_main(app, &client),
+                                |fallback| windows.restore_remote_main(app, &client, fallback),
                             )? {
                                 return Ok(true);
                             }
@@ -2381,11 +2384,18 @@ mod navigation_tests {
             }
             let current = if back { &recovery } else { &settings };
             assert!(!navigation
-                .reopen_failed_remote(current, &recovery, &settings, || Ok(false))
+                .reopen_failed_remote(current, &recovery, &settings, |_| Ok(false))
                 .unwrap());
+            assert_eq!(
+                navigation.reopen_failed_remote(current, &recovery, &settings, |fallback| {
+                    assert_eq!(fallback, current);
+                    Err("window creation failed".into())
+                }),
+                Err("window creation failed".into())
+            );
             assert_eq!(navigation.settings_detail().as_deref(), Some("load failed"));
             assert!(navigation
-                .reopen_failed_remote(current, &recovery, &settings, || Ok(true))
+                .reopen_failed_remote(current, &recovery, &settings, |_| Ok(true))
                 .unwrap());
             assert!(navigation.settings_return.is_none());
             assert_eq!(
@@ -2409,7 +2419,7 @@ mod navigation_tests {
         use super::{
             gateway_profiles::GatewayProfiles, gateway_windows::GatewayWindows, DesktopState,
         };
-        use tauri::{webview::WebviewBuilder, LogicalPosition, WebviewUrl};
+        use tauri::Manager;
 
         // Tauri skips a bare about:blank navigation. Give both views the
         // same local URL so only the actual WebKit instance distinguishes them.
@@ -2425,23 +2435,21 @@ mod navigation_tests {
         let app = tauri::Builder::default()
             .any_thread()
             .manage(queue)
+            .manage(state.clone())
+            .manage(super::native_browser::NativeBrowserState::default())
+            .manage(super::native_browser_bridge::NativeBrowserBridgeState::default())
             .manage(GatewayWindows::new(std::sync::Arc::new(
                 GatewayProfiles::new("settings-test"),
             )))
             .build(tauri::generate_context!())
             .unwrap();
-        let window = tauri::WindowBuilder::new(&app, "main")
+        let _window = tauri::WindowBuilder::new(&app, "main")
             .visible(false)
             .build()
             .unwrap();
         let attach = || {
-            let view = window
-                .add_child(
-                    WebviewBuilder::new("main", WebviewUrl::External(url.clone())),
-                    LogicalPosition::new(0, 0),
-                    window.inner_size().unwrap(),
-                )
-                .unwrap();
+            super::restore_recovery_page(app.handle(), &url).unwrap();
+            let view = app.get_webview("main").unwrap();
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
             while view.url().ok().as_ref() != Some(&url) {
                 assert!(
@@ -2493,7 +2501,7 @@ mod navigation_tests {
         // The SSH retry completed on the same route while the editor stayed open.
         navigation.remote_snapshot = Some(GatewaySnapshot::remote_opening());
         assert!(navigation
-            .reopen_failed_remote(&settings, &recovery, &settings, || Ok(true))
+            .reopen_failed_remote(&settings, &recovery, &settings, |_| Ok(true))
             .unwrap());
         assert!(navigation.settings_return.is_none());
     }
@@ -2519,10 +2527,13 @@ mod navigation_tests {
         for current in [&recovery, &settings] {
             navigation.begin_settings(2, target.clone()).unwrap();
             assert!(!navigation
-                .reopen_failed_remote(&dashboard, &recovery, &settings, || unreachable!())
+                .reopen_failed_remote(&dashboard, &recovery, &settings, |_| unreachable!())
                 .unwrap());
             assert!(navigation
-                .reopen_failed_remote(current, &recovery, &settings, || Ok(true))
+                .reopen_failed_remote(current, &recovery, &settings, |fallback| {
+                    assert_eq!(fallback, &settings);
+                    Ok(true)
+                })
                 .unwrap());
         }
         assert_eq!(
@@ -2559,7 +2570,7 @@ mod navigation_tests {
         queue.invalidate_recovery();
         let save = queue.current_selection();
         assert!(navigation
-            .reopen_failed_remote(&settings, &recovery, &settings, || Ok(true))
+            .reopen_failed_remote(&settings, &recovery, &settings, |_| Ok(true))
             .unwrap());
         assert!(navigation.remote_page_is_current(generation));
         assert!(navigation.preparation_is_current(generation, queue.current_selection()));
@@ -2603,12 +2614,12 @@ mod navigation_tests {
             navigation.begin_settings(3, target.clone()).unwrap();
             navigation.remote_snapshot = Some(GatewaySnapshot::remote_error("connection lost"));
             assert!(!navigation
-                .reopen_failed_remote(&settings, &recovery, &settings, || unreachable!())
+                .reopen_failed_remote(&settings, &recovery, &settings, |_| unreachable!())
                 .unwrap());
             assert_eq!(navigation.settings_return.as_ref().unwrap().target, target);
             navigation.select_remote();
             assert!(!navigation
-                .reopen_failed_remote(&recovery, &recovery, &settings, || unreachable!())
+                .reopen_failed_remote(&recovery, &recovery, &settings, |_| unreachable!())
                 .unwrap());
         }
     }
@@ -3512,6 +3523,20 @@ pub(crate) fn replace_dashboard_webview(
         None,
         Some(target),
     )
+}
+
+#[cfg(target_os = "linux")]
+fn restore_recovery_page(app: &AppHandle, fallback: &Url) -> Result<(), String> {
+    // Registration can fail after closing the old WebView. Keep an existing
+    // editor intact, or discard the partial route and recreate the local page.
+    app.state::<native_browser_bridge::NativeBrowserBridgeState>()
+        .clear(app);
+    if app.get_webview("main").is_none() {
+        app.state::<gateway_windows::GatewayWindows>()
+            .closed(app, "main");
+        replace_main_webview(app, fallback.clone(), None, None)?;
+    }
+    Ok(())
 }
 
 fn replace_main_webview(

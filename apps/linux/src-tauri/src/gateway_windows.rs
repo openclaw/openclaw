@@ -1034,13 +1034,14 @@ impl Routing {
     }
 
     fn returning_from_editor(&self, url: &Url) -> bool {
-        self.windows.get("main").is_some_and(|route| {
-            route.target != PRIMARY
-                && route.pending.as_ref().is_some_and(|pending| {
-                    pending.intent.target == route.target
-                        && pending.intent.source_url.as_ref() == Some(url)
-                })
-        })
+        // Both a saved return and a Primary auth refresh can replace the
+        // editor asynchronously. Only the current source reservation counts.
+        self.windows
+            .get("main")
+            .and_then(|route| route.pending.as_ref())
+            .is_some_and(|pending| {
+                pending.intent.source_url.as_ref() == Some(url) && self.current(&pending.intent)
+            })
     }
 
     fn source_current(&self, source: &DocumentAuthority) -> bool {
@@ -1495,7 +1496,7 @@ impl GatewayWindows {
         }
         if routing.returning_from_editor(url) {
             return Err(
-                "Returning to the saved Gateway. Reopen Connection Settings to edit it.".into(),
+                "Returning to the dashboard. Reopen Connection Settings to edit it.".into(),
             );
         }
         Ok(())
@@ -1506,6 +1507,7 @@ impl GatewayWindows {
         &self,
         app: &AppHandle,
         client: &crate::gateway_ws::GatewayClient,
+        fallback: &Url,
     ) -> Result<bool, String> {
         let route = {
             let state = self.routing.lock().map_err(|_| STALE)?;
@@ -1514,7 +1516,12 @@ impl GatewayWindows {
             }
             state.primary_route(Some(client))?
         };
-        replace_document(app, "main", PRIMARY, route)?;
+        if let Err(error) = replace_document(app, "main", PRIMARY, route) {
+            crate::restore_recovery_page(app, fallback).map_err(|recovery| {
+                format!("{error} Could not restore the recovery page: {recovery}")
+            })?;
+            return Err(error);
+        }
         Ok(true)
     }
 
@@ -4051,7 +4058,9 @@ mod tests {
         assert_eq!(replacement.source_url, Some(settings.clone()));
         assert_eq!(replacement.navigation_url, Some(destination));
         assert!(state.current(&replacement));
+        assert!(state.returning_from_editor(&settings));
         assert!(state.document_navigation("main", "main", &settings));
+        assert!(!state.returning_from_editor(&settings));
         assert!(
             !state.current(&replacement),
             "a newer settings navigation wins over the deferred return"
