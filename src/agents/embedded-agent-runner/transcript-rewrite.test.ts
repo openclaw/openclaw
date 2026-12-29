@@ -923,9 +923,10 @@ describe("rewriteTranscriptEntriesInSessionManager", () => {
     const bounded = await SessionManager.openAsync(target, directory, limits);
     expect(bounded.getEntry(ids[2]!)).toBeUndefined();
     const pending = bounded.getEntry(ids[1]!);
-    if (pending?.type === "message") {
-      Object.assign(pending.message, { content: "edited in memory" });
+    if (pending?.type !== "message") {
+      throw new Error("missing loaded background result");
     }
+    Object.assign(pending.message, { content: "edited in memory" });
     const loaded = structuredClone(bounded.getEntries());
     const replacements = full
       .getBranch()

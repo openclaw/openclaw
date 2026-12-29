@@ -158,7 +158,10 @@ export async function rewriteTranscriptEntriesInSessionManager(params: {
     return unchangedRewrite("no changed matching message entries");
   }
 
-  const rewrite = await params.sessionManager[sessionManagerPrepareRewrite](source);
+  const rewrite =
+    source === params.sessionManager
+      ? await params.sessionManager.prepareTranscriptRewriteAsync()
+      : await params.sessionManager[sessionManagerPrepareRewrite](source);
   const rewriteManager = rewrite.sessionManager;
   const branch = rewriteManager[sessionManagerReadTranscriptBranch]();
   if (
