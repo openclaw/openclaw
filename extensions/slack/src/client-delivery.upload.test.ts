@@ -1,20 +1,25 @@
 import assert from "node:assert/strict";
 import type { WebClient } from "@slack/web-api";
+import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import type { WebMediaResult } from "openclaw/plugin-sdk/web-media";
 import { afterEach, expect, it, vi } from "vitest";
 
 const { loadMedia, guardedFetch } = vi.hoisted(() => ({
-  loadMedia: vi.fn<() => Promise<WebMediaResult>>(),
+  loadMedia: vi.fn<typeof import("openclaw/plugin-sdk/outbound-media").loadOutboundMediaFromUrl>(),
   guardedFetch: vi.fn<typeof import("openclaw/plugin-sdk/ssrf-runtime").fetchWithSsrFGuard>(),
 }));
 
-// mock-isolation: Synthetic media bytes avoid filesystem/network I/O during upload custody checks.
-vi.mock("openclaw/plugin-sdk/outbound-media", () => ({ loadOutboundMediaFromUrl: loadMedia }));
+vi.mock("openclaw/plugin-sdk/outbound-media", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/outbound-media")>()),
+  loadOutboundMediaFromUrl: loadMedia,
+}));
 // mock-isolation: Controlled HTTP settlement exercises upload authority without real requests.
 vi.mock("openclaw/plugin-sdk/ssrf-runtime", () => ({ fetchWithSsrFGuard: guardedFetch }));
 
 const { uploadSlackFile } = await import("./client-delivery.js");
+const { loadOutboundMediaFromUrl } = await vi.importActual<
+  typeof import("openclaw/plugin-sdk/outbound-media")
+>("openclaw/plugin-sdk/outbound-media");
 
 const uploadUrl = { ok: true, upload_url: "https://files.slack.com/upload", file_id: "F123" };
 function uploadClient(getUploadURLExternal = vi.fn(async () => uploadUrl)) {
@@ -56,6 +61,66 @@ it.each(["image/png", undefined])("preserves upload bytes and MIME %s", async (c
   expect(Buffer.from(await request!.arrayBuffer())).toEqual(expectedBytes);
   expect(request!.headers.get("content-type")).toBe(contentType ?? null);
   expect(completeUploadExternal).toHaveBeenCalledOnce();
+});
+
+it.each([
+  { code: "too-large", optimizeImages: true },
+  { code: "max_bytes", optimizeImages: false },
+])(
+  "marks HTTP media $code as permanent before any Slack effect",
+  async ({ code, optimizeImages }) => {
+    const mediaUrl = "https://example.com/generated-video.mp4";
+    const fetchMedia = vi.fn(
+      async () =>
+        new Response(new Uint8Array(5), {
+          headers: { "content-type": "video/mp4", "content-length": "5" },
+        }),
+    );
+    loadMedia.mockImplementation((url, options) =>
+      loadOutboundMediaFromUrl(url, { ...options, fetchImpl: fetchMedia }),
+    );
+    const { client, getUploadURLExternal, completeUploadExternal } = uploadClient();
+    const onPlatformSendDispatch = vi.fn();
+
+    const error = await uploadSlackFile({
+      client,
+      channelId: "C123",
+      mediaUrl,
+      maxBytes: 4,
+      optimizeImages,
+      onPlatformSendDispatch,
+    }).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(PlatformMessageNotDispatchedError);
+    expect(error).toMatchObject({ retryable: false, cause: { code } });
+    expect(fetchMedia).toHaveBeenCalledExactlyOnceWith(mediaUrl, expect.anything());
+    expect(getUploadURLExternal).not.toHaveBeenCalled();
+    expect(guardedFetch).not.toHaveBeenCalled();
+    expect(onPlatformSendDispatch).not.toHaveBeenCalled();
+    expect(completeUploadExternal).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  Object.assign(new Error("connection reset"), { code: "ECONNRESET" }),
+  new Error("Media exceeds an unknown limit"),
+])("preserves unclassified media load error: %s", async (error) => {
+  loadMedia.mockRejectedValue(error);
+  const { client, getUploadURLExternal, completeUploadExternal } = uploadClient();
+  const onPlatformSendDispatch = vi.fn();
+
+  await expect(
+    uploadSlackFile({
+      client,
+      channelId: "C123",
+      mediaUrl: "https://example.com/generated-video.mp4",
+      onPlatformSendDispatch,
+    }),
+  ).rejects.toBe(error);
+  expect(getUploadURLExternal).not.toHaveBeenCalled();
+  expect(guardedFetch).not.toHaveBeenCalled();
+  expect(onPlatformSendDispatch).not.toHaveBeenCalled();
+  expect(completeUploadExternal).not.toHaveBeenCalled();
 });
 
 it("revalidates authority at the external upload request boundary", async () => {

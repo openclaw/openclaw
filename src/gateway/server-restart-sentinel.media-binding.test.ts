@@ -5,11 +5,13 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import MarkdownIt from "markdown-it";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
+import type { AgentGeneratedAttachment } from "../agents/generated-attachments.js";
 import { resetGeneratedMediaTaskActivityForTests } from "../agents/media-generation-activity.test-support.js";
 import {
   setSubagentAnnounceDeliveryDepsForTest,
   type SubagentAnnounceDeliveryTestDeps,
 } from "../agents/subagents/announce/subagent-announce-overrides.test-support.js";
+import { extractStoredAssistantText } from "../agents/tools/chat-history-text.js";
 import * as background from "../agents/tools/media-generate-background-shared.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import * as messageRuntime from "../channels/message/runtime.js";
@@ -125,13 +127,13 @@ async function createMediaFixture(
   const attachments = [
     { type: kind, path: mediaPath, mimeType: kind === "video" ? "video/mp4" : "image/png" },
   ];
-  const wake = () =>
+  const wake = (additionalAttachments: AgentGeneratedAttachment[] = []) =>
     lifecycle.wakeTaskCompletion({
       handle,
       status: "ok",
       statusLabel: "completed",
       result: "generated lighthouse",
-      attachments,
+      attachments: [...attachments, ...additionalAttachments],
     });
   return {
     state,
@@ -209,17 +211,24 @@ describe("original requester media handoff", () => {
             bytes,
           );
           await fs.writeFile(mediaPath, bytes);
+          const additionalAttachments: AgentGeneratedAttachment[] = rejected
+            ? [
+                {
+                  type: "video",
+                  url: "https://example.test/video.mp4?api_key=synthetic-private-key",
+                },
+              ]
+            : [];
           await withPluginRuntimeRegistryScope(registry, async () => {
-            expect(await wake()).toEqual({ status: "queued" });
+            expect(await wake(additionalAttachments)).toEqual({ status: "queued" });
             const [entry] = await pending();
             assert(entry, "Expected queued video completion");
-            for (let retry = 0; retry < 7; retry += 1) {
-              await drain(entry.id);
-            }
+            await drain(entry.id);
             expect(await pending()).toEqual([]);
+            await drain(entry.id);
             expect.soft(attempt).toHaveBeenCalledOnce();
             expect(received).toEqual(rejected ? [] : [bytes.length]);
-            expect(await wake()).toEqual({ status: "delivered" });
+            expect(await wake(additionalAttachments)).toEqual({ status: "delivered" });
             expect(callGateway).toHaveBeenCalledOnce();
             const request = callGateway.mock.calls[0]?.[0];
             expect(request).toMatchObject({
@@ -235,11 +244,20 @@ describe("original requester media handoff", () => {
               },
             });
             if (rejected) {
-              expect(
-                JSON.stringify(
-                  await loadTranscriptEvents({ ...scope, sessionId: original.sessionId }),
-                ),
-              ).toContain("too-large");
+              const events = await loadTranscriptEvents({
+                ...scope,
+                sessionId: original.sessionId,
+              });
+              const notice = events
+                .map((event) => asOptionalRecord(asOptionalRecord(event)?.message))
+                .find(
+                  (message) =>
+                    message?.idempotencyKey === `${entry.id}:generated-media-upload-failure`,
+                );
+              const visibleText = extractStoredAssistantText(notice);
+              expect(visibleText).toContain("too-large");
+              expect(visibleText).not.toContain(mediaPath);
+              expect(visibleText).not.toContain("synthetic-private-key");
               expect(JSON.stringify(request)).toContain("automatic media delivery failed");
               expect(JSON.stringify(request)).toContain("too-large");
               expect(JSON.stringify(request)).not.toContain("The host sends its files");

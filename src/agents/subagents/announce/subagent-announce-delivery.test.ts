@@ -1219,6 +1219,11 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
       expect(sendMessage).not.toHaveBeenCalled();
       if (status !== "unavailable") {
         expect(sessionDeliveryQueueMocks.scheduleSessionDelivery).not.toHaveBeenCalled();
+        expectGatewayAgentParams(callGateway, {
+          internalEvents: [
+            expect.objectContaining({ mediaUrls: undefined, attachments: undefined }),
+          ],
+        });
       }
     },
   );

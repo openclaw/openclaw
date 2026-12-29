@@ -457,8 +457,8 @@ export async function deliverQueuedGeneratedMediaCompletion(params: {
         if (
           result.status === "failed" &&
           !durableMessageBatchMayHaveReachedRecipient(result) &&
-          collectErrorGraphCandidates(result.error, readErrorCauses).some(
-            (error) => extractErrorCode(error) === "too-large",
+          collectErrorGraphCandidates(result.error, readErrorCauses).some((error) =>
+            ["too-large", "max_bytes"].includes(extractErrorCode(error) ?? ""),
           )
         ) {
           const reason = formatErrorMessageWithCode(result.error);
@@ -471,7 +471,11 @@ export async function deliverQueuedGeneratedMediaCompletion(params: {
               binding?.lifecycleRevision ?? sessionEntry?.lifecycleRevision ?? null,
             assertCurrent: assertRequesterAdmissionCurrent,
             idempotencyKey: `${entry.id}:generated-media-upload-failure`,
-            text: `Generated media could not be uploaded: ${reason}\nThe generated files are retained for recovery.`,
+            text: [
+              `A generated file is too large to send to ${route.channel === "slack" ? "Slack" : "this chat"}. Ask me to make a smaller copy or share it another way.`,
+              "I still have the original files for this request.",
+              `Upload details: ${reason}`,
+            ].join("\n\n"),
           });
           if (!appended.ok) {
             throw new Error(`Could not report generated-media upload failure: ${appended.reason}`);
