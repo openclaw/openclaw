@@ -42,6 +42,7 @@ import {
   isRpcSourceRegistered,
   updateRpcSourceSessionId,
 } from "../../sessions/session-controller.rpc-sources.js";
+import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createChatAbortOps } from "../chat-abort-ops.js";
 import { abortChatRunById, registerChatAbortController } from "../chat-abort.js";
@@ -343,6 +344,12 @@ export async function prepareAgentRunDispatch(
           : {}),
         replyOwnedByPeerSession,
         lifecycleGeneration: params.lifecycleGeneration,
+        ...(params.client?.internal?.agentRunTracking === "native_subagent" &&
+        !params.request.deliver &&
+        params.request.sessionEffects !== "visible" &&
+        isSubagentSessionKey(params.resolvedSessionKey)
+          ? { hiddenHelper: true }
+          : {}),
       });
       admittedRunContext = getAgentRunContext(params.runId);
     }
