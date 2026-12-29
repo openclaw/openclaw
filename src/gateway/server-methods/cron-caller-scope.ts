@@ -1,3 +1,5 @@
+import { requesterCreatorProfileId } from "../../agents/requester-origin.js";
+import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { sessionCreatorProfileId } from "../../config/sessions/session-entry-provenance.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -307,6 +309,9 @@ export function readCronCallerScope(
         ...(channelRequester ? { channelRequester } : {}),
       }
     : authenticatedRequesterProvenance;
+  const creatorProfileId =
+    grantProvenance?.creatorProfileId ??
+    requesterCreatorProfileId(getGatewayToolCallerIdentity()?.requesterOrigin);
   return {
     kind: "agentTool",
     ...(grantProvenance?.personalProfileId
@@ -330,9 +335,7 @@ export function readCronCallerScope(
     client?.internal?.operatorRunAuthority?.participationCeiling
       ? { personalEditsOnly: true }
       : {}),
-    ...(grantProvenance?.creatorProfileId
-      ? { creatorProfileId: grantProvenance.creatorProfileId }
-      : {}),
+    ...(creatorProfileId ? { creatorProfileId } : {}),
     agentId: normalizeAgentId(identity.agentId),
     sessionKey: identity.sessionKey?.trim() || undefined,
     accountId: normalizeAccountId(identity.turnSourceAccountId),
