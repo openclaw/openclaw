@@ -1,5 +1,3 @@
-import { lstat, realpath } from "node:fs/promises";
-import path from "node:path";
 import { PLUGIN_CAPABILITY_CONSENT_REQUIRED } from "../../packages/gateway-protocol/src/capability-consent-error-details.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { resolveNpmSpecMetadata } from "../infra/install-source-utils.js";
@@ -37,7 +35,6 @@ import type { installPluginFromNpmSpec } from "./install.js";
 import { buildNpmResolutionInstallFields, artifactKey, recordPluginInstall } from "./installs.js";
 import { resolveRetainedManagedNpmInstallPackageInfo } from "./managed-npm-retention.js";
 import { ManagedPluginLifecycleError } from "./management-lifecycle-error.js";
-import { loadPluginManifest } from "./manifest.js";
 import type { PackageManifest } from "./manifest.js";
 import {
   resolveTrustedSourceLinkedOfficialClawHubInstall as resolveOfficialClawHubInstall,
@@ -72,6 +69,7 @@ import {
   reconcileDuplicateNpmPluginAliases,
   stageDuplicateNpmPluginAlias,
 } from "./update-duplicate-aliases.js";
+import { prepareLocalPluginUpdate, type LocalPluginUpdate } from "./update-local.js";
 import { prepareNpmPluginUpdateMetadata } from "./update-npm-metadata.js";
 import { canRetainInstalledNpmPayload } from "./update-retention.js";
 import {
@@ -432,41 +430,24 @@ async function runInstalledPluginUpdate(
       pluginId,
       installPath,
     });
-    if (local) {
-      const source = record.sourcePath;
-      if (
-        !source ||
-        !path.isAbsolute(source) ||
-        !record.installPath ||
-        !extensionsDir ||
-        record.integrity ||
-        record.spec ||
-        params.specOverrides?.[pluginId]
-      ) {
-        recordSkippedOutcome(
-          pluginId,
-          `Review the recorded source and pins for "${pluginId}" before replacing it.`,
-        );
-        continue;
-      }
+    await using localResources = local ? new AsyncDisposableStack() : undefined;
+    let localUpdate: LocalPluginUpdate | undefined;
+    if (localResources) {
       try {
-        const manifest = loadPluginManifest(installPath);
-        const stat = await lstat(source);
-        if (
-          !(await lstat(installPath)).isDirectory() ||
-          !manifest.ok ||
-          manifest.manifest.id !== pluginId ||
-          !currentVersion ||
-          (record.version && record.version !== currentVersion) ||
-          (record.source === "path" ? !stat.isDirectory() : !stat.isFile()) ||
-          (await realpath(source)) === (await realpath(installPath))
-        ) {
-          recordSkippedOutcome(
-            pluginId,
-            `Expected an existing managed copy of "${pluginId}" and its original ${record.source} source. Review the installation.`,
-          );
+        const candidate = await prepareLocalPluginUpdate({
+          pluginId,
+          record,
+          installPath,
+          currentVersion,
+          resources: localResources,
+          specOverride: params.specOverrides?.[pluginId],
+        });
+        if ("skip" in candidate) {
+          recordSkippedOutcome(pluginId, candidate.skip);
           continue;
         }
+        localUpdate = candidate;
+        expectedIntegrity = candidate.integrity;
       } catch (err) {
         recordFailure(pluginId, `Cannot verify the local update for "${pluginId}": ${String(err)}`);
         continue;
@@ -581,7 +562,13 @@ async function runInstalledPluginUpdate(
           timeoutMs: params.timeoutMs,
           workTimeoutMs: params.workTimeoutMs,
           onInstallPolicyWarning: params.onInstallPolicyWarning,
-          onPluginArtifactAccept: capabilityConsent.onPluginArtifactAccept,
+          localUpdate,
+          onPluginArtifactAccept: localUpdate
+            ? stableVersion.beforeCommit(async (artifact) => {
+                await localUpdate.reviewIntegrity?.(params.onIntegrityDrift, false);
+                await capabilityConsent.onPluginArtifactAccept(artifact);
+              })
+            : capabilityConsent.onPluginArtifactAccept,
           onBeforePluginArtifactCommit: stableVersion.beforeCommit(
             capabilityConsent.onBeforePluginArtifactCommit,
           ),
@@ -688,6 +675,7 @@ async function runInstalledPluginUpdate(
         recordSkippedOutcome(pluginId, stableError);
         continue;
       }
+      await localUpdate?.reviewIntegrity?.(params.onIntegrityDrift, true);
       outcomes.push(
         await buildDryRunPluginUpdateOutcome({
           pluginId,
@@ -736,7 +724,11 @@ async function runInstalledPluginUpdate(
           spec: recordSpec ?? record.spec ?? `clawhub:${record.clawhubPackage!}`,
         };
       } else if (local) {
-        installRecord = { source: record.source, sourcePath: record.sourcePath };
+        installRecord = {
+          source: record.source,
+          sourcePath: record.sourcePath,
+          ...(localUpdate?.integrity ? { integrity: localUpdate.integrity } : {}),
+        };
       } else if (record.source === "git") {
         const gitResult = result as GitPluginUpdateSuccess;
         installRecord = {

@@ -38,9 +38,11 @@ that Gateway is stopped. Coordinate the stop and restart with the operator.
 Verify the version and enablement on the same profile. Keep [skill updates](#manage-installed-skills)
 in their original scope.
 
-For a changed source, pin, trust requirement or wider capabilities, show the
-change and have the owner review the interactive update prompt. Keep capability
-checks enabled. Report a skipped update with its reason.
+Get owner approval before changing the source, changing or removing a pin,
+or accepting new trust or wider capabilities. Show the change and use the
+interactive review prompt. Report a skipped update with its reason. For a
+Template plugin, review the changed archive digest with the owner in the update
+flow. Keep the existing agent and data. Leave retained import receipts intact.
 Use the [exact handoff](#exact-handoff) for reinstalls, specific install releases,
 external install-only references and shared skill installs. For other new installs,
 offer a card with `message` for the user to review and install. Omit `channel` and `target`:

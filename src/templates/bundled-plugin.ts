@@ -42,6 +42,7 @@ import {
   displayableTemplatePluginId,
   templatePluginAllowlistMessage,
 } from "./plugin-allowlist-blocker.js";
+import { templatePluginArchiveSource as policySource } from "./plugin-archive.js";
 import {
   inspectTemplatePluginCapabilities,
   sourceHostPluginConflict,
@@ -51,13 +52,6 @@ import type {
   TemplateBundledDependency,
   TemplatePackagePreflightResult,
 } from "./types.js";
-
-const policySource = {
-  kind: "archive",
-  authority: "third-party",
-  mutable: false,
-  network: false,
-} as const;
 const installStamps = new WeakMap<TemplatePackageReceipt, string>();
 
 function policyWarningDigest(warnings: InstallPolicyWarningDetails[]): string | undefined {

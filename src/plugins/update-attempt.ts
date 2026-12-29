@@ -16,6 +16,7 @@ import {
 import type { installPluginFromNpmSpec } from "./install.js";
 import type { installPluginFromMarketplace } from "./marketplace.js";
 import { formatOfflinePluginUpdateHint } from "./offline-plugin-update-hint.js";
+import type { LocalPluginUpdate } from "./update-local.js";
 import {
   resolveExactNpmSpecVersion,
   resolveNewerExactPinnedClawHubDefaultLine,
@@ -259,6 +260,7 @@ export async function buildPluginUpdateVersionOutcome(
 }
 
 export async function runPluginUpdateAttempt(params: {
+  localUpdate?: LocalPluginUpdate;
   pluginId: string;
   record: PluginInstallRecord;
   config: OpenClawConfig;
@@ -349,9 +351,15 @@ export async function runPluginUpdateAttempt(params: {
       isRetryable: (attempt) => !attempt.ok && isUnavailableClawHubTarget(attempt),
     });
   } else if (params.record.source === "path" || params.record.source === "archive") {
+    if (!params.localUpdate) {
+      throw new Error("A local update requires a verified installed copy.");
+    }
     const { installPluginFromPath } = await import("./install.js");
     result = await installPluginFromPath({
-      path: params.record.sourcePath!,
+      path: params.localUpdate.path,
+      installPolicyRequest: params.localUpdate.installPolicyRequest,
+      requireExistingNativeTarget: true,
+      requirePluginManifest: true,
       ...commonInstallOptions,
     });
   } else if (params.record.source === "git") {

@@ -100,6 +100,7 @@ export type PackageInstallCommonParams = InstallSafetyOverrides &
     dryRun?: boolean;
     expectedPluginId?: string;
     requirePluginManifest?: boolean;
+    requireExistingNativeTarget?: boolean;
     allowSourceTypeScriptEntries?: boolean;
     installPolicyRequest?: PluginInstallPolicyRequest;
   };

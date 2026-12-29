@@ -55,9 +55,12 @@ openclaw plugins update --all --dry-run
 An update uses the source you installed from, for both plugins and hook packs. Changes load at the next
 Gateway start. If one package fails, the others still update.
 
-For a copied plugin directory or local archive, put the newer package at the recorded source path.
-Preview with `openclaw plugins update <id> --dry-run`, then update by ID. `--all` skips local sources.
-Review new capabilities before accepting them. A different source or a same-version replacement requires a separate install review.
+For a copied native plugin, preview a newer version at the original directory or archive path
+with `openclaw plugins update <id> --dry-run`. Update by ID and review the capabilities when prompted.
+`--all` skips local sources. For a Template plugin, OpenClaw repacks the original dependency
+directory and asks you to approve a changed archive digest before accepting capabilities. This keeps the
+existing agent. Adding the Template again creates another agent. Leave retained import receipts intact.
+Review a source change or reinstall separately.
 
 | Situation                                   | What happens                                                                                                                            |
 | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
