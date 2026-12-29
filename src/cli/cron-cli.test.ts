@@ -46,7 +46,10 @@ const defaultGatewayMock = async (method: string, _opts: unknown, params?: unkno
 };
 callGatewayFromCli.mockImplementation(defaultGatewayMock);
 
-afterEach(vi.useRealTimers);
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+});
 
 vi.mock("./gateway-rpc.js", async () => {
   const actual = await vi.importActual<typeof import("./gateway-rpc.js")>("./gateway-rpc.js");
@@ -937,4 +940,47 @@ it.each([
   await expectCronCommandExit(args);
   expectRuntimeErrorContaining(error);
   expect(callGatewayFromCli).not.toHaveBeenCalled();
+});
+
+it("keeps the active profile or container target in the cron and automations help upgrade tip", async () => {
+  const cases = [
+    {
+      profile: "work-demo",
+      container: undefined,
+      expected: "openclaw --profile work-demo doctor --fix",
+    },
+    {
+      profile: "default",
+      container: undefined,
+      expected: "openclaw --profile default doctor --fix",
+    },
+    { profile: undefined, container: undefined, expected: "openclaw doctor --fix" },
+    {
+      profile: "work-demo",
+      container: "demo-box",
+      expected: "openclaw --container demo-box doctor --fix",
+    },
+  ];
+
+  for (const alias of ["cron", "automations"]) {
+    for (const { profile, container, expected } of cases) {
+      vi.stubEnv("OPENCLAW_PROFILE", profile);
+      vi.stubEnv("OPENCLAW_CONTAINER_HINT", container);
+      let output = "";
+      const writeSpy = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+        output += String(chunk);
+        return true;
+      });
+      try {
+        await expect(parse([alias, "--help"])).rejects.toMatchObject({
+          code: "commander.helpDisplayed",
+        });
+      } finally {
+        writeSpy.mockRestore();
+      }
+      expect(stripAnsi(output)).toContain(
+        `Upgrade tip: run \`${expected}\` to normalize legacy automation storage.`,
+      );
+    }
+  }
 });
