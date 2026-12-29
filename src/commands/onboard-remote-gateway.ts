@@ -121,6 +121,7 @@ export async function runRemoteGatewayInferenceOnboarding(
     const prompter: WizardPrompter =
       params.prompter ?? (await import("../wizard/clack-prompter.js")).createClackPrompter();
     let result: WizardNextResult | undefined;
+    let shownDeviceCode: string | undefined;
     try {
       // The Gateway starts a new provider sign-in through its own method; the other one refuses it.
       const signIn = params.kind === "provider-auth";
@@ -155,6 +156,10 @@ export async function runRemoteGatewayInferenceOnboarding(
           }
           if (step.externalUrl) {
             await prompter.note(step.externalUrl, "Open this URL to continue");
+          }
+          if (step.deviceCode && step.deviceCode.code !== shownDeviceCode) {
+            shownDeviceCode = step.deviceCode.code;
+            await prompter.note(step.message ?? shownDeviceCode, step.title ?? "Device code");
           }
           const value: unknown =
             (step.type === "confirm" || step.type === "action") && step.executor === "gateway"

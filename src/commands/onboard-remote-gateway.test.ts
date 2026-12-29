@@ -322,6 +322,44 @@ describe("runRemoteGatewayInferenceOnboarding", () => {
     );
   });
 
+  it("shows a device code once, with its expiry", async () => {
+    let polls = 0;
+    const session = new WizardSession(async (prompter) => {
+      await prompter.deviceCode?.({ title: "GitHub", code: "ABCD-1234", expiresInMinutes: 15 });
+      prompter.progress("Waiting for approval…");
+      await new Promise(() => {});
+    });
+    const call = vi.fn(async (options: CallGatewayCliOptions): Promise<unknown> => {
+      if (options.method === "openclaw.setup.auth.start") {
+        return { sessionId: "device-code", done: false, status: "running" };
+      }
+      return options.method === "wizard.next" && ++polls <= 2
+        ? { ...(await session.next()) }
+        : setupReply(options);
+    });
+    const prompter = createWizardPrompter({ note: vi.fn(async () => {}) });
+    try {
+      await runWithGatewayMocks({
+        callGateway: asGatewayCall(call),
+        runGuidedOnboarding: async (_options, runtime, deps) => {
+          await deps?.activate?.({
+            kind: "provider-auth",
+            authChoice: "github-copilot",
+            surface: "cli",
+            runtime,
+            prompter,
+          });
+        },
+      });
+    } finally {
+      session.cancel();
+    }
+    const notes = vi.mocked(prompter.note).mock.calls.map(([message]) => message);
+    expect(notes.filter((message) => message.includes("ABCD-1234"))).toEqual([
+      expect.stringContaining("Code expires in 15 minutes."),
+    ]);
+  });
+
   it("reports an unreachable provider after one check", async () => {
     let verifyAttempts = 0;
     const call = vi.fn(async (options: CallGatewayCliOptions) => {
