@@ -8,8 +8,12 @@ import {
   runWithRestoredMcpTrace,
   withMcpToolResultTrace,
 } from "../infra/diagnostic-trace-propagation.js";
-import { withGuardedFetchRequestAuthority } from "../infra/net/fetch-request-authority.js";
+import {
+  captureGuardedFetchRequestAuthority,
+  withGuardedFetchRequestAuthority,
+} from "../infra/net/fetch-request-authority.js";
 import { logWarn } from "../logger.js";
+import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { monotonicDeadlineAfter, monotonicNow } from "../shared/monotonic-time.js";
 import type { McpToolCatalog } from "./agent-bundle-mcp-catalog.types.js";
 import {
@@ -143,7 +147,14 @@ function createServerMcpRuntime(
   };
   let currentSession: BundleMcpSession | undefined;
   let suspectSession: BundleMcpSession | undefined;
-  let validationInFlight: Promise<void> | undefined;
+  let validationInFlight:
+    | {
+        promise: Promise<void>;
+        failureRecorded: boolean;
+        authorityAborted: boolean;
+        callers: Set<{ assert?: () => void }>;
+      }
+    | undefined;
   const nativeContextKey = nativeContext
     ? stableStringify({ capabilities: nativeContext.capabilities, roots: nativeContext.roots })
     : undefined;
@@ -758,7 +769,7 @@ function createServerMcpRuntime(
   };
   const validateSuspectSession = async (
     session: BundleMcpSession,
-    options?: McpRequestOptions,
+    options?: McpRequestOptions & { assertCurrent?: () => void },
   ): Promise<void> => {
     const tracksFailureBackoff = options?.failureBackoff !== "ignore";
     if (
@@ -777,86 +788,141 @@ function createServerMcpRuntime(
     ) {
       return;
     }
+    const inheritedFetchAuthority = captureGuardedFetchRequestAuthority();
+    const callerAuthority = getSessionMcpToolCallAuthority();
+    const assertCallerAuthority =
+      inheritedFetchAuthority || options?.assertCurrent || callerAuthority
+        ? () => {
+            inheritedFetchAuthority?.();
+            options?.assertCurrent?.();
+            callerAuthority?.();
+          }
+        : undefined;
+    assertCallerAuthority?.();
+    if (startup.getCatalogBackoff()) {
+      return;
+    }
+    const callerToken = { assert: assertCallerAuthority };
     if (!validationInFlight) {
-      const inFlight = (async (): Promise<void> => {
-        const {
-          lifecycle: { isMcpHttpSessionExpired, isMcpProtocolError },
-        } = await loadBundleMcpRuntimeModules();
-        const clearSuspectSession = () => {
-          if (suspectSession === session) {
-            suspectSession = undefined;
-          }
-        };
-        try {
-          await runCatalogRequest(() =>
-            session.client.request(
-              { method: "tools/list" },
-              {
-                timeout: session.requestTimeoutMs,
-                maxTotalTimeout: session.requestTimeoutMs,
-                signal: lifecycleAbortController.signal,
-              },
-            ),
-          );
-        } catch (error) {
-          if (isMcpProtocolError(error)) {
-            clearSuspectSession();
+      const activeEntry = {
+        promise: Promise.resolve(),
+        failureRecorded: false,
+        authorityAborted: false,
+        callers: new Set<{ assert?: () => void }>([callerToken]),
+      };
+      const assertAnyCallerLive = () => {
+        let lastError: unknown;
+        for (const entry of activeEntry.callers) {
+          if (!entry.assert) {
             return;
           }
-          const sessionExpired = isMcpHttpSessionExpired(session, error);
-          if (
-            sessionExpired ||
-            (currentSession === session && !session.retiring && !session.connected)
-          ) {
-            suspectSession = undefined;
-            serverBackoff = undefined;
-            awaitSessionRecovery = true;
-            if (sessionExpired) {
-              scheduleCatalogServerRetry("expired HTTP session");
-              logWarn(`bundle-mcp: recycling server "${serverName}" after expired HTTP session`);
-            }
-            await retireSessionIfCurrent(session);
-            if (catalogInFlight) {
-              await catalogInFlight;
-            }
-            failIfDisposed();
-            if (!currentSession?.connected) {
-              await loadCatalog();
-            }
+          try {
+            entry.assert();
             return;
+          } catch (error) {
+            lastError = error;
           }
-          if (currentSession !== session || session.retiring) {
+        }
+        activeEntry.authorityAborted = true;
+        throw lastError instanceof Error ? lastError : new Error("MCP request authority expired");
+      };
+      activeEntry.promise = runInDetachedAsyncContext(() =>
+        (async (): Promise<void> => {
+          const {
+            lifecycle: { isMcpHttpSessionExpired, isMcpProtocolError },
+          } = await loadBundleMcpRuntimeModules();
+          const clearSuspectSession = () => {
             if (suspectSession === session) {
               suspectSession = undefined;
             }
-            if (catalogInFlight) {
-              await catalogInFlight;
+          };
+          try {
+            await withGuardedFetchRequestAuthority(assertAnyCallerLive, () =>
+              session.client.request(
+                { method: "tools/list" },
+                {
+                  timeout: session.requestTimeoutMs,
+                  maxTotalTimeout: session.requestTimeoutMs,
+                  signal: lifecycleAbortController.signal,
+                },
+              ),
+            );
+          } catch (error) {
+            if (activeEntry.authorityAborted) {
+              throw error;
             }
-            return;
+            if (await startup.recordCatalogFailure(error)) {
+              return;
+            }
+            if (isMcpProtocolError(error)) {
+              clearSuspectSession();
+              return;
+            }
+            const sessionExpired = isMcpHttpSessionExpired(session, error);
+            if (
+              sessionExpired ||
+              (currentSession === session && !session.retiring && !session.connected)
+            ) {
+              assertAnyCallerLive();
+              suspectSession = undefined;
+              serverBackoff = undefined;
+              awaitSessionRecovery = true;
+              if (sessionExpired) {
+                scheduleCatalogServerRetry("expired HTTP session");
+                logWarn(`bundle-mcp: recycling server "${serverName}" after expired HTTP session`);
+              }
+              await retireSessionIfCurrent(session);
+              if (catalogInFlight) {
+                await catalogInFlight;
+              }
+              failIfDisposed();
+              if (!currentSession?.connected) {
+                await withGuardedFetchRequestAuthority(assertAnyCallerLive, () => loadCatalog());
+              }
+              return;
+            }
+            if (currentSession !== session || session.retiring) {
+              if (suspectSession === session) {
+                suspectSession = undefined;
+              }
+              if (catalogInFlight) {
+                await catalogInFlight;
+              }
+              return;
+            }
+            throw error;
           }
-          throw error;
-        }
-        clearSuspectSession();
-      })().finally(() => {
-        if (validationInFlight === inFlight) {
+          clearSuspectSession();
+        })(),
+      ).finally(() => {
+        if (validationInFlight === activeEntry) {
           validationInFlight = undefined;
         }
       });
-      validationInFlight = inFlight;
+      void activeEntry.promise.catch(() => undefined);
+      validationInFlight = activeEntry;
     }
+    const activeValidation = validationInFlight;
+    activeValidation.callers.add(callerToken);
     const signal = getSessionMcpRequestSignal();
     try {
-      await racePromiseWithAbortSignal(validationInFlight, signal);
+      await racePromiseWithAbortSignal(activeValidation.promise, signal);
     } catch (error) {
+      if (!signal?.aborted) {
+        assertCallerAuthority?.();
+      }
       if (
+        !activeValidation.failureRecorded &&
         tracksFailureBackoff &&
         !signal?.aborted &&
         !(error instanceof McpStartupBackoffError) &&
         !lifecycleAbortController.signal.aborted &&
         suspectSession === session &&
         currentSession === session &&
-        !session.retiring
+        !session.retiring &&
+        !activeValidation.authorityAborted
       ) {
+        activeValidation.failureRecorded = true;
         const failures = recordServerFailure(session);
         const {
           errors: { isMcpRequestTimeoutError, redactMcpDiagnosticError },
@@ -878,9 +944,15 @@ function createServerMcpRuntime(
         }
       }
       throw error;
+    } finally {
+      activeValidation.callers.delete(callerToken);
     }
+    assertCallerAuthority?.();
   };
-  const getActiveSession = async (requestedServer: string, options?: McpRequestOptions) => {
+  const getActiveSession = async (
+    requestedServer: string,
+    options?: McpRequestOptions & { assertCurrent?: () => void },
+  ) => {
     if (requestedServer !== serverName) {
       throw new Error(`bundle-mcp server "${requestedServer}" is not connected`);
     }
@@ -978,7 +1050,9 @@ function createServerMcpRuntime(
       lastUsedAt = Date.now();
     },
     async callTool(requestedServer, toolName, input, options) {
-      const session = await getActiveSession(requestedServer);
+      const session = await getActiveSession(requestedServer, {
+        assertCurrent: options?.assertCurrent,
+      });
       const validateResult = session.toolMetadata?.validatorForCall(toolName);
       const toolDefinition: Pick<Tool, "name" | "inputSchema"> = {
         name: toolName,
@@ -1021,7 +1095,10 @@ function createServerMcpRuntime(
         traceOptions?: McpToolTraceOptions,
       ) => {
         const execute = async () => {
-          const current = await getActiveSession(requestedServer, { failureBackoff: "ignore" });
+          const current = await getActiveSession(requestedServer, {
+            failureBackoff: "ignore",
+            assertCurrent: options?.assertCurrent,
+          });
           return runGuardedMcpRequest(
             current,
             (signal) =>
