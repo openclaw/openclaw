@@ -1663,6 +1663,16 @@ describe("formatAssistantErrorText", () => {
         },
         2000,
       ],
+      [
+        {
+          ...error,
+          body: { message: message + "\n" },
+          error: { message: message + "\n", ...status },
+        },
+        75000,
+      ],
+      [{ ...error, body: { message }, error: { message: " " + message + " ", ...status } }, 75000],
+      [{ ...error, body: { message: " " }, error: { message: " ", ...status } }, 2000],
       [proxy("other"), 2000],
       [proxy("mode"), 75000],
       [

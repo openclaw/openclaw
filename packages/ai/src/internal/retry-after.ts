@@ -445,7 +445,8 @@ export function resolveHttpResponseRetryFloorSeconds(params: {
   } catch {
     body = undefined;
   }
-  const envelope = asOptionalRecord(timingDetails(body));
+  body = timingDetails(body);
+  const envelope = asOptionalRecord(body);
   const path = envelope ? [envelope, ...selectedTimingRecord(envelope).selectedPath] : [];
   const records = path.flatMap((entry) => [entry, asOptionalRecord(entry.error)]);
   const messageDelay = (record?: Record<string, unknown>) => {

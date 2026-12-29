@@ -365,22 +365,31 @@ function createChildSignal(parent: AbortSignal | undefined, timeoutMs: number) {
 }
 
 function rejectsVertexRequestParameter(body: string): boolean {
-  const parsed = safeParseJson(body);
-  const response = Array.isArray(parsed) && parsed.length === 1 ? parsed[0] : parsed;
-  if (!isRecord(response)) {
-    return false;
+  let value: unknown = safeParseJson(body);
+  for (let depth = 0; depth <= 4; depth++) {
+    if (typeof value === "string") {
+      value = safeParseJson(value);
+    }
+    const response: unknown = Array.isArray(value) && value.length === 1 ? value[0] : value;
+    if (!isRecord(response)) {
+      return false;
+    }
+    const error = isRecord(response.error) ? response.error : response;
+    const attempts = error.attempts ?? response.attempts;
+    if (attempts === undefined) {
+      return (
+        normalizeLowercaseStringOrEmpty(error.code) === "unknown_parameter" ||
+        (normalizeLowercaseStringOrEmpty(error.type) === "invalid_request_error" &&
+          Boolean(normalizeOptionalString(error.param)))
+      );
+    }
+    const selected: unknown = Array.isArray(attempts) ? attempts.at(-1) : undefined;
+    if (!isRecord(selected)) {
+      return false;
+    }
+    value = selected.details ?? selected;
   }
-  const error = isRecord(response.error) ? response.error : response;
-  // Match the host's structured format errors before a standalone retry.
-  // A proxy label alone does not reject the selected upstream request.
-  if (Array.isArray(error.attempts) || Array.isArray(response.attempts)) {
-    return false;
-  }
-  return (
-    normalizeLowercaseStringOrEmpty(error.code) === "unknown_parameter" ||
-    (normalizeLowercaseStringOrEmpty(error.type) === "invalid_request_error" &&
-      Boolean(normalizeOptionalString(error.param)))
-  );
+  return false;
 }
 
 async function resolveGoogleVertexStreamRetryDelayMs(

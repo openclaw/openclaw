@@ -163,7 +163,8 @@ export function providerTimingBody(snapshot: unknown) {
     }
     return undefined;
   };
-  if (identity("message") !== sdk.message) {
+  const message = readProviderErrorField(sdk, "message");
+  if (!message || identity("message") !== message) {
     return body;
   }
   for (const keys of [["param"], ["code"], ["type"], ["requestId", "request_id"]]) {

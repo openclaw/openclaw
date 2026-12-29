@@ -360,16 +360,47 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
       error: { details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay }] },
     },
   });
+  const rejectedAttempt = {
+    details: {
+      error: {
+        code: "unknown_parameter",
+        param: "mode",
+        message: 'Invalid value for mode: "Retry after 75s"',
+      },
+    },
+  };
+  const busyAttempt = { details: { error: { message: "Resource exhausted" } } };
   it.each<{ body: unknown; header: string; expected: number; status?: number; rejected?: boolean }>(
     [
       {
+        body: { error: { attempts: [busyAttempt, rejectedAttempt] } },
+        status: 503,
+        header: "2",
+        expected: 2000,
+        rejected: true,
+      },
+      {
+        body: { attempts: [rejectedAttempt, busyAttempt] },
+        status: 503,
+        header: "2",
+        expected: 2000,
+      },
+      {
         body: {
-          error: {
-            code: "unknown_parameter",
-            param: "mode",
-            message: 'Invalid value for mode: "Retry after 75s"',
-          },
+          attempts: [{ details: JSON.stringify({ attempts: [busyAttempt, rejectedAttempt] }) }],
         },
+        status: 503,
+        header: "2",
+        expected: 2000,
+        rejected: true,
+      },
+      {
+        body: JSON.stringify({ message: "Resource exhausted", ...attempt("12s").details.error }),
+        header: "2",
+        expected: 12000,
+      },
+      {
+        body: rejectedAttempt.details,
         status: 503,
         header: "2",
         expected: 2000,
