@@ -52,8 +52,16 @@ const tempDirs = useAgentDatabaseDirectories(() => {
   vi.restoreAllMocks();
 });
 
-function createStore(entryCount: number, updatedAt = Date.now()) {
+function createStore(
+  entryCount: number,
+  updatedAt = Date.now(),
+  encoding: "UTF-8" | "UTF-16le" | "UTF-16be" = "UTF-8",
+) {
   const storePath = path.join(tempDirs.make("session-maintenance-cadence-"), "agent.sqlite");
+  if (encoding !== "UTF-8") {
+    using seed = new DatabaseSync(storePath);
+    seed.exec(`PRAGMA encoding = '${encoding}'; CREATE TABLE seed (id INTEGER); DROP TABLE seed;`);
+  }
   const options = { agentId: "main", path: storePath };
   const database = openOpenClawAgentDatabase(options);
   runOpenClawAgentWriteTransaction((owner) => {
@@ -169,15 +177,21 @@ it("pins age eligibility across pages and immediately revisits the next due boun
 });
 
 it.each([
-  "agent:main:cron:daily",
-  "agent:main: cron:daily",
-  "agent:main:\t\u3000cron:daily",
-  "agent:main:cron:daily:other:run:child",
-])("prunes %s only after its last activity crosses the cutoff", async (sessionKey) => {
+  ["agent:main:cron:daily", "UTF-8"],
+  ["agent:main: cron:daily", "UTF-8"],
+  ["agent:main:\t\u3000cron:daily", "UTF-8"],
+  ["agent:main:\u3000cron:daily", "UTF-8"],
+  ["agent:main:\u3000cron:daily", "UTF-16le"],
+  ["agent:main:\u3000cron:daily", "UTF-16be"],
+  ["agent:main:cron:daily:other:run:child", "UTF-8"],
+] as const)("prunes %s in %s after inactivity", async (sessionKey, encoding) => {
   const now = Date.now();
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(now);
-  const { database, options, storePath } = createStore(0);
+  const { database, options, storePath } = createStore(0, now, encoding);
+  expect(requireNativeSqliteDatabase(database.db).prepare("PRAGMA encoding").get()?.encoding).toBe(
+    encoding,
+  );
   const operation = await createPlanningOperation(options, { forceMaintenance: true });
   const { maintenance } = operation.input;
   const entry = {

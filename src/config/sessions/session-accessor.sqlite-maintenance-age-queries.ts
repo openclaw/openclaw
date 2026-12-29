@@ -6,6 +6,7 @@ import {
   prepareSqliteQueryIterator,
 } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
+import { readSqliteTextEncoding } from "../../infra/sqlite-schema-admission.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import { SESSION_ID_TRIM_CHARACTERS } from "./session-accessor.sqlite-entry-read.js";
 
@@ -167,8 +168,9 @@ export const readSessionMaintenanceAgeQueries = createSqliteQueryCache((database
             .limit(pageSize)
         : query;
     });
-  const crons = cronPage(true);
   const legacyCrons = cronPage(false);
+  const crons =
+    postgres || readSqliteTextEncoding(database) === "UTF-8" ? cronPage(true) : legacyCrons;
 
   function* pages<Row>(read: (previous?: Row) => IterableIterator<Row>) {
     let previous: Row | undefined;
