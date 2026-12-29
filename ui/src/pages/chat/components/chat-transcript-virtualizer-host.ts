@@ -198,6 +198,8 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
         this.#scheduleEndReconcile();
         this.callbacks.onViewportResize?.();
       },
+      onHide: () => this.#position.hide(),
+      onReveal: () => this.#position.reveal(),
       layout: this.layout,
       invalidate,
     });
