@@ -654,6 +654,70 @@ class ChatOutboxGatewayOwner {
       : "superseded";
   }
 
+  setPaused(
+    host: Host,
+    scope: Scope,
+    changed: ReadonlySet<string>,
+    parked: ReadonlySet<string>,
+  ): void {
+    if (!changed.size) {
+      return;
+    }
+    this.state(host);
+    const key = storedChatOutboxScopeKey(scope);
+    const durable = read(host, scope)?.queue ?? [];
+    const durableIds = new Set(durable.map((item) => item.id));
+    const apply = (item: ChatQueueItem) => {
+      if (changed.has(item.id)) {
+        item.sendPaused = parked.has(item.id) ? true : undefined;
+      }
+    };
+    const rebase = (committed: boolean) => {
+      for (const state of this.hosts.values()) {
+        for (const item of state.byScope.get(key)?.queue ?? []) {
+          if (
+            parked.has(item.id) ||
+            (committed && durableIds.has(item.id)) ||
+            this.staged.get(item)?.active
+          ) {
+            apply(item);
+          }
+        }
+      }
+      for (const { item } of this.live.get(key)?.values() ?? []) {
+        if (parked.has(item.id) || (committed && durableIds.has(item.id))) {
+          apply(item);
+        }
+      }
+      for (const entry of this.volatile.values()) {
+        if (storedChatOutboxScopeKey(entry.scope) === key) {
+          apply(entry.item);
+        }
+      }
+    };
+    const updates = durable
+      .filter((item) => changed.has(item.id) && Boolean(item.sendPaused) !== parked.has(item.id))
+      .map((item) => ({
+        expected: item,
+        next: { ...item, sendPaused: parked.has(item.id) ? (true as const) : undefined },
+      }));
+    if (!updates.length) {
+      rebase(true);
+      return;
+    }
+    const outcome = updateStoredChatComposerQueueItems(
+      host,
+      scope.sessionKey,
+      updates,
+      scope.agentId,
+      undefined,
+      () => rebase(true),
+    );
+    if (outcome !== "committed") {
+      rebase(false);
+    }
+  }
+
   update(
     host: Host,
     updates: readonly { id: string; update: (item: ChatQueueItem) => ChatQueueItem }[],

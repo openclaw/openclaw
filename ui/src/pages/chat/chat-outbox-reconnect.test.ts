@@ -1837,7 +1837,12 @@ it.each(["reload", "failed save"] as const)(
             throw new DOMException("Storage full", "QuotaExceededError");
           })
         : undefined;
-    await handleAbortChat(prior, { scope: "session" });
+    const publish = vi.spyOn(chatOutboxOwner(prior), "publish");
+    const stopping = handleAbortChat(prior, { scope: "session" });
+    const publications = publish.mock.calls.length;
+    publish.mockRestore();
+    await stopping;
+    expect(publications).toBeLessThanOrEqual(2);
     expect(prior.chatError).toBeNull();
     expect(prior.lastError).toBeNull();
     save?.mockRestore();
@@ -1875,6 +1880,60 @@ it.each(["reload", "failed save"] as const)(
     expect(parkedChatQueueRows(host)).toBeUndefined();
   },
 );
+
+it("keeps Stop through settings completion and admission of retained inputs", async () => {
+  const host = makeChatHost({
+    chatQueue: [queued("settings", "Waiting for settings", 1, "waiting-idle")],
+    requestHandlers: {
+      "sessions.abort": { status: "aborted" },
+      "chat.history": idleChatHistory(),
+      "chat.send": ack("ok"),
+    },
+  });
+  const owner = admitAndSubscribe(host);
+  const settings = createDeferred<boolean>();
+  const delivering = deliverChatQueueItem(host, host.chatQueue[0]!, {
+    pendingSettings: settings.promise,
+  });
+  onTestFinished(async () => {
+    settings.resolve(true);
+    await delivering;
+    setChatQueuePaused(host, false);
+  });
+  await waitForFast(() => expect(host.chatQueue[0]?.sendState).toBe("waiting-model"));
+  const admission = captureChatOutboxAdmission(host, host.sessionKey);
+  const staged = owner.stage(
+    host,
+    admission.scope,
+    queued("staged", "Awaiting admission", 2, "waiting-idle"),
+  );
+  const volatile = owner.keep(
+    host,
+    admission.scope,
+    queued("volatile", "Retained locally", 3, "waiting-idle"),
+    true,
+  );
+
+  await handleAbortChat(host, { scope: "session" });
+  expect(owner.admit(host, admission, staged)).toBe("admitted");
+  expect(owner.admit(host, admission, volatile)).toBe("admitted");
+  settings.resolve(true);
+  await delivering;
+
+  expect(requestCalls(host.request, "chat.send")).toEqual([]);
+  expect(listStoredChatOutboxes(host)[0]?.queue).toMatchObject([
+    { id: "settings", sendState: "waiting-idle", sendPaused: true },
+    { id: "staged", sendState: "waiting-idle", sendPaused: true },
+    { id: "volatile", sendState: "waiting-idle", sendPaused: true },
+  ]);
+  resumeChatQueue(host);
+  await waitForFast(() => expect(requestCalls(host.request, "chat.send")).toHaveLength(3));
+  expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toMatchObject([
+    { message: "Waiting for settings" },
+    { message: "Awaiting admission" },
+    { message: "Retained locally" },
+  ]);
+});
 
 it("replays attempted durable and memory-only sends FIFO with their original keys", async () => {
   const attempted = (id: string, createdAt: number, text = `Attempted ${id}`): ChatQueueItem => ({

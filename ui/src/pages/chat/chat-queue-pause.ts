@@ -1,6 +1,5 @@
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { outboxOwnerKey } from "../../lib/chat/outbox-owner-registry.ts";
-import { readStoredChatOutbox } from "../../lib/chat/outbox-store-projection.ts";
 import {
   type StoredChatOutboxScope,
   storedChatOutboxScopeKey,
@@ -40,16 +39,7 @@ function persistChatQueuePause(
   if (!hasChatQueue(host)) {
     return;
   }
-  const updates = (readStoredChatOutbox(host, scope)?.queue ?? [])
-    .filter((item) => changed.has(item.id) && Boolean(item.sendPaused) !== parked.has(item.id))
-    .map((item) => ({
-      id: item.id,
-      update: (current: ChatQueueItem): ChatQueueItem => ({
-        ...current,
-        sendPaused: parked.has(item.id) ? true : undefined,
-      }),
-    }));
-  chatOutboxOwner(host).update(host, updates);
+  chatOutboxOwner(host).setPaused(host, scope, changed, parked);
 }
 
 export function setChatQueuePaused(host: Host, paused: boolean, scope = paneScope(host)): void {
@@ -79,7 +69,7 @@ export function setChatQueuePaused(host: Host, paused: boolean, scope = paneScop
     parkedRows.delete(key);
   }
   persistChatQueuePause(host, scope, changed, rows);
-  chatOutboxOwner(host).publish();
+  chatOutboxOwner(host).publish(hasChatQueue(host) ? host : undefined);
 }
 
 export function parkedChatQueueRows(
@@ -133,5 +123,5 @@ export function resumeParkedChatQueueItem(
     parkedRows.delete(key);
   }
   persistChatQueuePause(host, scope, new Set([id]), rows);
-  chatOutboxOwner(host).publish();
+  chatOutboxOwner(host).publish(hasChatQueue(host) ? host : undefined);
 }
