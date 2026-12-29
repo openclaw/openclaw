@@ -173,11 +173,9 @@ plugin state changes a contribution's appearance.
 
 **View lifetime.** Mount into an `HTMLElement` with `context.host`, `props`,
 `signal`, `presented`, and `mountDefault`. Optionally return `update`, `focus`, or
-`dispose`. Subscribe with `context.host.subscribe(...)`. Pause hidden views.
-Check `signal` after awaits: removal aborts it and retires host handles. A
-reconnect keeps a plugin's views mounted only while the plugin holds a
-`host.subscribe` listener, so refresh from that listener when `connection`
-changes. Without one, the plugin is activated again when the connection returns.
+`dispose`. Subscribe with `context.host.subscribe(...)` to keep views through
+reconnects. Pause hidden views. Check `signal` after awaits: removal aborts it
+and retires host handles.
 
 **Files.** `host.ui.registerFilePreviewRenderer?.({id,extensions,mount})` previews
 workspace files (16 MiB maximum) by extension (`["stl"]`). Return a disposer from

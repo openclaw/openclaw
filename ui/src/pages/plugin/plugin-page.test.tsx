@@ -297,7 +297,7 @@ it.each(["browser check", "renewal", "hung renewal"] as const)(
   },
 );
 
-it("keeps a plugin frame when the connection drops again during its access check", async () => {
+it("keeps a plugin frame through a second drop during its access check, then reloads it", async () => {
   vi.useFakeTimers({ now: 0 });
   const { page, snapshot, notify } = createExternalPluginPage();
   await vi.advanceTimersByTimeAsync(0);
@@ -317,10 +317,11 @@ it("keeps a plugin frame when the connection drops again during its access check
   await vi.advanceTimersByTimeAsync(1_000);
   flush();
   expect(probeCalls).toHaveLength(3);
-  expect(page.querySelector("iframe")).toBe(frame);
+  expect(page.querySelector("iframe")).not.toBeNull();
+  expect(page.querySelector("iframe")).not.toBe(frame);
 });
 
-it("keeps a plugin frame past its grant expiry while disconnected", async () => {
+it("keeps a plugin frame past its grant expiry while disconnected, then reloads it", async () => {
   vi.useFakeTimers({ now: 0 });
   const { page, snapshot, notify } = createExternalPluginPage();
   await vi.advanceTimersByTimeAsync(0);
@@ -336,7 +337,8 @@ it("keeps a plugin frame past its grant expiry while disconnected", async () => 
   notify();
   await vi.advanceTimersByTimeAsync(1_000);
   flush();
-  expect(page.querySelector("iframe")).toBe(frame);
+  expect(page.querySelector("iframe")).not.toBeNull();
+  expect(page.querySelector("iframe")).not.toBe(frame);
 });
 
 it.each(["expiry", "resume"] as const)("serially replaces a hung renewal on %s", async (mode) => {
