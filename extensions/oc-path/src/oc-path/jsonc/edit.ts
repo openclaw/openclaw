@@ -133,16 +133,23 @@ function leadingCommentStart(raw: string, from: number, lineStart: number): numb
   return insertAt;
 }
 
-function skipInlineComments(raw: string, from: number): number {
+function separatorFollows(raw: string, from: number): boolean {
   const comments = new Map(commentRanges(raw, from));
   let index = from;
+  let lineBreak = false;
   for (;;) {
-    while (raw[index] === " " || raw[index] === "\t") {
+    const char = raw[index];
+    if (char === ",") {
+      return true;
+    }
+    if (char === " " || char === "\t" || char === "\r" || char === "\n") {
+      lineBreak ||= char === "\n";
       index += 1;
+      continue;
     }
     const end = comments.get(index);
-    if (end === undefined) {
-      return index;
+    if (end === undefined || lineBreak) {
+      return false;
     }
     index = end;
   }
@@ -174,7 +181,7 @@ function insertEntryOnOwnLine(
   if (!appending) {
     const previous = typeof segment === "number" ? entries[segment - 1] : undefined;
     const from = previous ? previous.offset + previous.length : container.offset + 1;
-    if (previous && raw[skipInlineComments(raw, from)] !== ",") {
+    if (previous && !separatorFollows(raw, from)) {
       return undefined;
     }
     const insertAt = leadingCommentStart(raw, from, lineStart);

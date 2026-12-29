@@ -301,6 +301,13 @@ describe("setOcPath", () => {
     expect(result.raw).toContain("/* describes 2 */,\n    2\n");
   });
 
+  it("inserts after a separator comma on its own line, between the neighbouring comments", () => {
+    const raw = '{\n  "items": [\n    1 // describes 1\n    ,\n    // describes 2\n    2\n  ]\n}\n';
+    expect(edit(parseJsonc(raw), "oc://c.jsonc/items/+1", "3").raw).toBe(
+      '{\n  "items": [\n    1 // describes 1\n    ,\n    3,\n    // describes 2\n    2\n  ]\n}\n',
+    );
+  });
+
   it("keeps a standalone block comment above the entry it describes", () => {
     const raw =
       '{\n  "items": [\n    { "id": "a" },\n    /* describes b */\n    { "id": "b" }\n  ]\n}\n';
