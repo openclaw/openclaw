@@ -737,7 +737,12 @@ fs.appendFileSync(process.env.CONTAINER_RECEIPTS, JSON.stringify({ args, env: Ob
       symlinkSync(testNodeExecPath, join(bin, "node"));
       writeCommands(bin, {
         npm: '#!/bin/sh\necho npm >> "$MARKER"\nexit 23\n',
-        docker: '#!/bin/sh\necho docker >> "$MARKER"\n',
+        docker: `#!/bin/sh
+case "$1" in
+  info) echo 2 ;;
+  *) echo "docker $1" >> "$MARKER" ;;
+esac
+`,
       });
       const result = runCommand("bash", [path.resolve(SCRIPT_PATH)], {
         cwd: root,
@@ -757,7 +762,7 @@ fs.appendFileSync(process.env.CONTAINER_RECEIPTS, JSON.stringify({ args, env: Ob
       expect(result.error, result.stderr).toBeUndefined();
       expect(result.status, result.stdout + result.stderr).toBe(0);
       const calls = existsSync(marker) ? readFileSync(marker, "utf8") : "";
-      expect(calls).toBe(skip === "1" ? "" : "docker\ndocker\n");
+      expect(calls).toBe(skip === "1" ? "" : "docker run\ndocker run\n");
     },
   );
 
