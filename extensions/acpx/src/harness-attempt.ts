@@ -20,6 +20,7 @@ import {
 import {
   buildCurrentInboundPrompt,
   createAgentHarnessAttemptLifecycle,
+  emitAgentHarnessAttemptEvent,
 } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
   AgentHarnessPreflightError,
@@ -984,10 +985,9 @@ export async function runAcpHarnessAttempt(params: {
   ) {
     let mcpServers = expected?.mcpServers;
     async function attachTools() {
-      loopback = await input.hostCapabilities.openToolLoopback?.({
-        ...(contained ? { hostOwnedTools: CONTAINED_HOST_OWNED_TOOLS } : {}),
-        excludedTools: ["sessions_yield"],
-      });
+      loopback = await input.hostCapabilities.openToolLoopback?.(
+        contained ? { hostOwnedTools: CONTAINED_HOST_OWNED_TOOLS } : {},
+      );
       assertActive();
       mcpServers = loopback
         ? [
@@ -1628,14 +1628,13 @@ export async function runAcpHarnessAttempt(params: {
       }
       return input.onAgentEvent?.(update);
     };
-    const { emitExecutionPhaseOnce } = createAgentHarnessAttemptLifecycle({
+    const { emitExecutionPhaseOnce, emitLifecycleStart } = createAgentHarnessAttemptLifecycle({
       attempt: input,
       backend: "acpx",
       startedAtMs,
       state: { lifecycleStarted: false, lifecycleTerminalEmitted: false },
-      emitEvent: async (event) => {
-        await emit(event);
-      },
+      emitEvent: (event) =>
+        emitAgentHarnessAttemptEvent({ ...input, sessionKey }, event, { label: "acpx", log }),
     });
     const promptText = promptParts.join(PART_SEPARATOR);
     emitExecutionPhaseOnce("context_assembled", { phase: "context_assembled" });
@@ -1903,6 +1902,7 @@ export async function runAcpHarnessAttempt(params: {
         }
         started = true;
         recorder?.markSentToProvider?.();
+        emitLifecycleStart({ provider: input.provider, model: input.modelId });
         if (handoffRecord) {
           emitContextHandoff({
             runId: input.runId,
@@ -2162,7 +2162,7 @@ export async function runAcpHarnessAttempt(params: {
     toolFacts = await closeLoopback();
     assertActive();
     await toolCalls.settle();
-    const emptyReply = !text.trim();
+    const emptyReply = !text.trim() && !toolFacts?.yieldDetected;
     if (!generationFailure && emptyReply && denied) {
       const message = `${params.label} could not complete this turn because permission was not granted.`;
       throw new AgentHarnessPreflightError(message, { userMessage: message });

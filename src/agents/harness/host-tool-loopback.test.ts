@@ -8,6 +8,7 @@ const state = vi.hoisted(() => ({
     | undefined
     | {
         captureKey: string;
+        onYield?: (message: string, acknowledgment?: string) => unknown;
         onRequestStart?: () => void;
         onToolCallStart?: (call: { toolName: string; args: Record<string, unknown> }) => unknown;
         onToolCallResult: (call: Record<string, unknown>) => void;
@@ -475,6 +476,17 @@ describe("openHarnessToolLoopback", () => {
     });
     expect(resolveGrant(loopback)).toBeUndefined();
     expect(await loopback.close()).toBe(facts);
+  });
+
+  it("returns an accepted pause without ending the turn itself", async () => {
+    const { loopback, capture } = await open();
+    await capture.onYield?.("Turn yielded.", "Waiting for the build.");
+    expect(loopback.finalSourceReplySignal?.aborted).toBe(false);
+    expect(await loopback.close()).toMatchObject({
+      yieldDetected: true,
+      yieldKeepsReply: true,
+      yieldAcknowledgment: "Waiting for the build.",
+    });
   });
 
   it("counts a confirmed send on the turn's own route as its final reply", async () => {

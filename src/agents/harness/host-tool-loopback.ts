@@ -95,6 +95,9 @@ type HarnessToolLoopbackFacts = AgentHarnessMessagingDeliveryFacts &
     successfulCronAdds: number;
     sourceReplyDelivered?: true;
     didDeliverSourceReplyViaMessageTool?: true;
+    yieldDetected?: true;
+    yieldKeepsReply?: true;
+    yieldAcknowledgment?: string;
   };
 
 export type HarnessToolLoopbackOptions = Readonly<{
@@ -399,6 +402,11 @@ export async function openHarnessToolLoopback(params: {
     const settle = () => (possibleSends = Math.max(0, possibleSends - 1));
     beginMcpLoopbackToolCallCapture({
       captureKey,
+      onYield: (_message, acknowledgment) => {
+        facts.yieldDetected = true;
+        facts.yieldKeepsReply = true;
+        facts.yieldAcknowledgment = acknowledgment;
+      },
       onRequestStart: () => (possibleSends += 1),
       onRequestClassified: settle,
       onToolCallStart: ({ toolName }) => {

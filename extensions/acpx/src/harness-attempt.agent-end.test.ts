@@ -1033,7 +1033,7 @@ it("re-attaches the session with each turn's own bearer before the prompt", asyn
     bearer("Bearer b2"),
     "prompt",
   ]);
-  expect(toolsMock.open).toHaveBeenCalledWith({ excludedTools: ["sessions_yield"] });
+  expect(toolsMock.open).toHaveBeenCalledWith({});
 });
 
 it("applies model and thinking controls before re-attaching with the turn's tool bearer", async () => {
@@ -1223,6 +1223,48 @@ it("reports the message tool's delivery facts in the attempt result", async () =
     replayMetadata: { hadPotentialSideEffects: true },
   });
   expect(result).not.toHaveProperty("toolCallCount");
+});
+
+it.each([
+  {
+    label: "keeps an answer followed by another tool call",
+    text: "The dev server is up at http://localhost:5173.",
+    lastTool: "completed",
+  },
+  { label: "adds no failure text to a silent pause", text: "", lastTool: "failed" },
+])("announces a paused run once, never cancels it and $label", async ({ text, lastTool }) => {
+  toolsMock.close.mockResolvedValue({
+    ...(await loopback().close()),
+    yieldDetected: true,
+    yieldKeepsReply: true,
+    yieldAcknowledgment: "Waiting for the build.",
+  });
+  const onAgentEvent = vi.fn();
+  const starts = () =>
+    onAgentEvent.mock.calls.filter(
+      ([event]) => event.stream === "lifecycle" && event.data.phase === "start",
+    ).length;
+  let promptSignal: AbortSignal | undefined;
+  streamMock.consume.mockImplementation(async ({ turn, onPromptStarted, onOutputEvent }) => {
+    promptSignal = turn.signal;
+    await onPromptStarted?.({ authoritative: true });
+    expect(starts()).toBe(1);
+    await onPromptStarted?.({ authoritative: true });
+    await onOutputEvent?.({ type: "tool_call", toolCallId: "yield", status: "completed", text: "" });
+    await onOutputEvent?.({ type: "text_delta", text });
+    await onOutputEvent?.({ type: "tool_call", toolCallId: "last", status: lastTool, text: "" });
+    return { sawOutput: true, terminalStatus: "completed" };
+  });
+  const result = await runToolsTurn(makeInput({ onAgentEvent }));
+  expect(result).toMatchObject({
+    terminal: { kind: "ok" },
+    assistantTexts: text ? [text] : [],
+    yieldDetected: true,
+    yieldKeepsReply: true,
+    yieldAcknowledgment: "Waiting for the build.",
+  });
+  expect(promptSignal?.aborted).toBe(false);
+  expect(starts()).toBe(1);
 });
 
 describe("runAcpHarnessAttempt agent_end dispatch", () => {
@@ -2786,7 +2828,6 @@ describe("runAcpHarnessAttempt contained turns", () => {
     });
     expect(toolsMock.open).toHaveBeenCalledWith({
       hostOwnedTools: ["ls", "read", "write", "edit", "apply_patch", "exec", "process"],
-      excludedTools: ["sessions_yield"],
     });
     expect(decisions).toEqual([
       { outcome: "selected", optionId: "reject" },

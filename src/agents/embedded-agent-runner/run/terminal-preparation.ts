@@ -236,7 +236,10 @@ export function prepareEmbeddedRunTerminal(input: {
       rerouted: isProviderModelRerouted(requestedModelRef, effectiveModelRef, runParams.config),
     } satisfies Omit<AgentRunTerminalReceipt, "terminalDisposition">,
   });
-  const cleanYield = attempt.yieldDetected && input.terminalState.outcome.status === "ok";
+  const cleanYield =
+    attempt.yieldDetected &&
+    !attempt.yieldKeepsReply &&
+    input.terminalState.outcome.status === "ok";
   const payloadAssistant = cleanYield
     ? undefined
     : attempt.yieldDetected

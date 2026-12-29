@@ -467,6 +467,19 @@ describe("prepareEmbeddedRunTerminal", () => {
         assistantTexts.map((text) => expect.objectContaining({ text, isCommentary: true })),
       );
     });
+    it("delivers the reply of an agent that ends its own turn after a pause", async () => {
+      const text = "The dev server is up. I'll report when the helper is done.";
+      const prepared = await prepareAttempt({
+        attempt: attemptResult({
+          assistantTexts: [text],
+          lastAssistant: textAssistant(text),
+          yieldDetected: true,
+          yieldKeepsReply: true,
+        }),
+      });
+      expect(prepared.payloadsWithToolMedia).toEqual([expect.objectContaining({ text })]);
+      expect(prepared.payloadsWithToolMedia?.[0]).not.toHaveProperty("isCommentary");
+    });
     it.each([true, false])(
       "keeps paused turns free of synthetic replies with or without continuation (%s)",
       async (continuation) => {

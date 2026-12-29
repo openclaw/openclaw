@@ -391,6 +391,7 @@ export type EmbeddedRunAttemptResult = {
   compactionTokensAfter?: number;
   clientToolCalls?: Array<{ name: string; params: Record<string, unknown> }>;
   yieldDetected?: boolean;
+  yieldKeepsReply?: boolean;
   yieldAcknowledgment?: string;
   yieldMessageWaitRegistered?: boolean;
   yieldExecWakeArmed?: boolean;
