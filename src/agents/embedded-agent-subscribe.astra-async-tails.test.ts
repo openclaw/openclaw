@@ -72,7 +72,7 @@ type Request =
       readonly endTurn?: boolean;
       readonly terminalOnly?: boolean;
     };
-function responsesStream(id: string, request: Request) {
+function responsesStream(id: string, request: Request, beforeText?: Promise<void>) {
   const items: readonly WireItem[] =
     typeof request === "string"
       ? [finalAnswer(`msg_${id}`, request)]
@@ -85,6 +85,9 @@ function responsesStream(id: string, request: Request) {
     for (const [outputIndex, item] of items.entries()) {
       if (terminalOnly) {
         break;
+      }
+      if (item.type === "message" && beforeText) {
+        await beforeText;
       }
       yield {
         type: "response.output_item.added",
@@ -337,6 +340,88 @@ it.each([0, 1] as const)(
     expect(blocks).toEqual([answer]);
   },
 );
+
+it("sends at text_end after a different read clears the repeat guard", async () => {
+  const started = createDeferred();
+  const sent: string[] = [];
+  const { emit, subscription } = createSubscribedSessionHarness({
+    runId: "allowed-read",
+    blockReplyBreak: "text_end",
+    onBlockReply: async (payload) => {
+      if (payload.text) {
+        sent.push(payload.text);
+      }
+    },
+  });
+  onTestFinished(() => subscription.unsubscribe());
+  const reads: string[] = [];
+  const { agent, requests } = captureAgent(
+    [
+      {
+        ...makeTool("read"),
+        parameters: Type.Object({ path: Type.String() }),
+        execute: async (_id, args) => {
+          if (
+            !args ||
+            typeof args !== "object" ||
+            !("path" in args) ||
+            typeof args.path !== "string"
+          ) {
+            throw new Error("Expected a read path");
+          }
+          const fresh = args.path === "fresh.txt";
+          reads.push(args.path);
+          if (fresh) {
+            started.resolve();
+          }
+          return { content: [], details: {}, terminate: fresh };
+        },
+      },
+    ],
+    {
+      initialState: { model },
+      streamFn: () => {
+        if (requests.length === 1) {
+          return responsesStream(
+            "resp_start",
+            Array.from({ length: 19 }, (_, i) => syncLookup(i)),
+          );
+        }
+        if (requests.length === 2) {
+          return responsesStream("resp_denied", [syncLookup(19)]);
+        }
+        if (requests.length !== 3) {
+          throw new Error("Unexpected extra request");
+        }
+        return responsesStream(
+          "resp_allowed",
+          [
+            { ...syncLookup(20), async: true, arguments: JSON.stringify({ path: "fresh.txt" }) },
+            finalAnswer("msg_done", answer),
+          ],
+          started.promise,
+        );
+      },
+    },
+  );
+  setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
+  let early: string[] = [];
+  agent.subscribe(async (event) => {
+    if (
+      event.type === "message_end" &&
+      event.message.role === "assistant" &&
+      event.message.stopReason === "stop"
+    ) {
+      early = [...sent];
+    }
+    emit(event);
+    await subscription.waitForPendingEvents();
+  });
+  await withTestTimeout(agent.prompt("Check again."), 3000, "Read was not admitted");
+  expect(reads).toEqual([...Array<string>(19).fill("counter.txt"), "fresh.txt"]);
+  expect(early).toEqual([answer]);
+  expect(sent).toEqual([answer]);
+});
 
 it.each([true, false].flatMap((stop) => [true, false].map((asyncCall) => ({ stop, asyncCall }))))(
   "holds text_end block delivery until the repeat denial settles (stop=$stop, async=$asyncCall)",

@@ -86,11 +86,13 @@ function isRepeatable(repeatable: ToolRepeatable | undefined, args: unknown): bo
 export function mayBlockPendingToolCalls(
   state: ToolRepeatState | undefined,
   content: readonly { type: string; name?: string }[],
+  start: number,
 ): boolean {
   let count = 0;
   let previousName: string | undefined;
-  for (const block of content) {
-    if (block.type !== "toolCall" || !block.name) {
+  for (let index = start; index < content.length; index++) {
+    const block = content[index];
+    if (block?.type !== "toolCall" || !block.name) {
       continue;
     }
     if (block.name !== previousName) {

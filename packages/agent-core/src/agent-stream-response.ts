@@ -286,8 +286,7 @@ export async function streamAgentResponse(
   };
   const recoveryEnabled =
     Boolean(config.toolRepeatRecoveryAttempts) && config.toolRepeatGuard !== false;
-  const initialRepeatState =
-    recoveryEnabled && config.toolRepeatState ? { ...config.toolRepeatState } : undefined;
+  let classifiedContentCount = 0;
   let responseHasDenial = false;
   let repeatDecision: Promise<void> | undefined;
   const enqueueTools = (
@@ -328,6 +327,9 @@ export async function streamAgentResponse(
           onRepeatDecision: decision
             ? async (blocked) => {
                 responseHasDenial ||= blocked;
+                if (!commitAssistant) {
+                  classifiedContentCount += message.content.length;
+                }
                 decision.resolve();
                 if (commitAssistant) {
                   await commitAssistant(responseHasDenial);
@@ -545,7 +547,11 @@ export async function streamAgentResponse(
                 const holdForToolSettlement =
                   textUpdate &&
                   (responseHasDenial ||
-                    mayBlockPendingToolCalls(initialRepeatState, message.content));
+                    mayBlockPendingToolCalls(
+                      config.toolRepeatState,
+                      message.content,
+                      classifiedContentCount,
+                    ));
                 await emit({
                   type: "message_update",
                   ...(holdForToolSettlement ? { holdForToolSettlement: true as const } : {}),
