@@ -421,9 +421,9 @@ export async function applyFinalGatewayRunConfigEnv(params: {
     restoreAppliedGatewayRunConfigEnvironment(false);
     if (preparedSnapshot) {
       params.runtime.error(
-        `Refusing to start the gateway because the final config read became invalid. Run \`${formatCliCommand("openclaw config validate")}\`, fix the config, then restart the gateway.`,
+        "Refusing to start the gateway because the final config read became invalid. Retry startup after fixing the config.",
       );
-      params.runtime.exit(78);
+      params.runtime.exit(1);
       return false;
     }
     await pinGatewayRunRuntimePaths();

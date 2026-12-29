@@ -648,23 +648,28 @@ describe("gateway run option collisions", () => {
     });
   });
 
-  it("exits 78 when the final config is invalid after selecting runtime paths", async () => {
+  it("rejects an invalid final config after a prepared config selected runtime paths", async () => {
     const selectedStateDir = "/tmp/openclaw-prepared-selected-state";
     await withEnvAsync({ OPENCLAW_STATE_DIR: undefined }, async () => {
       const selectedConfig = localConfig({ OPENCLAW_STATE_DIR: selectedStateDir });
       configState.snapshot = configSnapshot(selectedConfig, { parsed: selectedConfig });
+      const { applyFinalGatewayRunConfigEnv } = await import("./pre-bootstrap.js");
       await selectAndPrepareConfig();
       expect(process.env.OPENCLAW_STATE_DIR).toBe(selectedStateDir);
 
-      configState.snapshot = {
+      const invalidSnapshot = {
         ...configState.snapshot,
         issues: [{ message: "invalid", path: "gateway" }],
         valid: false,
       };
-      await expect(runGatewayCli(["gateway", "run"])).rejects.toThrow("__exit__:78");
+      await expect(
+        applyFinalGatewayRunConfigEnv({
+          runtime: defaultRuntime,
+          snapshot: invalidSnapshot as ConfigFileSnapshot,
+        }),
+      ).rejects.toThrow("__exit__:1");
 
       expect(runtimeErrors.join("\n")).toContain("final config read became invalid");
-      expect(runtimeErrors.join("\n")).toContain("openclaw config validate");
       expect(startGatewayServer).not.toHaveBeenCalled();
     });
   });
