@@ -5,6 +5,7 @@ import type {
   DesktopTestResult,
 } from "../../packages/gateway-protocol/src/schema/computer.js";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
+import type { ModelRef } from "../agents/model-ref-shared.js";
 import { assertConfigWriteAllowedInCurrentMode } from "../config/config-write-guard.js";
 import { resolveIsConfigReadOnly } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -65,9 +66,9 @@ const checkGuidance = new Map([
 
 async function gatewayAllowsComputer(
   config: OpenClawConfig,
-  checked?: ComputerUseCapabilityDescriptor,
+  source: { agentId: string; model?: ModelRef } | { checked: ComputerUseCapabilityDescriptor },
 ) {
-  if (!checked && !config.tools?.gatewayPolicy) {
+  if (!("checked" in source) && !config.tools?.gatewayPolicy) {
     return true;
   }
   const { applyGatewayToolPolicy, isGatewayToolAllowedWithoutAction } =
@@ -75,22 +76,36 @@ async function gatewayAllowsComputer(
   if (config.tools?.gatewayPolicy && isGatewayToolAllowedWithoutAction("computer", config)) {
     return false;
   }
-  const { availableComputerActions, createComputerToolSchema } =
+  const { availableComputerActions, COMPUTER_TOOL_ACTIONS, createComputerToolSchema } =
     await import("../agents/tools/computer-tool-schema.js");
-  const actions = checked
-    ? availableComputerActions(checked.actions, true)
-    : (await import("../plugins/computer-use-contract.js")).COMPUTER_USE_V2_ACTION_NAMES;
+  const actions =
+    "checked" in source
+      ? availableComputerActions(source.checked.actions, true)
+      : (await import("../plugins/computer-use-contract.js")).COMPUTER_USE_V2_ACTION_NAMES;
   const { canStartCuaExecution } = await import("../agents/tools/computer-tool-request.js");
   const starters = actions.filter(canStartCuaExecution);
-  if (!starters.length) {
+  const allows = (candidates: typeof actions, allowTakeControl: boolean) => {
+    const parameters = createComputerToolSchema(candidates, "paired", allowTakeControl);
+    return applyGatewayToolPolicy([{ name: "computer", parameters }], config).length > 0;
+  };
+  if (!starters.length || !allows(starters, config.desktop?.host?.enabled === true)) {
     return false;
   }
-  const parameters = createComputerToolSchema(
-    starters,
-    "paired",
-    config.desktop?.host?.enabled === true,
-  );
-  return applyGatewayToolPolicy([{ name: "computer", parameters }], config).length > 0;
+  if ("checked" in source || !source.model || allows(COMPUTER_TOOL_ACTIONS, true)) {
+    return true;
+  }
+  const { resolveCliRuntimeExecutionProvider } = await import("../agents/model-runtime-aliases.js");
+  const runtime = resolveCliRuntimeExecutionProvider({
+    cfg: config,
+    agentId: source.agentId,
+    provider: source.model.provider,
+    modelId: source.model.model,
+  });
+  if (!runtime) {
+    return true;
+  }
+  const { resolveCliBackendConfig } = await import("../agents/cli-backends.js");
+  return !resolveCliBackendConfig(runtime, config, { agentId: source.agentId })?.bundleMcp;
 }
 
 async function resolveDesktopModel(cfg: OpenClawConfig, agentId: string) {
@@ -561,7 +576,7 @@ export async function setupGatewayDesktop(params: {
         policy.providerProfileAlsoAllow,
       ),
     ]) ||
-    !(await gatewayAllowsComputer(current))
+    !(await gatewayAllowsComputer(current, { agentId, model }))
   ) {
     recordTest({
       outcome: "failed",
@@ -735,7 +750,7 @@ export async function setupGatewayDesktop(params: {
     }
     effects.assertCurrent();
     if (!failure && binding && checked) {
-      if (!(await gatewayAllowsComputer(current, checked))) {
+      if (!(await gatewayAllowsComputer(current, { checked }))) {
         recordTest({
           outcome: "failed",
           step: "policy",

@@ -194,6 +194,37 @@ it.each([
   },
 );
 
+it.each([
+  { runtime: "claude-cli", actions: ["list_windows"], allowed: false },
+  { runtime: "claude-cli", actions: ["left_click", "list_windows"], allowed: true },
+  { runtime: "openclaw", actions: ["list_windows"], allowed: true },
+])(
+  "checks computer discovery for $runtime with $actions",
+  async ({ runtime, actions, allowed }) => {
+    const config = {
+      agents: {
+        defaults: {
+          model: "anthropic/claude-opus-5-5",
+          models: { "anthropic/claude-opus-5-5": { agentRuntime: { id: runtime } } },
+        },
+      },
+      tools: { gatewayPolicy: { allow: ["computer"], actions: { computer: actions } } },
+    };
+    await fixture(config, async ({ attempt, check }) => {
+      check.mockResolvedValue({ ...checked, actions: [...checked.actions, "list_windows"] });
+      const prompts = await attempt(["allow"]);
+      expect(check).toHaveBeenCalledTimes(allowed ? 1 : 0);
+      expect(await hasStoredComputerConsent(resolveConfigPath())).toBe(allowed);
+      if (!allowed) {
+        expect(prompts.note).toHaveBeenCalledWith(
+          expect.stringContaining("tool policy"),
+          expect.any(String),
+        );
+      }
+    });
+  },
+);
+
 it("requires a first computer action before proof and after provider discovery", async () => {
   const config = (actions: string[]) => ({
     ...vision,
