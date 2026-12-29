@@ -264,6 +264,19 @@ async function runLoop(
 
       const queuedContext =
         getInternalSteeringQueueObserver(config.getSteeringMessages)?.drainContext?.() ?? [];
+      const guidance = toolRepeatState.recovery?.pendingGuidance;
+      if (
+        guidance &&
+        !state.context.messages.some(
+          (message) =>
+            isOpenClawSystemUpdateMessage(message) &&
+            message.role === "custom" &&
+            message.timestamp === guidance.timestamp &&
+            message.content === guidance.content,
+        )
+      ) {
+        promptContext.push(guidance);
+      }
       if (promptContext.length > 0 || queuedContext.length > 0) {
         pendingMessages = [...promptContext, ...queuedContext];
         promptContext = [];
@@ -299,11 +312,11 @@ async function runLoop(
         streamFn,
         runtime,
       );
-      const { message } = streamed;
+      let { message } = streamed;
 
       const providerFailed = message.stopReason === "error" || message.stopReason === "aborted";
       if (!providerFailed && toolRepeatState.recovery) {
-        toolRepeatState.recovery.pendingCallId = undefined;
+        toolRepeatState.recovery.pendingGuidance = undefined;
       }
       const remainingToolCalls = providerFailed
         ? []
@@ -330,9 +343,10 @@ async function runLoop(
             )
           : undefined;
       const batches = [...streamed.batches, ...(terminalToolBatch ? [terminalToolBatch] : [])];
-      const executedToolBatch: ExecutedToolCallBatch | undefined = batches.length
+      const executedToolBatch = batches.length
         ? combineExecutedToolBatches(config, message, batches)
         : undefined;
+      message = executedToolBatch?.message ?? message;
       const toolResults = executedToolBatch?.messages ?? [];
       turnTaint.observeTools(toolResults);
       hasMoreToolCalls =

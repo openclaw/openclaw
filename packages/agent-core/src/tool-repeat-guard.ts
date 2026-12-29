@@ -1,11 +1,12 @@
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { prepareDispatchArguments, readDispatchCall } from "./dispatch-call.js";
 import { copyInternalToolResultState, getInternalToolRepeatArguments } from "./internal-hooks.js";
+import { SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE } from "./operator-messages.js";
 import type {
-  AgentMessage,
   AgentTool,
   AgentToolCall,
   AgentToolResult,
+  CustomMessage,
   ToolRepeatable,
 } from "./types.js";
 
@@ -23,7 +24,7 @@ export type ToolRepeatState = {
     attempts: number;
     blocked: Map<string, ToolRepeatVerdict>;
     limit: number;
-    pendingCallId?: string;
+    pendingGuidance?: CustomMessage;
   };
 };
 
@@ -137,36 +138,18 @@ export function appendToolRepeatNote<T extends AgentToolResult<unknown>>(
   });
 }
 
-export function addToolRepeatRecoveryGuidance(
-  messages: AgentMessage[],
-  recovery: NonNullable<ToolRepeatState["recovery"]>,
-): void {
-  const text =
-    recovery.attempts === 1
-      ? "The repeated call stays blocked. Check what already completed. Use a different approach or answer with what you have."
-      : "Finish now without calling tools. Answer from the results you have or explain what is missing.";
-  const index = messages.findLastIndex(
-    (message) => message.role === "toolResult" && message.toolCallId === recovery.pendingCallId,
-  );
-  const result = messages[index];
-  if (result?.role !== "toolResult") {
-    messages.push({
-      role: "user",
-      runtimeContext: {},
-      operatorMessage: { turnScoped: true },
-      content: text,
-      timestamp: Date.now(),
-    });
-    return;
-  }
-  const content = result.content.slice();
-  const last = content.at(-1);
-  if (last?.type === "text") {
-    content[content.length - 1] = { ...last, text: last.text + " " + text };
-  } else {
-    content.push({ type: "text", text });
-  }
-  messages[index] = copyInternalToolResultState(result, { ...result, content });
+export function createToolRepeatRecoveryGuidance(attempt: number): CustomMessage {
+  return {
+    role: "custom",
+    customType: SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE,
+    display: false,
+    details: { kind: "runtime-context", turnScoped: true, replay: "append" },
+    content:
+      attempt === 1
+        ? "The repeated call stays blocked. Check what already completed. Use a different approach or answer with what you have."
+        : "Finish now without calling tools. Answer from the results you have or explain what is missing.",
+    timestamp: Date.now(),
+  };
 }
 
 export function createToolRepeatStopResult(

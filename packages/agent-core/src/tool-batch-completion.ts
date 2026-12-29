@@ -9,6 +9,7 @@ import type {
 import type { ExecutedToolCallBatch } from "./agent-stream-response.js";
 import { getInternalToolTurnInputScope } from "./internal-hooks.js";
 import type { FinalizedToolCallOutcome } from "./tool-call-outcome.js";
+import { createToolRepeatRecoveryGuidance } from "./tool-repeat-guard.js";
 import type { AgentLoopConfig } from "./types.js";
 
 export function mergeToolExecutionFailure(
@@ -97,7 +98,7 @@ export function combineExecutedToolBatches(
   config: Pick<AgentLoopConfig, "completesToolTurn" | "toolRepeatState">,
   message: AssistantMessage,
   batches: readonly ExecutedToolCallBatch[],
-): ExecutedToolCallBatch {
+): ExecutedToolCallBatch & { message: AssistantMessage } {
   const messages = batches.flatMap((batch) => batch.messages);
   const terminalToolCallIds = batches.flatMap((batch) => batch.terminalToolCallIds);
   let fatal: ExecutedToolCallBatch["fatal"];
@@ -122,24 +123,31 @@ export function combineExecutedToolBatches(
   const recovery = config.toolRepeatState?.recovery;
   let repeatStop = batches.find((batch) => batch.repeatStop)?.repeatStop;
   let terminate = completesToolTurn || hasTerminalToolOutput(batches);
+  let settledMessage = message;
   if (repeatStop && recovery) {
     if (!batches.every((batch) => batch.repeatStop)) {
+      repeatStop = undefined;
+    } else if (hasFinalAnswerAfterToolCalls(message)) {
+      if (message.stopReason === "toolUse") {
+        settledMessage = { ...message, stopReason: "stop" };
+      }
+      terminate = true;
       repeatStop = undefined;
     } else if (
       completesToolTurn ||
       message.stopReason === "error" ||
-      message.stopReason === "aborted" ||
-      hasFinalAnswerAfterToolCalls(message)
+      message.stopReason === "aborted"
     ) {
       terminate = true;
       repeatStop = undefined;
     } else if (!fatal && recovery.attempts < recovery.limit) {
       recovery.attempts++;
-      recovery.pendingCallId = messages.at(-1)?.toolCallId ?? repeatStop.toolCallId;
+      recovery.pendingGuidance = createToolRepeatRecoveryGuidance(recovery.attempts);
       repeatStop = undefined;
     }
   }
   return {
+    message: settledMessage,
     messages,
     terminalToolCallIds,
     steeringMessages: [...new Set(batches.flatMap((batch) => batch.steeringMessages))],

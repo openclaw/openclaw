@@ -30,7 +30,7 @@ import { createStreamSteering } from "./stream-steering.js";
 import { hasTerminalToolOutput, mergeToolExecutionFailure } from "./tool-batch-completion.js";
 import type { FinalizedToolCallOutcome } from "./tool-call-outcome.js";
 import { resolveAgentAssistantTurnId } from "./tool-execution-context.js";
-import { addToolRepeatRecoveryGuidance, type ToolRepeatVerdict } from "./tool-repeat-guard.js";
+import type { ToolRepeatVerdict } from "./tool-repeat-guard.js";
 import { withToolResultContentSource } from "./turn-taint.js";
 import type {
   AgentContext,
@@ -171,10 +171,6 @@ export async function streamAgentResponse(
   continuationRequired: boolean;
 }> {
   const sourceMessages = [...context.messages];
-  const recovery = config.toolRepeatState?.recovery;
-  if (recovery?.pendingCallId !== undefined) {
-    addToolRepeatRecoveryGuidance(sourceMessages, recovery);
-  }
   const convertMessages = async (messages: AgentMessage[], projectionSignal = signal) => {
     const transformed = config.transformContext
       ? await config.transformContext(messages, projectionSignal)

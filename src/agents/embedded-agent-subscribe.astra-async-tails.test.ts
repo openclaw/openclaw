@@ -132,6 +132,8 @@ type Scenario = {
 const answer = "Use counter B.";
 const syncLookup = (index: number) => ({
   ...lookupCall,
+  name: "read",
+  arguments: JSON.stringify({ path: "counter.txt" }),
   async: false,
   id: "fc_" + index,
   call_id: "call_" + index,
@@ -265,8 +267,15 @@ it.each([
     Parameters<typeof createSubscribedSessionHarness>[0]["onBeforeTerminalDelivery"]
   >;
   const beforeTerminalDelivery = vi.fn<BeforeDelivery>(async () => undefined);
+  const lifecycle: Record<string, unknown>[] = [];
   const { subscription, emit } = createSubscribedSessionHarness({
     runId: "run",
+    replaySafeToolNames: new Set(["read"]),
+    onAgentEvent: ({ stream, data }) => {
+      if (stream === "lifecycle") {
+        lifecycle.push(data);
+      }
+    },
     onBlockReply: handler,
     blockReplyBreak: "message_end",
     ...(delivery === "deferred" ? { onBeforeTerminalDelivery: beforeTerminalDelivery } : {}),
@@ -285,10 +294,10 @@ it.each([
       messages: [],
       tools: [
         {
-          name: "lookup",
+          name: row.repeatRecovery ? "read" : "lookup",
           label: "lookup",
           description: "lookup",
-          parameters: Type.Object({}),
+          parameters: row.repeatRecovery ? Type.Object({ path: Type.String() }) : Type.Object({}),
           execute: lookup,
         },
       ],
@@ -322,6 +331,10 @@ it.each([
   expect(pending).toEqual([]);
   if (row.repeatRecovery) {
     expect(lookup).toHaveBeenCalledTimes(19);
+    const end = lifecycle.at(-1);
+    expect(end).toMatchObject({ phase: "end", stopReason: "stop" });
+    expect(end?.replayInvalid).not.toBe(true);
+    expect(end?.livenessState).not.toBe("abandoned");
     expect(messages.at(-1)).toMatchObject({
       role: "toolResult",
       isError: true,
@@ -333,6 +346,9 @@ it.each([
     });
   }
   const completed = subscription.getCurrentAttemptAssistant();
+  if (row.repeatRecovery) {
+    expect(completed?.stopReason).toBe("stop");
+  }
   const attempt: EmbeddedRunAttemptWithReceiptEvidence = {
     ...makeEmbeddedRunnerAttempt({
       sessionIdUsed: "session",

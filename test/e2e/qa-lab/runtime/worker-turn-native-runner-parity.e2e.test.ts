@@ -45,6 +45,7 @@ const hasImage = (content: unknown) =>
 
 // One scripted provider serves both hosts, so each sees identical model output.
 function scriptedProvider() {
+  const recoveryPrefixes = new Map<string, ProviderMessage[]>();
   const requests: Array<{ id: string; step: string }> = [];
   const errors: unknown[] = [];
   const server = createNativeProvider(
@@ -74,10 +75,45 @@ function scriptedProvider() {
         return reply(`IMAGE-SEEN=${seen}`);
       }
       const recovering = kase === "recovery";
-      if (recovering && toolResults.length >= 20) {
-        const redirected = toolResults.at(-1)?.includes("different approach");
-        requests.push({ id, step: `recovery:${toolResults.length}:${redirected}` });
-        return reply(redirected ? "RECOVERED" : "NO GUIDANCE");
+      if (recovering && toolResults.length === 20) {
+        const redirected =
+          messages
+            .slice(userIndex + 1)
+            .filter((m) => m.role !== "tool" && text(m.content).includes("different approach"))
+            .length === 1;
+        requests.push({ id, step: "recovery:20:" + redirected });
+        if (!redirected) {
+          return reply("NO GUIDANCE");
+        }
+        recoveryPrefixes.set(id, messages);
+        return writeNativeCompletion(
+          response,
+          "rp-" + requests.length,
+          modelId!,
+          {
+            role: "assistant",
+            tool_calls: [
+              {
+                index: 0,
+                id: "call-" + id + "-fresh",
+                type: "function",
+                function: {
+                  name: "exec",
+                  arguments: JSON.stringify({ command: "cat repeated.txt" }),
+                },
+              },
+            ],
+          },
+          "tool_calls",
+        );
+      }
+      if (recovering && toolResults.length > 20) {
+        const prefix = recoveryPrefixes.get(id);
+        const stable =
+          prefix && JSON.stringify(messages.slice(0, prefix.length)) === JSON.stringify(prefix);
+        const observed = toolResults.at(-1) === "x".repeat(19);
+        requests.push({ id, step: "fresh:" + observed + ":" + stable });
+        return reply(stable && observed ? "RECOVERED" : "INVALID CONTINUATION");
       }
       if (recovering || toolResults.length === 0) {
         const count = recovering && toolResults.length === 0 ? 19 : 1;
@@ -239,11 +275,13 @@ it.skipIf(process.platform === "win32")(
           "repeat:19",
           "repeat:1",
           "recovery:20:true",
+          "fresh:true:true",
           "exec",
           "final:RUNNER-TOOL-OUT",
           "image:true",
         ]);
         expect(before.paired).toContain("assistant: RECOVERED");
+        expect(before.paired.join("\n")).not.toContain("different approach");
         for (const dir of [workspaceDir, folder]) {
           expect(await readFile(path.join(dir, "repeated.txt"), "utf8")).toBe("x".repeat(19));
         }

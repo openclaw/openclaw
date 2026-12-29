@@ -11,6 +11,7 @@ import type {
 } from "@openclaw/llm-core";
 import { runAgentLoop } from "./agent-loop.js";
 import { TranscriptNotContinuableError } from "./errors.js";
+import { convertToLlm } from "./harness/messages.js";
 import {
   attachInternalSyncSteeringGetter,
   getInternalBeforeRequest,
@@ -44,11 +45,12 @@ import type {
 
 export type { QueueMode } from "./types.js";
 
+function isModelMessage(message: AgentMessage): message is Message {
+  return message.role === "user" || message.role === "assistant" || message.role === "toolResult";
+}
+
 function defaultConvertToLlm(messages: AgentMessage[]): Message[] {
-  return messages.filter(
-    (message) =>
-      message.role === "user" || message.role === "assistant" || message.role === "toolResult",
-  );
+  return messages.filter(isModelMessage);
 }
 
 const DEFAULT_MODEL = {
@@ -491,7 +493,13 @@ export class Agent {
               return await this.prepareNextTurn?.(this.signal);
             }
           : undefined,
-      convertToLlm: this.convertToLlm,
+      convertToLlm:
+        this.convertToLlm === defaultConvertToLlm && repeat?.recoveryAttempts
+          ? (messages) =>
+              convertToLlm(
+                messages.filter((m) => isModelMessage(m) || isOpenClawSystemUpdateMessage(m)),
+              )
+          : this.convertToLlm,
       transformContext: this.transformContext,
       getApiKey: this.getApiKey,
       getSteeringMessages,

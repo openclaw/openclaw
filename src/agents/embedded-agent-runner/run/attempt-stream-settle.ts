@@ -28,6 +28,7 @@ import type { AgentRunAttemptFailureSource } from "../../agent-run-terminal-outc
 import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agent-runtime-id.js";
 import { projectAudioUploads, transcribeAudioUploads } from "../../audio-upload-fallback.js";
 import type { NativeWebSearchToolPolicyParams } from "../../codex-native-web-search-core.js";
+import { isSettledToolAnswer } from "../../embedded-agent-subscribe.assistant-snapshot.js";
 import type { subscribeEmbeddedAgentSession } from "../../embedded-agent-subscribe.js";
 import { AgentHarnessPreflightError } from "../../harness/errors.js";
 import { resolveImageSanitizationLimits } from "../../image-sanitization.js";
@@ -222,11 +223,17 @@ export async function settleEmbeddedAttemptStream(input: {
     }
     const messagesSnapshot = snapshotSelection.messagesSnapshot;
     const lastAssistant = messagesSnapshot.findLast((message) => message.role === "assistant");
-    const currentAttemptAssistant = findCurrentAttemptAssistantMessage({
+    const transcriptAssistant = findCurrentAttemptAssistantMessage({
       messagesSnapshot,
       prePromptMessageCount: input.prePromptMessageCount,
     });
     const currentAttemptCompletedAssistant = subscription.getCurrentAttemptAssistant();
+    const currentAttemptAssistant = isSettledToolAnswer(
+      transcriptAssistant,
+      currentAttemptCompletedAssistant,
+    )
+      ? currentAttemptCompletedAssistant
+      : transcriptAssistant;
     const attemptUsage = subscription.getUsageTotals();
     const transcriptUsageSnapshot = findLatestUncompactedAttemptUsageSnapshot({
       messagesSnapshot,

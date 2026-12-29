@@ -43,6 +43,8 @@ The blocked call stays blocked during recovery, even after a different call.
 OpenClaw doesn't resend your message or replay the command. If the model hits the
 limit again after the last attempt, the turn ends with `tool_repeat_limit`.
 Stop cancels recovery. A new message from you resets the recovery budget.
+Recovery instructions stay in the model's history until compaction so later
+requests can reuse the same prompt. They don't appear in chat.
 
 ### Tools that repeat by design
 

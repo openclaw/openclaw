@@ -1,12 +1,10 @@
 import { isResponsesOutputLimitToolCallError } from "@openclaw/ai/diagnostics";
 import { isContextOverflow } from "@openclaw/ai/internal/runtime";
 import {
-  hasFinalAnswerAfterToolCalls,
   hasOnlyAssistantReasoningContent,
   isReasoningOnlyLengthAssistantTurn,
 } from "@openclaw/ai/internal/shared";
 import { REPETITIVE_OUTPUT_STOPPED_TEXT } from "../../../../packages/agent-core/src/errors.js";
-import { TOOL_REPEAT_LIMIT_CODE } from "../../../../packages/agent-core/src/tool-repeat-guard.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import {
   MALFORMED_TOOL_CALL_ARGUMENTS_ERROR_CODE,
@@ -36,7 +34,6 @@ import {
   TOOL_FAILURE_INSTRUCTION,
   turnHoldsToolFailureInstruction,
 } from "../../tool-outcome-instructions.js";
-import { readToolResultDetails } from "../../tool-result-error.js";
 import { isResumingAlreadyPendingSessionsYieldResult } from "../../tools/sessions-yield-tool.js";
 import { isFailoverProviderRefusal } from "../embedded-cyber-failover.js";
 import { isZeroUsageEmptyStopAssistantTurn } from "../empty-assistant-turn.js";
@@ -462,14 +459,6 @@ export function resolveSettledToolBatchEvidence(
     allToolsProvenSettled &&
     failedToolNames.size === 0,
   );
-  const onlyRepeatDenials =
-    allToolsProvenSettled &&
-    requestedToolCalls.every(({ id }) => {
-      const result = id === null ? undefined : settledToolResults.get(id);
-      return (
-        result?.isError && readToolResultDetails(result)?.deniedReason === TOOL_REPEAT_LIMIT_CODE
-      );
-    });
   const hasUnsettledToolError = Boolean(
     attempt.lastToolError &&
     !hasStaleToolError &&
@@ -494,7 +483,6 @@ export function resolveSettledToolBatchEvidence(
     assistant,
     allToolCallsRecorded,
     allToolsProvenSettled,
-    onlyRepeatDenials,
     parkedCodeModeRun,
     failedToolNames,
     hasStaleToolError,
@@ -533,7 +521,6 @@ export function resolveSettledToolTerminalContinuation(
   const {
     assistant: toolBatchAssistant,
     allToolsProvenSettled,
-    onlyRepeatDenials,
     parkedCodeModeRun,
     failedToolNames,
     hasStaleToolError,
@@ -560,11 +547,7 @@ export function resolveSettledToolTerminalContinuation(
   );
   if (
     params.payloadCount !== 0 ||
-    (assistantState.visibleText.length > 0 &&
-      (assistantState.assistant?.stopReason === "stop" ||
-        (onlyRepeatDenials &&
-          assistantState.assistant?.stopReason === "toolUse" &&
-          hasFinalAnswerAfterToolCalls(assistantState.assistant)))) ||
+    (assistantState.assistant?.stopReason === "stop" && assistantState.visibleText.length > 0) ||
     (!params.allowEmptyStopContinuation &&
       assistantState.silent &&
       assistantState.nonVisibleEligibleForSilentReply) ||

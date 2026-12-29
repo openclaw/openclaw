@@ -329,7 +329,8 @@ describe("prepareEmbeddedAttemptAgentSession", () => {
     await first.agent.prompt("read the file");
     expect(first.requests).toHaveLength(21);
     expect(first.requests.at(-1)?.at(-1)).toMatchObject({
-      content: [{ text: expect.stringContaining("different approach") }],
+      operatorMessage: { turnScoped: true },
+      content: expect.stringContaining("different approach"),
     });
     expect(executed).toHaveLength(19);
 
@@ -347,12 +348,17 @@ describe("prepareEmbeddedAttemptAgentSession", () => {
     }
     expect(executed).toHaveLength(19);
     expect(resumed.requests).toHaveLength(1);
-    expect(JSON.stringify(resumed.requests[0])).toContain("different approach");
+    expect(JSON.stringify(resumed.requests[0]).match(/different approach/gu)).toHaveLength(1);
     expect(resumed.agent.state.messages.at(-1)).toMatchObject({ errorCode: "tool_repeat_limit" });
 
     await resumed.agent.prompt("new input");
     expect(executed).toHaveLength(20);
-    expect(JSON.stringify(resumed.requests[1])).not.toContain("different approach");
+    expect(resumed.requests[1]?.slice(0, resumed.requests[0]?.length)).toEqual(resumed.requests[0]);
+    expect(resumed.requests[1]?.at(-1)).toMatchObject({
+      role: "user",
+      content: [{ type: "text", text: "new input" }],
+    });
+    expect(JSON.stringify(resumed.requests[1]).match(/different approach/gu)).toHaveLength(1);
     expect(resumed.agent.state.messages.at(-1)).toMatchObject({ content: [{ text: "done" }] });
   });
 

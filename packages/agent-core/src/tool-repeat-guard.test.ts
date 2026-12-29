@@ -34,6 +34,12 @@ function turns(count: number, toolCall: (index: number) => AgentToolCall) {
 }
 
 const answer = [{ type: "text" as const, text: "done" }];
+const guidance = (text: string) => ({
+  role: "user",
+  operatorMessage: { turnScoped: true },
+  runtimeContext: {},
+  content: expect.stringContaining(text),
+});
 
 describe("observeToolRepeat", () => {
   it("notes the third identical call and stops at the twentieth", () => {
@@ -280,18 +286,22 @@ describe("agent loop repeat guard", () => {
     await agent.prompt("start");
 
     expect(executed).toEqual([...Array<string>(19).fill("check"), "wait"]);
-    expect(requests[20]?.at(-1)).toMatchObject({
+    for (const index of [20, 21]) {
+      const prefix = requests[index] ?? [];
+      expect(requests[index + 1]?.slice(0, prefix.length)).toEqual(prefix);
+    }
+    expect(requests[20]?.at(-2)).toMatchObject({
       role: "toolResult",
       isError: true,
-      content: [{ text: expect.stringContaining("different approach") }],
+      details: { deniedReason: TOOL_REPEAT_LIMIT_CODE },
+      content: [{ text: expect.not.stringContaining("different approach") }],
     });
+    expect(requests[20]?.at(-1)).toMatchObject(guidance("different approach"));
     expect(requests[21]?.at(-1)).toMatchObject({
       toolCallId: "duplicate",
       details: { deniedReason: TOOL_REPEAT_LIMIT_CODE },
     });
-    expect(requests[22]?.at(-1)).toMatchObject({
-      content: [{ text: expect.stringContaining("without calling tools") }],
-    });
+    expect(requests[22]?.at(-1)).toMatchObject(guidance("without calling tools"));
     expect(agent.state.messages.filter((message) => message.role === "user")).toHaveLength(1);
     expect(agent.state.messages.at(-1)).toMatchObject({ role: "assistant", content: answer });
   });
@@ -339,10 +349,11 @@ describe("agent loop repeat guard", () => {
       ...Array<string>(19).fill("second"),
       "other",
     ]);
-    expect(requests.at(-1)?.at(-1)).toMatchObject({
+    expect(requests.at(-1)?.at(-2)).toMatchObject({
       toolCallId: "again",
-      content: [{ text: expect.stringContaining("without calling tools") }],
+      details: { deniedReason: TOOL_REPEAT_LIMIT_CODE },
     });
+    expect(requests.at(-1)?.at(-1)).toMatchObject(guidance("without calling tools"));
     expect(agent.state.messages.at(-1)).toMatchObject({ role: "assistant", content: answer });
   });
 
@@ -427,8 +438,9 @@ describe("agent loop repeat guard", () => {
     const result = (step: number, id: string) =>
       requests[step]?.find((message) => message.role === "toolResult" && message.toolCallId === id);
     expect(result(2, "request-2-call-1")).toMatchObject({
-      content: [{ text: expect.stringContaining("different approach") }],
+      details: { deniedReason: TOOL_REPEAT_LIMIT_CODE },
     });
+    expect(requests[2]?.at(-1)).toMatchObject(guidance("different approach"));
     expect(result(3, "request-3-call-0")).toMatchObject({
       content: [{ text: expect.not.stringContaining("without calling tools") }],
     });
@@ -437,9 +449,18 @@ describe("agent loop repeat guard", () => {
       isError: false,
     });
     expect(result(4, "request-4-call-1")).toMatchObject({
-      content: [{ text: expect.stringContaining("without calling tools") }],
+      details: { deniedReason: TOOL_REPEAT_LIMIT_CODE },
     });
-    expect(JSON.stringify(agent.state.messages)).not.toContain("without calling tools");
+    expect(requests[4]?.at(-1)).toMatchObject(guidance("without calling tools"));
+    const hidden = agent.state.messages.filter((message) => message.role === "custom");
+    expect(hidden).toMatchObject(
+      ["different approach", "without calling tools"].map((text) => ({
+        customType: "openclaw.system-update",
+        display: false,
+        content: expect.stringContaining(text),
+        details: { kind: "runtime-context", turnScoped: true, replay: "append" },
+      })),
+    );
     expect(agent.state.messages.at(-1)).toMatchObject({ role: "assistant", content: answer });
     expect(agent.state.messages.filter((message) => message.role === "toolResult")).toHaveLength(
       25,
@@ -610,7 +631,8 @@ describe("agent loop repeat guard", () => {
     await agent.prompt("start");
 
     expect(requests[21]?.at(-1)).toMatchObject({ role: "user", content: "Read it again" });
-    expect(JSON.stringify(requests[21])).not.toMatch(/without calling tools|different approach/u);
+    expect(requests[21]?.slice(0, requests[20]?.length)).toEqual(requests[20]);
+    expect(JSON.stringify(requests[21])).not.toContain("without calling tools");
     expect(executed).toHaveLength(20);
     expect(agent.state.messages.at(-1)).toMatchObject({ role: "assistant", content: answer });
   });
