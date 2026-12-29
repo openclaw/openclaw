@@ -112,9 +112,15 @@ type AssistantEventTiming = TextArrival & {
   tail?: TextArrival;
   trackTextAppends?: boolean;
   textAppends?: TextAppend;
+  deferredText?: () => AssistantEventTiming | undefined;
 };
 const assistantEventTimes = new WeakMap<object, AssistantEventTiming>();
 let arrivalOrder = 0;
+
+function resolveAssistantTiming(event: object) {
+  const timing = assistantEventTimes.get(event);
+  return timing?.deferredText?.() ?? timing;
+}
 
 function textArrival(times: TextArrival, buffered = times.buffered): TextArrival {
   const { first, order, unverifiedText, snapshotAt, provisional, snapshotsSeen, replayGroup } =
@@ -216,7 +222,7 @@ function replayTiming(times: AssistantEventTiming): AssistantEventTiming {
 export function getAssistantEventTimes(
   event: object,
 ): (AssistantEventTiming & { pendingSnapshotAt?: number }) | undefined {
-  const times = assistantEventTimes.get(event);
+  const times = resolveAssistantTiming(event);
   if (!times?.replayGroup || !times.textAppends) {
     if (times?.pendingOutput === "text" && times.snapshotAt !== undefined && !times.provisional) {
       return { ...times, pendingSnapshotAt: times.snapshotAt, snapshotAt: undefined };
@@ -262,11 +268,13 @@ export function getAssistantEventTimes(
 export function prepareAssistantTextProjection(
   event: Record<string, unknown>,
   observeTiming = true,
+  defer?: (source: object) => () => object,
 ) {
-  const times = assistantEventTimes.get(event);
+  const times = resolveAssistantTiming(event);
   if (!times || times.firstTextLength === undefined || typeof event.delta !== "string") {
     return undefined;
   }
+  let confirmed = false;
   if (times.textAppends) {
     if (observeTiming || times.trackTextAppends) {
       return times;
@@ -278,9 +286,18 @@ export function prepareAssistantTextProjection(
       ) {
         return times;
       }
+      confirmed ||= hasConfirmedSnapshot(part);
     }
   }
   if (!observeTiming && !times.trackTextAppends) {
+    let deferredText: AssistantEventTiming["deferredText"];
+    if (confirmed && defer) {
+      const original = { type: "text_delta", delta: event.delta };
+      copyAssistantEventTimes(event, original);
+      const project = defer(original);
+      let resolved: AssistantEventTiming | undefined;
+      deferredText = () => (resolved ??= assistantEventTimes.get(project()));
+    }
     const arrival =
       times.firstTextLength < event.delta.length ? unverifiedArrival(times) : textArrival(times);
     assistantEventTimes.set(event, {
@@ -288,6 +305,7 @@ export function prepareAssistantTextProjection(
       last: times.last,
       lastOrder: times.lastOrder,
       pendingOutput: times.pendingOutput,
+      deferredText,
     });
     return undefined;
   }
@@ -398,13 +416,36 @@ export function updateAssistantTextPrefix(
           }
         : undefined;
       const project = projectThrough ? () => projectThrough(part) : undefined;
-      let proof = !first || (!foundLive && !part.pendingOutput) ? project?.() : undefined;
+      let proof =
+        !first ||
+        (!foundLive && !part.pendingOutput) ||
+        available !== undefined ||
+        part.snapshotAt !== undefined
+          ? project?.()
+          : undefined;
       let arrival = textArrival(part);
-      if (projectThrough && proof && proof.end <= start && available !== undefined) {
+      let offset = start;
+      const retain = (limit: number, projection?: TextProjection) => {
+        live = {
+          ...arrival,
+          replayGroup: part.replayGroup,
+          reconstructed: part.reconstructed,
+          pendingOutput: part.pendingOutput,
+          end: limit,
+          project: projection ? () => projection : project,
+          previous: live,
+        };
+        first ??= live;
+        offset = limit;
+      };
+      if (proof && proof.end > start && proof.end < end) {
+        retain(proof.end, proof);
+      }
+      if (projectThrough && proof && proof.end <= offset && available !== undefined) {
         const completed = originals[originals.length - 1 - available];
         if (completed && completed.first >= part.first && !completed.pendingOutput) {
           const candidate = projectThrough(completed);
-          if (candidate.end > start) {
+          if (candidate.end > offset) {
             proof = candidate;
             arrival = {
               ...arrival,
@@ -418,7 +459,7 @@ export function updateAssistantTextPrefix(
           }
         }
       }
-      const unproven = !projectPrefix || (proof !== undefined && proof.end <= start);
+      const unproven = !projectPrefix || (proof !== undefined && proof.end <= offset);
       if (unproven && typeof event.delta === "string") {
         arrival = unverifiedArrival(times, part.buffered);
         proof = { text: event.delta, end: event.delta.length };
@@ -430,7 +471,7 @@ export function updateAssistantTextPrefix(
           const boundary = originals[last];
           if (boundary && boundary !== part) {
             const group = projectThrough(boundary);
-            if (group.end > start) {
+            if (group.end > offset) {
               proof = group;
               arrival = { ...arrival, first: part.first, order: part.order };
             }
@@ -438,16 +479,7 @@ export function updateAssistantTextPrefix(
         }
       }
       foundLive ||= !part.pendingOutput;
-      live = {
-        ...arrival,
-        replayGroup: part.replayGroup,
-        reconstructed: part.reconstructed,
-        pendingOutput: part.pendingOutput,
-        end,
-        project: proof ? () => proof : project,
-        previous: live,
-      };
-      first ??= live;
+      retain(end, proof);
     }
     if (length === 0 && !live) {
       assistantEventTimes.set(event, {
@@ -528,7 +560,7 @@ export function copyAssistantEventTimes(
   replayed = false,
   projection?: ((tool: ToolCall) => void) | { last: object },
 ): void {
-  const times = assistantEventTimes.get(source);
+  const times = replayed ? resolveAssistantTiming(source) : assistantEventTimes.get(source);
   const queued = typeof projection === "object" ? projection : undefined;
   const buffered = (replayed || (queued && !times)) && typeof target.delta === "string";
   if (
@@ -781,8 +813,8 @@ export class AssistantMessageEventStream
         previous.contentIndex === event.contentIndex
       ) {
         const first = previous.delta ? previous : event;
-        const start = assistantEventTimes.get(first);
-        const end = assistantEventTimes.get(event);
+        const start = resolveAssistantTiming(first);
+        const end = resolveAssistantTiming(event);
         const combined = { ...event, delta: previous.delta + event.delta };
         if (first.buffered) {
           markBuffered(combined);

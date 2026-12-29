@@ -194,7 +194,7 @@ function replacementWidth(
             span[1],
             output + retained,
             undefined,
-            span[0] >= start && span[1] < end ? end : undefined,
+            span[0] >= start && span[1] <= end ? end : undefined,
           );
           literalStart = Math.max(start, Math.min(end, span[1]));
         }
@@ -560,7 +560,10 @@ function transformAssistantEventText(
   const next = { ...event };
   copyAssistantEventTimes(event, next);
   if (next.type === "text_delta" && typeof next.delta === "string") {
-    const timing = prepareAssistantTextProjection(next, observeTiming);
+    const timing = prepareAssistantTextProjection(next, observeTiming, (original) => {
+      const saved = layers.map(copyReplacementState);
+      return () => transformAssistantEventText(original, saved, true);
+    });
     const length = timing?.firstTextLength;
     const prefix: QueuedPrefix | undefined = length !== undefined ? { length } : undefined;
     if (prefix && timing?.textAppends) {

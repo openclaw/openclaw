@@ -4689,8 +4689,7 @@ it.each(
     const result = await stream.result();
     expect(result.stopReason).toBe(pending ? "error" : "stop");
     expect(result.content).toMatchObject([{ type: "text", text: expected }]);
-    const retained =
-      mode === "intact" || (owner === "tail" && (mode === "remove after" || (tracked && !pending)));
+    const retained = mode === "intact" || (owner === "tail" && !pending);
     const bound =
       suffix && tracked
         ? 20
@@ -5622,6 +5621,160 @@ it.each(
         ? { first: undefined, bound: late ? fresh : 40, generation: undefined }
         : { first: 40, bound: undefined, generation: 60 },
     );
+  },
+);
+
+it.each(
+  [true, false].flatMap((tracked) =>
+    ["none", "first", "second"].map((keep) => ({ tracked, keep })),
+  ),
+)("prefix-limited replay: tracked=$tracked keep=$keep", async ({ tracked, keep }) => {
+  const start = 1_800_000_000_000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const source = createAssistantMessageEventStream();
+  const queue = createAssistantMessageEventStream();
+  const model = makeCompletionsModel();
+  const select = keep === "none" ? /^debug:/u : keep === "first" ? /^#/u : /^#A/u;
+  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+    wrapStreamFnTextTransforms({ streamFn: () => queue, output: [{ from: select, to: "" }] }),
+    {
+      runId: "partial",
+      provider: model.provider,
+      model: model.id,
+      api: model.api,
+      trace: createDiagnosticTraceContext(),
+      nextCallId: () => "partial",
+    },
+  )(model, { messages: [] });
+  const chunks =
+    keep === "none"
+      ? ([
+          [20, "header"],
+          [40, "answer"],
+        ] as const)
+      : ([
+          [10, "#"],
+          [20, "A"],
+          [40, "!"],
+        ] as const);
+  for (const [ms, delta] of chunks) {
+    clock.mockReturnValue(start + ms);
+    const part = { type: "text_delta" as const, contentIndex: 0, delta };
+    recordAssistantEventSnapshot(
+      part,
+      ms === 20 ? start + 15 : ms === 10 ? start + 5 : undefined,
+      ms === 10,
+      undefined,
+      undefined,
+      tracked,
+    );
+    source.push(part);
+  }
+  const inner = await wrapStreamFnTextTransforms({
+    streamFn: () => source,
+    output: [keep === "none" ? { from: /^debug:/u, to: "" } : { from: /(A)!/u, to: "$1$1" }],
+  })(model, { messages: [] });
+  const scans = vi.spyOn(RegExp.prototype, Symbol.matchAll);
+  const chunk = await inner[Symbol.asyncIterator]().next();
+  if (!tracked) {
+    expect(
+      scans.mock.contexts.filter(
+        (pattern) => pattern instanceof RegExp && ["^debug:", "(A)!"].includes(pattern.source),
+      ),
+    ).toHaveLength(0);
+  }
+  scans.mockRestore();
+  if (chunk.done || chunk.value.type !== "text_delta") {
+    throw new Error("missing source");
+  }
+  const text = keep === "none" ? "headeranswer" : "#AA";
+  expect(chunk.value.delta).toBe(text);
+  const replay = { ...chunk.value };
+  copyAssistantEventTimes(chunk.value, replay, true);
+  queue.push(replay);
+  clock.mockReturnValue(start + 100);
+  const message = createAssistantOutput(model);
+  message.content = [{ type: "text", text }];
+  finalizeTransportStream({ stream: queue, output: message, terminalAt: start + 100 });
+  const seen = [];
+  for await (const event of stream) {
+    if (event.type === "text_delta") {
+      seen.push([event.delta, Boolean(event.buffered)]);
+    }
+  }
+  const expected = keep === "none" ? text : keep === "first" ? "AA" : "A";
+  expect(seen).toEqual([[expected, true]]);
+  expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
+  expect(await exportedTiming()).toEqual({
+    first: undefined,
+    bound: keep === "second" ? 40 : 15,
+    generation: undefined,
+  });
+});
+
+it.each([false, true].flatMap((split) => [false, true].map((atEnd) => ({ split, atEnd }))))(
+  "forwarded copied completion: split=$split atEnd=$atEnd",
+  async ({ split, atEnd }) => {
+    const start = 1_800_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const source = createAssistantMessageEventStream();
+    const queue = createAssistantMessageEventStream();
+    const model = makeCompletionsModel();
+    const separator = atEnd ? "B" : ":";
+    const copy = { from: atEnd ? /^H(AB)/u : /^H(A):/u, to: "$&$1" };
+    const remove = { from: "HA" + separator, to: "" };
+    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+      wrapStreamFnTextTransforms({
+        streamFn: () => (split ? queue : source),
+        output: split ? [remove] : [copy, remove],
+      }),
+      {
+        runId: "complete",
+        provider: model.provider,
+        model: model.id,
+        api: model.api,
+        trace: createDiagnosticTraceContext(),
+        nextCallId: () => "complete",
+      },
+    )(model, { messages: [] });
+    for (const [ms, delta] of [
+      [20, "HA"],
+      [40, separator],
+      [60, "!"],
+    ] as const) {
+      clock.mockReturnValue(start + ms);
+      source.push({ type: "text_delta", contentIndex: 0, delta }, { trackTextAppends: true });
+    }
+    const expected = atEnd ? "AB!" : "A!";
+    if (split) {
+      const inner = await wrapStreamFnTextTransforms({ streamFn: () => source, output: [copy] })(
+        model,
+        { messages: [] },
+      );
+      const chunk = await inner[Symbol.asyncIterator]().next();
+      if (chunk.done || chunk.value.type !== "text_delta") {
+        throw new Error("missing source");
+      }
+      expect(chunk.value.delta).toBe("HA" + separator + expected);
+      queue.push(chunk.value);
+    }
+    clock.mockReturnValue(start + 100);
+    const message = createAssistantOutput(model);
+    message.content = [{ type: "text", text: "HA" + separator + (split ? expected : "!") }];
+    finalizeTransportStream({
+      stream: split ? queue : source,
+      output: message,
+      terminalAt: start + 100,
+    });
+    const seen = [];
+    for await (const event of stream) {
+      if (event.type === "text_delta") {
+        seen.push([event.delta, Boolean(event.buffered)]);
+      }
+    }
+    expect(seen).toEqual([[expected, false]]);
+    expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
+    expect(await exportedTiming()).toEqual({ first: 40, bound: undefined, generation: 60 });
   },
 );
 
