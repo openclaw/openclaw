@@ -102,7 +102,7 @@ it("binds both release callers to the admitted GitHub-hosted watcher", () => {
       [...stable, false, { trustedSha: "c" }],
       [...stable, false, { trustedRef: `${temporaryRef}0` }],
     ] as const) {
-      const options: Record<string, string> = overrides;
+      const options: Record<string, string | undefined> = overrides;
       const selected = runInNewContext(selector.slice(3, -2), {
         github: {
           repository: options.repository ?? "openclaw/openclaw",
