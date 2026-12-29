@@ -25,6 +25,18 @@ function createRunner(options: Pick<RunnerOptions, "getClient"> & Partial<Runner
   });
 }
 
+function useWizardTimeouts(startMs: number, cancelMs: number): void {
+  onTestFinished(
+    bindUiTimeouts((key) =>
+      key === "ui.model-setup.wizard-start"
+        ? startMs
+        : key === "ui.model-setup.wizard-cancel"
+          ? cancelMs
+          : undefined,
+    ),
+  );
+}
+
 describe("ModelSetupWizardRunner", () => {
   it.each(["clicked", "inactive", "secret", "restored"] as const)(
     "hands off one HTTP(S) URL only for a clicked browser sign-in in WebKit (%s)",
@@ -620,15 +632,7 @@ describe("ModelSetupWizardRunner", () => {
       onTestFinished(() => {
         vi.useRealTimers();
       });
-      onTestFinished(
-        bindUiTimeouts((key) =>
-          key === "ui.model-setup.wizard-start"
-            ? startMs
-            : key === "ui.model-setup.wizard-cancel"
-              ? cancelMs
-              : undefined,
-        ),
-      );
+      useWizardTimeouts(startMs, cancelMs);
       const pending = new GatewayPendingRequests({ createRequestId: () => "wizard" });
       const send = vi.fn<(frame: string) => void>();
       let running: string | undefined;
@@ -699,15 +703,7 @@ describe("ModelSetupWizardRunner", () => {
       onTestFinished(() => {
         vi.useRealTimers();
       });
-      onTestFinished(
-        bindUiTimeouts((key) =>
-          key === "ui.model-setup.wizard-start"
-            ? 750
-            : key === "ui.model-setup.wizard-cancel"
-              ? 450
-              : undefined,
-        ),
-      );
+      useWizardTimeouts(750, 450);
       const pending = new GatewayPendingRequests({ createRequestId: () => "start" });
       const send = vi.fn();
       const ids: string[] = [];
@@ -765,15 +761,7 @@ describe("ModelSetupWizardRunner", () => {
       onTestFinished(() => {
         vi.useRealTimers();
       });
-      onTestFinished(
-        bindUiTimeouts((key) =>
-          key === "ui.model-setup.wizard-start"
-            ? 750
-            : key === "ui.model-setup.wizard-cancel"
-              ? 450
-              : undefined,
-        ),
-      );
+      useWizardTimeouts(750, 450);
       const wire = new GatewayPendingRequests({ createRequestId: () => "wizard" });
       const send = vi.fn();
       const starts: string[] = [];
@@ -830,6 +818,81 @@ describe("ModelSetupWizardRunner", () => {
     },
   );
 
+  it.each(["continue", "close", "change scope", "change client"] as const)(
+    "waits for slow admission cleanup before the replacement start window (%s)",
+    async (action) => {
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      useWizardTimeouts(750, 1_500);
+      const wire = new GatewayPendingRequests({
+        createRequestId: () => "wizard",
+        createRequestError: (error) => new GatewayRequestError(error),
+      });
+      const frames: { id: string; method: string; params: { sessionId: string } }[] = [];
+      const client = createTestGatewayClient((name, params, options) =>
+        wire.request({ send: (frame) => frames.push(JSON.parse(frame)) }, name, params, options),
+      );
+      let activeClient = client;
+      const runner = createRunner({ getClient: () => activeClient });
+      const original = runner.startMcpLogin("first");
+      await vi.advanceTimersByTimeAsync(4_000);
+      await expect(original).resolves.toBeNull();
+      expect(wire.hasPending).toBe(false);
+      const originalId = frames[0]!.params.sessionId;
+      frames.length = 0;
+      runner.close();
+
+      const retry = runner.startMcpLogin("replacement");
+      await expect(runner.startMcpLogin("duplicate")).resolves.toBeNull();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(frames).toEqual([
+        {
+          id: expect.any(String),
+          type: "req",
+          method: "wizard.cancel",
+          params: { sessionId: originalId, closeInput: true },
+        },
+      ]);
+      expect(runner.state.phase).toBe("starting");
+      if (action === "close") {
+        runner.close({ retireOwner: true });
+      } else if (action === "change scope") {
+        Object.defineProperty(client, "recoveryScope", { get: () => "new-scope" });
+      } else if (action === "change client") {
+        activeClient = createTestGatewayClient(() => assert.fail("unexpected replacement request"));
+      }
+      wire.handleResponse({
+        type: "res",
+        id: frames[0]!.id,
+        ok: false,
+        error: {
+          code: "INVALID_REQUEST",
+          message: "wizard not found",
+          details: { code: "WIZARD_NOT_FOUND" },
+        },
+      });
+      await vi.advanceTimersByTimeAsync(749);
+      if (action === "continue") {
+        expect(frames.map(({ method }) => method)).toEqual(["wizard.cancel", "mcp.authLogin"]);
+        expect(frames[1]!.params.sessionId).not.toBe(originalId);
+        expect(runner.state.phase).toBe("starting");
+        wire.handleResponse({
+          type: "res",
+          id: frames[1]!.id,
+          ok: true,
+          payload: { done: true, status: "done" },
+        });
+        await expect(retry).resolves.toEqual({ startMethod: "mcp.authLogin" });
+      } else {
+        await expect(retry).resolves.toBeNull();
+        expect(frames).toHaveLength(1);
+      }
+      expect(wire.hasPending).toBe(false);
+    },
+  );
+
   it.each(["queued", "sent"])(
     "retires a %s start without replay after the dialog expires",
     async (phase) => {
@@ -837,15 +900,7 @@ describe("ModelSetupWizardRunner", () => {
       onTestFinished(() => {
         vi.useRealTimers();
       });
-      onTestFinished(
-        bindUiTimeouts((key) =>
-          key === "ui.model-setup.wizard-start"
-            ? 750
-            : key === "ui.model-setup.wizard-cancel"
-              ? 450
-              : undefined,
-        ),
-      );
+      useWizardTimeouts(750, 450);
       const pending = new GatewayPendingRequests({ createRequestId: () => "start" });
       const send = vi.fn();
       const client = createTestGatewayClient((method, params, options) =>

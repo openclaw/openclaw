@@ -15,7 +15,7 @@ async function requestWithTimeout<T>(
   client: WizardGatewayClient,
   method: string,
   params: unknown,
-  onLateResult?: (result: T) => void,
+  onLateResult?: (result: unknown) => void,
 ): Promise<T> {
   let timedOut = false;
   const controller = new AbortController();
@@ -24,7 +24,7 @@ async function requestWithTimeout<T>(
     .request<T>(method, params, {
       timeoutMs: onLateResult ? addTimerTimeoutGraceMs(stepMs) : null,
       signal: controller.signal,
-      ...(onLateResult ? { retainSentResultOnAbort: true } : {}),
+      ...(onLateResult ? { retainSentResultOnAbort: true, onLateResponse: onLateResult } : {}),
       background: true,
     })
     .then((result) => {
@@ -40,8 +40,9 @@ async function requestWithTimeout<T>(
   });
 }
 
-function cancelRunningWizardResult(client: WizardGatewayClient, result: WizardStartResult): void {
-  if (!result.sessionId || result.done) {
+function cancelRunningWizardResult(client: WizardGatewayClient, payload: unknown): void {
+  const result = asNullableRecord(payload);
+  if (result?.done !== false || typeof result.sessionId !== "string" || !result.sessionId) {
     return;
   }
   void requestWithTimeout(client, "wizard.cancel", { sessionId: result.sessionId }).catch(() => {});
@@ -203,7 +204,7 @@ export function createChannelWizard(
             flow: "channels",
             ...(channel ? { channel } : {}),
           },
-          (lateResult) => cancelRunningWizardResult(client, lateResult),
+          cancelRunningWizardResult.bind(null, client),
         );
         if (currentGeneration !== generation) {
           cancelRunningWizardResult(client, result);

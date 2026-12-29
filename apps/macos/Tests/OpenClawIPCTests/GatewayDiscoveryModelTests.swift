@@ -14,12 +14,13 @@ struct GatewayDiscoveryModelTests {
 
     @Test func `inactive discovery neither resolves its display name nor retains its model`() {
         let displayNameReads = Mutex(0)
+        let makeModel = GatewayDiscoveryModel.init(localDisplayName:filterLocalGateways:)
         weak var released: GatewayDiscoveryModel?
         do {
-            let model = GatewayDiscoveryModel(localDisplayName: displayNameReads.withLock { reads in
+            let model = makeModel(displayNameReads.withLock { reads in
                 reads += 1
                 return "Test Mac"
-            })
+            }, true)
             released = model
             #expect(model.gateways.isEmpty)
             #expect(displayNameReads.withLock { $0 } == 0)

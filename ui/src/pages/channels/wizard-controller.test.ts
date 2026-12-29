@@ -47,7 +47,12 @@ const scripted = (...steps: Array<[string, unknown]>) => createController(replie
 afterEach(() => vi.useRealTimers());
 
 const boundedStep = { timeoutMs: null, signal: expect.any(AbortSignal), background: true };
-const retainedStart = { ...boundedStep, timeoutMs: 125_000, retainSentResultOnAbort: true };
+const retainedStart = {
+  ...boundedStep,
+  timeoutMs: 125_000,
+  retainSentResultOnAbort: true,
+  onLateResponse: expect.any(Function),
+};
 
 it("does not treat a colliding owner selection as the channel presentation", async () => {
   const owner = running(
@@ -337,9 +342,44 @@ it.each([undefined, 750, 180_000])(
       payload: running(selectStep, "too-late"),
     });
     await vi.advanceTimersByTimeAsync(0);
-    expect(request).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenLastCalledWith(
+      "wizard.cancel",
+      { sessionId: "too-late" },
+      boundedStep,
+    );
+    expect(controller.state.phase).toBe("error");
+    await vi.advanceTimersByTimeAsync(stepMs);
+    expect(wire.hasPending).toBe(false);
   },
 );
+
+it("ignores a retired terminal answer without disturbing the replacement channel wizard", async () => {
+  vi.useFakeTimers();
+  const wire = new GatewayPendingRequests({ createRequestId: () => "channel-start" });
+  const send = vi.fn();
+  const { controller, request } = createController(async (method, params, options) =>
+    wire.request({ send }, method, params, options),
+  );
+  const first = controller.start("telegram");
+  await vi.advanceTimersByTimeAsync(125_000);
+  await first;
+  const replacement = controller.start("discord");
+  const reply = (index: number, payload: unknown) =>
+    wire.handleResponse({
+      type: "res",
+      id: JSON.parse(send.mock.calls[index]![0]).id,
+      ok: true,
+      payload,
+    });
+  reply(1, running(selectStep, "active"));
+  await replacement;
+  reply(0, { ...done(), sessionId: "terminal" });
+  reply(0, running(selectStep, "duplicate"));
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(controller.state).toMatchObject({ phase: "step", channel: "discord" });
+  expect(wire.hasPending).toBe(false);
+});
 
 it("cancels a retained channel admission within a bounded cleanup request", async () => {
   vi.useFakeTimers();

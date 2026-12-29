@@ -620,7 +620,12 @@ describe("Models account recovery", () => {
           agentId: "writer",
           modelRef,
         },
-        { timeoutMs: null, background: true },
+        {
+          timeoutMs: 60_000,
+          background: true,
+          signal: expect.any(AbortSignal),
+          retainSentResultOnAbort: true,
+        },
       );
       activation.resolve({ done: true, status: "done", modelActivation: { modelRef } });
       await waitForSolid(() => {

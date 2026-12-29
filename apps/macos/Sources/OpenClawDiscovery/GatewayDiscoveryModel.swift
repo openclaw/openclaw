@@ -109,10 +109,20 @@ public final class GatewayDiscoveryModel {
     private var tailscaleServeFallbackTask: Task<Void, Never>?
     private var tailscaleServeFallbackBeacons: [TailscaleServeGatewayBeacon] = []
 
+    public convenience init(
+        localDisplayName: @autoclosure @escaping @Sendable () -> String? = nil,
+        filterLocalGateways: Bool = true)
+    {
+        self.init(
+            localDisplayName: localDisplayName(),
+            filterLocalGateways: filterLocalGateways,
+            timeoutOverride: { NativeTimeouts.overrideMilliseconds($0) })
+    }
+
     public init(
         localDisplayName: @autoclosure @escaping @Sendable () -> String? = nil,
         filterLocalGateways: Bool = true,
-        timeoutOverride: @escaping @Sendable (String) -> Int? = { NativeTimeouts.overrideMilliseconds($0) })
+        timeoutOverride: @escaping @Sendable (String) -> Int?)
     {
         self.timeouts = DiscoveryTimeouts(milliseconds: timeoutOverride)
         self.filterLocalGateways = filterLocalGateways

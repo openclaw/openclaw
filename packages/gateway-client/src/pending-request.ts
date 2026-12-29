@@ -66,11 +66,19 @@ type GatewayPendingRequestsOptions = Pick<
   | "onCallbackError"
 >;
 
+type LateResponse = (payload: unknown) => void;
+export type GatewayPendingRequestOptions = GatewayProtocolRequestOptions & {
+  onLateResponse?: LateResponse;
+};
+
+const MAX_UNCONFIRMED_RESPONSES = 32;
+
 export class GatewayPendingRequests {
   settleCursor?: (error?: GatewayProtocolRequestError) => void;
   helloAt?: number;
   maxPayloadBytes: number | undefined = MAX_PREAUTH_PAYLOAD_BYTES;
   #pending = new Map<string, GatewayPendingRequest>();
+  #lateResponses = new Map<string, LateResponse>();
   #requestSequence = 0;
   #bootstrapPause:
     | {
@@ -178,7 +186,7 @@ export class GatewayPendingRequests {
     sender: { send: (data: string) => void },
     method: string,
     params?: unknown,
-    options?: GatewayProtocolRequestOptions,
+    options?: GatewayPendingRequestOptions,
     deferUntilHello: boolean | "cursor" = false,
   ): Promise<T> {
     let id: string;
@@ -216,7 +224,11 @@ export class GatewayPendingRequests {
         },
       };
       const isPending = () => this.#pending.get(id) === pending;
-      const cleanup = () => {
+      const lateResponses = this.#lateResponses;
+      const cleanup = (keepLateResponse = false) => {
+        if (options?.onLateResponse && !keepLateResponse) {
+          lateResponses.delete(id);
+        }
         clearTimeout(startupRetry);
         clearTimeout(timeout);
         signal?.removeEventListener("abort", onAbort);
@@ -230,7 +242,7 @@ export class GatewayPendingRequests {
           return false;
         }
         this.#pending.delete(id);
-        cleanup();
+        cleanup(errorCode === "CLIENT_TIMEOUT" && inFlight);
         this.#finishTiming(id, pending, false, errorCode);
         return true;
       };
@@ -251,6 +263,13 @@ export class GatewayPendingRequests {
       if (signal?.aborted) {
         rejectAbort();
         return;
+      }
+      if (options?.onLateResponse) {
+        if (lateResponses.size >= MAX_UNCONFIRMED_RESPONSES) {
+          reject(new Error("Too many unconfirmed requests. Reconnect and try again."));
+          return;
+        }
+        lateResponses.set(id, options.onLateResponse);
       }
       pending.cleanup = cleanup;
       let deadline: number | undefined;
@@ -389,6 +408,13 @@ export class GatewayPendingRequests {
   handleResponse(frame: ResponseFrame, receivedAt = this.deadlineNow()): void {
     const pending = this.#pending.get(frame.id);
     if (!pending || pending.expireIfDue?.(receivedAt)) {
+      const onLateResponse = this.#lateResponses.get(frame.id);
+      if (onLateResponse) {
+        this.#lateResponses.delete(frame.id);
+        if (frame.ok) {
+          this.#invoke("late response", () => onLateResponse(frame.payload));
+        }
+      }
       return;
     }
     const status = (frame.payload as { status?: unknown } | undefined)?.status;
@@ -474,6 +500,7 @@ export class GatewayPendingRequests {
     this.#bootstrapPause = undefined;
     const retired = this.#pending;
     this.#pending = new Map();
+    this.#lateResponses = new Map();
     this.#requestSequence = 0;
     for (const [id, pending] of retired) {
       pending.cleanup?.();

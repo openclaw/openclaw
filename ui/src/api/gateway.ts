@@ -19,6 +19,7 @@ import type {
   ScopeUpgradeBinding,
 } from "@openclaw/gateway-client/scope-upgrade";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { GatewayPendingRequestOptions } from "../../../packages/gateway-client/src/pending-request.ts";
 import {
   FIRST_REPLY_TIMEOUT_MS,
   isLongOperationRequest,
@@ -1075,7 +1076,7 @@ export class GatewayBrowserClient {
   request<T = unknown>(
     method: string,
     params?: unknown,
-    options?: GatewayProtocolRequestOptions & {
+    options?: GatewayPendingRequestOptions & {
       detachedCommand?: true;
       background?: true;
       resentOnReconnect?: true;

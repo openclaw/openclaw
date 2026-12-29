@@ -456,7 +456,20 @@ export class ModelSetupWizardRunner {
       abortController: { signal },
     } = session;
     const scope = client.recoveryScope;
-    let awaitingReply = false;
+    signal.throwIfAborted();
+    const previous = Array.from(expiredAdmissions.get(client) ?? []);
+    for (const [, reconcile] of previous) {
+      const settled = await reconcile();
+      signal.throwIfAborted();
+      if (!settled || client.recoveryScope !== scope || this.options.getClient() !== client) {
+        return {
+          done: true,
+          status: "not-admitted",
+          error: this.options.gatewayNotRespondingMessage(),
+        };
+      }
+    }
+    let awaitingReply = true;
     let timedOut = false;
     const remember = () => {
       if (this.isRetired(session) || client.recoveryScope !== scope) {
@@ -475,19 +488,6 @@ export class ModelSetupWizardRunner {
       return true;
     };
     const start = async (): Promise<ModelSetupWizardResult> => {
-      const previous = Array.from(expiredAdmissions.get(client) ?? []);
-      for (const [, reconcile] of previous) {
-        const settled = await reconcile();
-        signal.throwIfAborted();
-        if (!settled) {
-          return {
-            done: true,
-            status: "not-admitted",
-            error: this.options.gatewayNotRespondingMessage(),
-          };
-        }
-      }
-      awaitingReply = true;
       try {
         const result = await sendStart();
         for (const [expired] of previous) {
