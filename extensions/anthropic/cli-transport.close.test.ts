@@ -55,6 +55,9 @@ it("waits for Windows tree extinction before ending stdin", async () => {
   });
   try {
     transport.close();
+    const skipped = vi.fn();
+    await expect(transport.send({ type: "user" }, skipped)).rejects.toThrow("closed");
+    expect(skipped).toHaveBeenCalledOnce();
     expect(calls).toEqual(["SIGKILL"]);
     extinction.resolve();
     await Promise.resolve();

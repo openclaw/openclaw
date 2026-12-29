@@ -11,6 +11,7 @@ import type { UserTurnTranscriptRecorder } from "./user-turn-transcript.types.js
 type SteeredInputState = {
   recordings?: Set<UserTurnTranscriptRecorder>;
   accepted?: Map<UserTurnTranscriptRecorder, { withdrawn: boolean }>;
+  peerInputs?: Map<UserTurnTranscriptRecorder, { withdrawn: boolean }>;
   sourceReplies: number;
   steers: number;
   steeredAtSourceReplies?: number;
@@ -74,8 +75,9 @@ export function readUnsentTurnRecordings(
 export function recordAcceptedSteeredInput(
   operation: object,
   recorder: UserTurnTranscriptRecorder,
+  imageOnly = false,
 ) {
-  const accepted = (readState(operation).accepted ??= new Map());
+  const accepted = (readState(operation)[imageOnly ? "peerInputs" : "accepted"] ??= new Map());
   const attempt = { withdrawn: false };
   accepted.set(recorder, attempt);
   return () => {
@@ -87,8 +89,13 @@ export function recordAcceptedSteeredInput(
 }
 
 export function* acceptedSteerOrigins(operation: object | undefined) {
-  const accepted = operation && steeredInputByOperation.get(operation)?.accepted;
-  for (const [recorder, attempt] of accepted ?? []) {
+  const state = operation && steeredInputByOperation.get(operation);
+  for (const [recorder, attempt] of state?.peerInputs ?? []) {
+    if (!readWithdrawnUserTurnInputId(recorder)) {
+      yield { origin: undefined, attempt };
+    }
+  }
+  for (const [recorder, attempt] of state?.accepted ?? []) {
     if (readWithdrawnUserTurnInputId(recorder)) {
       continue;
     }

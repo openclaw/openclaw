@@ -20,7 +20,7 @@ export type ClaudeCliTransport = {
   finishDiscovery(): Promise<void> | undefined;
   drainReplyUsage(emit: (frame: Record<string, unknown>) => Promise<void>): Promise<unknown>;
   waitForExit(): Promise<void>;
-  send(message: Record<string, unknown>): Promise<void>;
+  send(message: Record<string, unknown>, onSkipped?: () => void): Promise<void>;
   initialize(): Promise<Record<string, unknown>>;
 };
 
@@ -181,13 +181,15 @@ export async function createClaudeCliTransport({
     didExit();
   });
 
-  const send = (message: Record<string, unknown>): Promise<void> => {
+  const send = (message: Record<string, unknown>, onSkipped?: () => void): Promise<void> => {
     if (inputFailure) {
+      onSkipped?.();
       return inputFailure.then((error) => {
         throw error;
       });
     }
     if (closed || shutdownStarted || afterReply) {
+      onSkipped?.();
       return Promise.reject(new Error("Claude CLI control channel is closed."));
     }
     return new Promise((resolve, reject) => {

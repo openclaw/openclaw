@@ -116,6 +116,7 @@ export function createSteeredCliMessageInjection(params: {
         deferred && !gate ? (promptContext ??= buildPromptContext()) : promptContext;
       const fromUser = options?.isInboundUserMessage || options?.isInboundUserReply;
       let retire: void | (() => void);
+      let rejected = false;
       const nativeInput = await injection.queueMessage(
         steeredText,
         async (submit) => {
@@ -137,6 +138,9 @@ export function createSteeredCliMessageInjection(params: {
                   (options?.completionReport === true ||
                     isCompletionReportInputProvenance(message?.provenance)),
               );
+              if (rejected) {
+                retire?.();
+              }
             });
           } catch (cause) {
             if (submitted) {
@@ -153,7 +157,10 @@ export function createSteeredCliMessageInjection(params: {
             return readPromptContext();
           },
           ...(images.length > 0 ? { images } : {}),
-          onInputRejected: () => retire?.(),
+          onInputRejected: () => {
+            rejected = true;
+            retire?.();
+          },
           onInputWritten: () => {
             options?.onInputSubmitted?.();
             if (fromUser) {

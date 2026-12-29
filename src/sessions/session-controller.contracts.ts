@@ -110,7 +110,7 @@ type ReplyMessageInjectionOwner = {
     assertCurrent?: () => void;
   }): ReplyMessageInjectionResolution;
   recordAccepted(options?: { inboundAudio?: boolean }): void;
-  recordUserInput(recorder: UserTurnTranscriptRecorder): () => void;
+  recordUserInput(recorder: UserTurnTranscriptRecorder, imageOnly?: boolean): () => void;
   acceptUserReply(expectation: "required" | "result-required"): void;
   abort(): boolean;
 };

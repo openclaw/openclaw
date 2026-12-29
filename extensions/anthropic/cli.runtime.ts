@@ -322,6 +322,7 @@ async function injectInput(
         images: options?.images,
         sessionId: turn.context.sessionId,
       }),
+      options?.onInputRejected,
     );
     void written.catch(() => {});
   });

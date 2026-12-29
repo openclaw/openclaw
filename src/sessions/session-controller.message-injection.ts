@@ -50,6 +50,7 @@ import {
 } from "./session-controller.state.js";
 import { messageAdmissionsByAttachment } from "./session-controller.storage.js";
 import { bindCapturedReplyToolAuthorityCallerRead } from "./session-controller.tool-authority.js";
+import { getUserTurnTranscriptAdmissionOwner } from "./user-turn-transcript-admission.js";
 import type { NativeSteerInputIdentity } from "./user-turn-transcript.types.js";
 
 type ReplyOperationBackendAuthority = {
@@ -181,7 +182,8 @@ export function captureReplyMessageInjectionTarget(
         operation.watchdog.progress("source_arrival");
         operation.markSteeredInputAccepted({ inboundAudio: options?.inboundAudio === true });
       },
-      recordUserInput: (recorder) => recordAcceptedSteeredInput(operation, recorder),
+      recordUserInput: (recorder, imageOnly) =>
+        recordAcceptedSteeredInput(operation, recorder, imageOnly),
       acceptUserReply: (expectation) => {
         markReplyOperationUserReplyAccepted(operation, expectation);
         noteReplyOperationSteeredUserInput(operation);
@@ -643,8 +645,16 @@ async function beginPreparedReplyMessageInjectionTarget(
       return;
     }
     acceptanceSettled = true;
-    if (accepted && queueOptions?.isInboundUserMessage && queueOptions.userTurnTranscriptRecorder) {
-      releaseUnreadInput = owner.recordUserInput(queueOptions.userTurnTranscriptRecorder);
+    if (accepted && queueOptions?.userTurnTranscriptRecorder) {
+      const recorder = queueOptions.userTurnTranscriptRecorder;
+      if (queueOptions.isInboundUserMessage) {
+        releaseUnreadInput = owner.recordUserInput(recorder);
+      } else if (!options?.childReport) {
+        const provenance = getUserTurnTranscriptAdmissionOwner(recorder)?.inputProvenance;
+        if (provenance?.kind === "inter_session" && provenance.sourceTool === "sessions_send") {
+          releaseUnreadInput = owner.recordUserInput(recorder, true);
+        }
+      }
     }
     if (
       accepted &&
