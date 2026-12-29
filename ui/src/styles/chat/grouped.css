@@ -789,11 +789,6 @@
   justify-content: center;
 }
 
-.chat-notice.tool {
-  margin-block-start: calc(4px - var(--chat-turn-gap));
-  text-align: start;
-}
-
 .chat-notice-inline {
   margin-block: 0 12px;
   margin-inline: calc(4px + var(--chat-avatar-gutter, 46px)) 16px;

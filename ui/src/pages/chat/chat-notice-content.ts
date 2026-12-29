@@ -262,7 +262,8 @@ export function addUnansweredNotice(
     kind: "notice",
     key,
     text: t("chat.systemNotice.readWithoutResponse"),
-    unanswered: true,
+    columnStyle:
+      "width: fit-content; margin-block-start: calc(4px - var(--chat-turn-gap)); margin-inline: 0; text-align: start",
     timestamp: safeNormalizeMessage(message)?.timestamp ?? 0,
   });
 }

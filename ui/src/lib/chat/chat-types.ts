@@ -283,8 +283,8 @@ export type ChatItem =
       tone?: "danger";
       systemEvent?: "info";
       collapsedBody?: true;
-      /** Says that the message above got no response. */
-      unanswered?: true;
+      /** Places the notice in the transcript column, instead of centered, with this spacing. */
+      columnStyle?: string;
       showTimestamp?: true;
       handoffBoundary?: true;
       activityBoundary?: true;

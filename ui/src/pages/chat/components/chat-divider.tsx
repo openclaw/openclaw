@@ -131,19 +131,6 @@ function NoticeBody(props: { text: string }) {
   );
 }
 
-/** A quiet line under a message, in the transcript column rather than centered. */
-function UnansweredNotice(props: ChatNoticeProps) {
-  return (
-    <div
-      class="chat-group tool chat-notice"
-      data-chat-row-key={props.item.key}
-      data-ts={String(props.item.timestamp)}
-    >
-      <div ref={elementRef(registerChatSearchTextBlock)}>{props.item.text}</div>
-    </div>
-  );
-}
-
 function InlineNotice(props: ChatNoticeProps) {
   return (
     <details
@@ -284,12 +271,16 @@ function OrdinaryNotice(props: ChatNoticeProps) {
     <div
       class={[
         "chat-notice",
-        { "chat-notice--model-change": Boolean(props.item.modelChange || props.item.sentenceCase) },
+        {
+          "chat-group tool": Boolean(props.item.columnStyle),
+          "chat-notice--model-change": Boolean(props.item.modelChange || props.item.sentenceCase),
+        },
         props.item.tone === "danger" ? "chat-notice--danger callout danger" : "",
       ]}
       data-chat-row-key={props.item.key}
       data-ts={String(props.item.timestamp)}
       role={props.item.tone === "danger" ? "alert" : undefined}
+      style={props.item.columnStyle}
     >
       <Show when={props.item.label}>
         <SystemLine
@@ -389,9 +380,6 @@ export function ChatNoticeDetails(props: ChatNoticeProps) {
             onRetry={props.onPermissionRetry}
           />
         </div>
-      </Match>
-      <Match when={props.item.unanswered}>
-        <UnansweredNotice item={props.item} />
       </Match>
       <Match when={props.item.collapsedBody && props.item.text}>
         <InlineNotice item={props.item} />
