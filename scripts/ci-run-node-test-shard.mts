@@ -10,6 +10,7 @@ import {
   realpathSync,
   readdirSync,
   rmSync,
+  statfsSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -32,6 +33,7 @@ import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { isConstrainedCiCheckHost, isExclusiveCiTestConfig } from "./lib/local-check-runtime.mts";
 import { signalExitCode } from "./lib/managed-child-process.mts";
 import { parsePositiveInt, readPositiveEnvInt } from "./lib/numeric-options.mjs";
+import { readProcessMemoryCapacity } from "./lib/process-memory.mts";
 import { resolveTestProjectsCliBoundary } from "./lib/vitest-cli-mode.mts";
 import { isCiLikeEnv, shouldContinueVitestFailures } from "./lib/vitest-local-scheduling.mts";
 import {
@@ -1210,7 +1212,52 @@ export async function runShardPlans(plans: ShardPlan[], options: RunShardOptions
   return exitCode;
 }
 
+function sampleTestCapacity() {
+  if (process.platform !== "linux" || process.env.GITHUB_ACTIONS !== "true") {
+    return undefined;
+  }
+  const storage = (directory: string) => {
+    try {
+      const { type, bavail, bsize } = statfsSync(directory);
+      return { type: type.toString(16), availableBytes: bavail * bsize };
+    } catch {
+      return null;
+    }
+  };
+  let minAvailableBytes: number | null = null;
+  let samples = 0;
+  const sample = () => {
+    try {
+      const memory = readProcessMemoryCapacity({ processResidentMemoryBytes: 0 });
+      if (memory.limitBytes !== null && memory.usageKnown) {
+        minAvailableBytes = Math.min(minAvailableBytes ?? Infinity, memory.limitBytes);
+        samples++;
+      }
+    } catch {}
+  };
+  const report = (phase: string) => {
+    sample();
+    const temp = storage(tmpdir());
+    const shm = storage("/dev/shm");
+    console.log(
+      "[shard:temp-capacity]",
+      JSON.stringify({ phase, temp, shm, minAvailableBytes, samples }),
+    );
+  };
+  report("start");
+  const timer = setInterval(sample, 1_000).unref();
+  return () => {
+    clearInterval(timer);
+    report("end");
+  };
+}
+
 if (isDirectRunUrl(process.argv[1], import.meta.url)) {
   const plans = resolveShardPlans();
-  process.exitCode = await runShardPlans(plans);
+  const finish = sampleTestCapacity();
+  try {
+    process.exitCode = await runShardPlans(plans);
+  } finally {
+    finish?.();
+  }
 }
