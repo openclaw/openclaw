@@ -35,6 +35,16 @@ export function isWizardSessionUnwatched(session: WizardSession): boolean {
 
 const UNCOLLECTED_TERMINAL_RETENTION_MS = 5 * 60 * 1000;
 
+const desktopRetirement = new WeakMap<WizardSession, ReturnType<typeof setTimeout>>();
+
+export function retireExpiredDesktopSession(session: WizardSession, purge: () => void) {
+  if (session.didDesktopAnswerExpire() && session.isSettled()) {
+    const timer = setTimeout(purge, UNCOLLECTED_TERMINAL_RETENTION_MS);
+    timer.unref?.();
+    desktopRetirement.set(session, timer);
+  }
+}
+
 type HeldTerminalResult = { session: WizardSession; result: unknown; at: number };
 
 const keepsTerminalResult = new WeakSet<WizardSession>();
@@ -85,8 +95,7 @@ export function createWizardSessionTracker() {
       if (observedAt === undefined) {
         terminalSince.set(id, Date.now());
       } else if (Date.now() - observedAt >= UNCOLLECTED_TERMINAL_RETENTION_MS) {
-        wizardSessions.delete(id);
-        terminalSince.delete(id);
+        purgeWizardSession(id);
       }
     }
     return null;
@@ -100,6 +109,7 @@ export function createWizardSessionTracker() {
     if (!session.isSettled()) {
       return;
     }
+    clearTimeout(desktopRetirement.get(session));
     wizardSessions.delete(id);
     terminalSince.delete(id);
   };

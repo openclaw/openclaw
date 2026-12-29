@@ -294,6 +294,11 @@ export class WizardSession {
     return this.status === "running" ? (this.currentStep ?? this.progressSteps.at(-1)) : undefined;
   }
 
+  private desktopAnswerExpired = false;
+  didDesktopAnswerExpire() {
+    return this.desktopAnswerExpired;
+  }
+
   private desktopCommit?: Promise<void>;
   private desktopOutcome?: string;
   private desktopResult?: ProtocolWizardNextResult["desktopOutcome"];
@@ -651,8 +656,10 @@ export class WizardSession {
     signal?.addEventListener("abort", abort, { once: true });
     this.pushStep(step);
     const expiry =
-      this.desktopResult && clientCheckpoint
-        ? setTimeout(() => this.cancel(), DESKTOP_ANSWER_TIMEOUT_MS)
+      (this.desktopResult || this.desktopOutcome) && clientCheckpoint
+        ? setTimeout(() => {
+            this.desktopAnswerExpired = this.cancel();
+          }, DESKTOP_ANSWER_TIMEOUT_MS)
         : undefined;
     expiry?.unref?.();
     try {

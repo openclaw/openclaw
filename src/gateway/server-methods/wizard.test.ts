@@ -344,6 +344,96 @@ function useFullDesktopSetup(context: WizardTestContext, file: string) {
   };
 }
 
+it.each(["inline", "disconnected follow-up"])(
+  "expires an unanswered %s prompt after desktop approval",
+  async (stage) => {
+    await withHostedDesktop(async ({ context, file }) => {
+      const { hasStoredComputerConsent } = await import("../desktop/computer-consent.js");
+      useFullDesktopSetup(context, file);
+      const run = context.wizardRunner;
+      context.wizardRunner = async (...args) => {
+        await run(...args);
+        await args[2].note("Tool profile");
+      };
+      const connection = new AbortController();
+      const local = authorizationClient("local", ["operator.admin"], {
+        internal: { isLocalClient: true },
+        connectionSignal: connection.signal,
+      });
+      const remote = authorizationClient("remote", ["operator.admin"]);
+      const grant = captureGatewayDeviceRevocation(
+        context,
+        { deviceId: "fixture", role: "operator" },
+        () => !connection.signal.aborted,
+        connection.signal,
+      );
+      try {
+        const setup = await desktopRpc(context, local, grant.isCurrent).start();
+        const session = getSession(context, setup.sessionId);
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        let view = await setup.next("allow");
+        while (view.step?.type === "progress") {
+          view = await setup.next();
+        }
+        expect(view.step?.initialValue).toBe("continue");
+        if (stage !== "inline") {
+          await vi.advanceTimersByTimeAsync(60_000);
+          view = await setup.next("continue");
+          expect(view.step?.message).toBe("Tool profile");
+          connection.abort();
+        }
+        await vi.advanceTimersByTimeAsync(25 * 60_000 - 1);
+        expectBusy(
+          await callWizard(
+            "wizard.start",
+            { flow: "desktop", desktopAction: "off" },
+            context,
+            vi.fn(),
+            undefined,
+            remote,
+          ),
+        );
+        await vi.advanceTimersByTimeAsync(1);
+        expect(session.getStatus()).toBe("cancelled");
+        await whenAdmittedWizardSessionSettled(session);
+        expect(session.getError()).toContain("Gateway desktop access was saved");
+        expectRpcError(
+          await callWizard(
+            "wizard.next",
+            { sessionId: setup.sessionId, answer: { stepId: view.step?.id, value: "continue" } },
+            context,
+            vi.fn(),
+            undefined,
+            remote,
+          ),
+          { code: "INVALID_REQUEST", message: "wizard not running" },
+        );
+        expect(await hasStoredComputerConsent(file)).toBe(true);
+        if (stage === "inline") {
+          expect(
+            await desktopRpc(context, local, grant.isCurrent).rpc("wizard.next", {
+              sessionId: setup.sessionId,
+            }),
+          ).toMatchObject({
+            status: "cancelled",
+            error: expect.stringContaining("Gateway desktop access was saved"),
+          });
+          expect(context.wizardSessions.size).toBe(0);
+        }
+        const revoke = await desktopRpc(context, remote, () => true).start("off");
+        await revoke.next("off");
+        expect((await revoke.next()).desktopOutcome).toBe("off");
+        expect(await hasStoredComputerConsent(file)).toBe(false);
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+        expect(context.wizardSessions.size).toBe(0);
+      } finally {
+        grant.release();
+        vi.useRealTimers();
+      }
+    });
+  },
+);
+
 it.each(["cancelled", "error"])("reports settled inline Off on %s", async (status) => {
   await withHostedDesktop(async ({ context, file, start, rpc }) => {
     const disabled = status === "cancelled";
@@ -470,6 +560,10 @@ it("releases a saved desktop grant for a different administrator to revoke", asy
         );
       };
       await expire("test", "test");
+      await vi.advanceTimersByTimeAsync(5 * 60_000 - 1);
+      expect(context.wizardSessions.size).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(context.wizardSessions.size).toBe(0);
       expect(await hasStoredComputerConsent(file)).toBe(true);
       const connection = new AbortController();
       const peer = authorizationClient("peer", ["operator.admin"], {

@@ -27,6 +27,7 @@ import {
   hasOnlyLocalDesktopReaders,
   holdWizardTerminalResult,
   noteWizardReader,
+  retireExpiredDesktopSession,
   takeWizardTerminalResult,
 } from "../server-wizard-sessions.js";
 import { formatForLog } from "../ws-log.js";
@@ -221,6 +222,13 @@ export const wizardHandlers: GatewayRequestHandlers = {
       lockSetupTarget: flow !== "channels",
       createSession,
       respondStarted: async (session) => {
+        const { wizardSessions, purgeWizardSession } = context;
+        const retire = () => {
+          if (wizardSessions.get(sessionId) === session) {
+            retireExpiredDesktopSession(session, () => purgeWizardSession(sessionId));
+          }
+        };
+        void whenAdmittedWizardSessionSettled(session).then(retire, retire);
         const result = await session.next();
         if (result.done) {
           await whenAdmittedWizardSessionSettled(session);
