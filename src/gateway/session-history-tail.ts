@@ -10,7 +10,6 @@ import { resolveTranscriptPageEnd } from "../sessions/transcript-anchor-page.js"
 import type { TranscriptReadWindow } from "../sessions/transcript-read-window.js";
 import { isSteeredTurnInput } from "../sessions/user-turn-transcript.metadata.js";
 import { isSilentAssistantTranscriptMessage } from "../shared/chat-message-content.js";
-import { readSessionSendInputRunId } from "../shared/session-send-input.js";
 import { messageHasToolResultShape } from "./chat-display-projection.canvas.js";
 import {
   projectChatDisplayMessagesWithState,
@@ -29,6 +28,7 @@ import {
   ChatTurnVisibility,
   isChatTurnActivity,
   isSilentChatTurnEnd,
+  readSessionSendInputRunId,
   readToolUseIds,
 } from "./chat-turn-visibility.js";
 import type { CurrentUserProfileDisplayResolver } from "./current-user-profile-display.js";

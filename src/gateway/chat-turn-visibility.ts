@@ -1,6 +1,10 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveToolUseId } from "../chat/tool-content.js";
 import { matchesPersistedClientRunId } from "../config/sessions/terminal-status.js";
+import {
+  isSubagentCoordinationInputProvenance,
+  normalizeInputProvenance,
+} from "../sessions/input-provenance.js";
 import { readNestedToolActivity } from "../sessions/nested-tool-activity.js";
 import {
   readSessionTranscriptFailureRunId,
@@ -16,7 +20,7 @@ import {
 } from "../shared/chat-message-content.js";
 import { type ContextHandoffFact, readContextHandoffFact } from "../shared/context-handoff-fact.js";
 import { readModelFallbackNotice } from "../shared/model-fallback-notice.js";
-import { readSessionSendInputRunId } from "../shared/session-send-input.js";
+import { resolveAnsweringRunId } from "../shared/session-send-input.js";
 import { isOpenClawDeliveryMirrorAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import {
   extractAssistantTextForSilentCheck,
@@ -25,6 +29,7 @@ import {
   isAssistantInternalReasoningContentType,
   isAssistantTextContentType,
   isChatHistoryToolActivityBlock,
+  isLegacySessionsSendFailureNoticeMessage,
 } from "./chat-display-projection.helpers.js";
 import { projectPluginInlineView } from "./chat-display-projection.inline-view.js";
 import { mapChatDisplayMessages } from "./chat-display-projection.map.js";
@@ -186,6 +191,34 @@ export function isSilentChatTurnEnd(message: unknown): boolean {
     Boolean(readSessionTranscriptRunId(message)) &&
     turnRowKind(message) === "silent"
   );
+}
+
+/**
+ * Returns the run that answers a visible message another session sent with `sessions_send`.
+ * Chats hide messages from a chat's own subagents and old delivery failure notices.
+ */
+export function readSessionSendInputRunId(
+  value: unknown,
+  isSubagentSession?: (sessionKey: string) => boolean,
+): string | undefined {
+  const message = asOptionalRecord(value);
+  const provenance = normalizeInputProvenance(message?.provenance);
+  // Chat display projects these inputs as assistant rows, so the role does not identify them.
+  if (provenance?.kind !== "inter_session" || provenance.sourceTool !== "sessions_send") {
+    return undefined;
+  }
+  const source = provenance.sourceSessionKey;
+  if (
+    !message ||
+    message.display === false ||
+    isLegacySessionsSendFailureNoticeMessage(message) ||
+    isSubagentCoordinationInputProvenance(provenance) ||
+    (source && isSubagentSession?.(source))
+  ) {
+    return undefined;
+  }
+  const metadata = asOptionalRecord(message["__openclaw"]);
+  return resolveAnsweringRunId(metadata, message.idempotencyKey ?? metadata?.idempotencyKey);
 }
 
 type SilentTurnResponse = { text?: true; commentary?: true; tools?: true; reasoning?: true };

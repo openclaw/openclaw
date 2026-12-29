@@ -344,28 +344,36 @@ it.each([undefined, "msg"])("shows no response for reasoning beside commentary %
   expect(notedMessageIds(props)).toEqual(["request", "notice"]);
 });
 
-it.each(["marked hidden", "labelled as a subagent", "known only by its session"])(
-  "keeps silent work hidden after a subagent message %s",
-  (kind) => {
-    const rows = joinedSessionMessageTurn(1700000000000).map((row) => {
-      if (idOf(row) !== "joined") {
-        return row;
-      }
-      if (kind === "marked hidden") {
-        return Object.assign(row, { display: false });
-      }
-      return kind === "labelled as a subagent"
-        ? Object.assign(row, {
-            provenance: { ...asOptionalRecord(row.provenance), sourceRole: "subagent" },
-          })
-        : row;
-    });
-    const { messages } = projectChatDisplayMessagesWithState(rows, {
-      subagentCoordination: {
-        isSubagentSession: () => kind === "known only by its session",
-        isSubagentRunMessage: () => false,
-      },
-    });
-    expect(displayChatHistory({ messages })).toEqual([]);
-  },
-);
+it.each([
+  "from a subagent marked hidden",
+  "labelled as a subagent",
+  "from a subagent known only by its session",
+  "that is an old delivery failure",
+])("keeps silent work hidden after a message %s", (kind) => {
+  const rows = joinedSessionMessageTurn(1700000000000).map((row) => {
+    if (idOf(row) !== "joined") {
+      return row;
+    }
+    if (kind === "that is an old delivery failure") {
+      return Object.assign(row, {
+        content:
+          "sessions_send delivery to agent:main:other failed. The target may not have received the message; retry or report the failure instead of assuming delivery succeeded.",
+      });
+    }
+    if (kind === "from a subagent marked hidden") {
+      return Object.assign(row, { display: false });
+    }
+    return kind === "labelled as a subagent"
+      ? Object.assign(row, {
+          provenance: { ...asOptionalRecord(row.provenance), sourceRole: "subagent" },
+        })
+      : row;
+  });
+  const { messages } = projectChatDisplayMessagesWithState(rows, {
+    subagentCoordination: {
+      isSubagentSession: () => kind === "from a subagent known only by its session",
+      isSubagentRunMessage: () => false,
+    },
+  });
+  expect(displayChatHistory({ messages })).toEqual([]);
+});
