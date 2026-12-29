@@ -213,7 +213,10 @@ function pinExecToolArgs(
     );
   }
   const nodeArgs = Object.fromEntries(
-    Object.entries(rest).filter(([name]) => NODE_EXEC_PARAMETER_NAMES.has(name) || name === "cwd"),
+    // Keep aliases visible to preparation: never silently drop an ambiguous timeout.
+    Object.entries(rest).filter(
+      ([name]) => NODE_EXEC_PARAMETER_NAMES.has(name) || name === "cwd" || name === "timeout",
+    ),
   );
   const node = pinnedNode ?? (typeof requestedNode === "string" ? requestedNode.trim() : "");
   return {
