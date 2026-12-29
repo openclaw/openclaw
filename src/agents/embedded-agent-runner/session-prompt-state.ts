@@ -8,18 +8,12 @@ import type { ToolResultMessage } from "../../llm/types.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import {
-  buildSafeToolName,
   normalizeReservedToolNames,
   safeToolNameCandidate,
-  sanitizeNodeIdFragment,
   TOOL_NAME_SEPARATOR,
 } from "../agent-bundle-mcp-names.js";
 import { gateAgentToolExecution } from "../agent-tool-availability.js";
-import {
-  copyAgentToolMetadata,
-  getAgentToolListingScope,
-  getAgentToolNodeInvocation,
-} from "../agent-tool-metadata.js";
+import { copyAgentToolMetadata, getAgentToolListingScope } from "../agent-tool-metadata.js";
 import type { ClientToolDefinition } from "../command/shared-types.js";
 import type { SessionEntry } from "../sessions/session-manager-types.js";
 import { shareSystemPromptPrefix } from "../sessions/system-prompt-pool.js";
@@ -52,6 +46,7 @@ import {
   type ToolSurface,
 } from "./session-tool-checkpoint.js";
 import {
+  createSessionToolNameResolver,
   describeSessionToolDefinition,
   indexSessionTools,
   isLegacyNodeTool,
@@ -710,36 +705,19 @@ export function prepareSessionToolSurface(
         pinned.push(unavailable(name));
       }
     }
-    let occupied: Set<string> | undefined;
+    const namesFor = createSessionToolNameResolver(bindings, reserved, () =>
+      collectAllowedToolNames(params),
+    );
     for (const tool of rebuilding ? params.tools : (additions ?? [])) {
       if (rebound?.has(tool)) {
         continue;
       }
-      const saved = [...(bindings ?? [])].filter(([, id]) => id === sessionToolMcpIdentity(tool));
-      const own = saved.map(([key]) => key).filter((key) => !reserved.has(key.toLowerCase()));
-      if (own.length || !reserved.has(tool.name.toLowerCase())) {
+      const names = namesFor(tool);
+      if (names.length) {
         const definition = describeSessionToolDefinition(tool);
-        for (const name of own.length ? own : [tool.name]) {
+        for (const name of names) {
           pinned.push(name === tool.name ? definition : { ...definition, name });
         }
-        continue;
-      }
-      const mcp = getPluginToolMeta(tool)?.mcp;
-      const node = getAgentToolNodeInvocation(tool);
-      const serverName = mcp?.safeServerName ?? (node && sanitizeNodeIdFragment(node.nodeId));
-      if (serverName) {
-        occupied ??= normalizeReservedToolNames([
-          ...reserved,
-          ...(bindings?.keys() ?? []),
-          ...collectAllowedToolNames(params),
-        ]);
-        const name = buildSafeToolName({
-          serverName,
-          toolName: mcp?.toolName ?? tool.name,
-          reservedNames: occupied,
-        });
-        occupied.add(name.toLowerCase());
-        pinned.push({ ...describeSessionToolDefinition(tool), name });
       }
     }
     const unresolved = new Set(bindings?.keys());

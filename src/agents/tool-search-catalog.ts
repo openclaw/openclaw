@@ -733,7 +733,7 @@ export function applyToolCatalogCompaction(
       const eligible = marked.filter((tool) => {
         if (
           catalogRef.directClientToolNames?.has(tool.name) ||
-          (aliases?.has(tool.name) && !getPluginToolMeta(tool)?.mcp)
+          catalogRef.pluginPublishedNames?.get(tool.name)?.length === 0
         ) {
           return false;
         }

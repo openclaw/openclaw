@@ -47,6 +47,7 @@ import { selectAlwaysLoadedPluginToolNames } from "../../tool-surface-plan.js";
 import type { AnyAgentTool } from "../../tools/common.js";
 import { log } from "../logger.js";
 import {
+  createSessionToolNameResolver,
   indexSessionTools,
   sessionToolMcpIdentity,
   type SessionToolDefinition,
@@ -114,12 +115,6 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       if (!match) {
         return;
       }
-      if (additive && !definitions && getPluginToolMeta(match)?.alwaysLoadedRank !== undefined) {
-        publishedNames ??= new Map();
-        const saved = publishedNames.get(match.name) ?? [];
-        saved.push(name);
-        publishedNames.set(match.name, saved);
-      }
       if (
         deferredBySelector &&
         (!listed || search.include || pin?.unresolvedToolNames?.includes(name)) &&
@@ -160,12 +155,23 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       }
     } else if (snapshot?.bindings) {
       names = new Set();
-      const reserved =
-        snapshot.requesterChanged && legacyRefusalAliases
-          ? normalizeReservedToolNames(legacyRefusalAliases)
-          : undefined;
+      const reserved = normalizeReservedToolNames(legacyRefusalAliases);
+      if (additive) {
+        const namesFor = createSessionToolNameResolver(snapshot.bindings, reserved, () =>
+          collectAllowedToolNames({ tools, clientTools: input.bundleTools.clientTools }),
+        );
+        for (const tool of tools) {
+          if (getPluginToolMeta(tool)?.alwaysLoadedRank === undefined) {
+            continue;
+          }
+          const published = namesFor(tool);
+          if (published.length !== 1 || published[0] !== tool.name) {
+            (publishedNames ??= new Map()).set(tool.name, published);
+          }
+        }
+      }
       for (const [name, identity] of snapshot.bindings) {
-        if (identity && !reserved?.has(name.toLowerCase())) {
+        if (identity && !(snapshot.requesterChanged && reserved.has(name.toLowerCase()))) {
           placeVerified(name, identity);
         }
       }
@@ -173,12 +179,10 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
     if (catalogRef) {
       catalogRef.pluginPublishedNames = publishedNames;
     }
-    const renamed =
-      publishedNames &&
-      [...publishedNames].some(([key, list]) => list.length > 1 || list[0] !== key);
     return {
       names,
-      aliasesRequireRefresh: setToolSearchPinnedMcpAliases(catalogRef, aliases) || Boolean(renamed),
+      aliasesRequireRefresh:
+        setToolSearchPinnedMcpAliases(catalogRef, aliases) || publishedNames !== undefined,
     };
   };
   const buildCatalog = (
