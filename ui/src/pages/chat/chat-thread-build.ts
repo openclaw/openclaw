@@ -506,9 +506,6 @@ export function buildChatItems(
       hideSearchMiss(msg, itemKey);
       items.push(...projectChatSystemNotice(item, normalized, undefined, props.showToolCalls));
     }
-    if (marker?.silentTurnInput) {
-      readNoticeContent().addUnansweredNotice(items, item, props, hideSearchMiss);
-    }
     for (const inline of pluginInlineViewItems(item, inlineInvocations)) {
       facts?.firsts.set(inline.key, msg);
       hideSearchMiss(inline.message, inline.key);
