@@ -141,6 +141,21 @@ describe("handleBtwCommand", () => {
     expect(args.images).toEqual([{ type: "image", data, mimeType: "image/png" }]);
   });
 
+  it("reads a document in a native reply without interpreting commands inside the question", async () => {
+    const params = activeParams("/btw What does /status show?");
+    const dir = tempDirs.make("openclaw-btw-reply-");
+    const note = path.join(dir, "note.txt");
+    await writeFile(note, "Room 42");
+    params.ctx.CommandSource = "native";
+    params.ctx.media = [
+      { path: note, source: "quote", contentType: "text/plain", workspaceDir: dir },
+    ];
+    await run(params);
+    expect(runnerArgs().prompt).toEqual({
+      sideQuestion: expect.stringMatching(/What does \/status show\?.*Room 42/s),
+    });
+  });
+
   it("counts whoever asks from the command menu as being in the chat", async () => {
     const params = {
       ...activeParams(),

@@ -157,14 +157,6 @@ describe("maybeResolveNativeSlashCommandFastReply", () => {
     },
   );
 
-  it("leaves a side question about a document for media preparation", async () => {
-    const ctx = buildNativeCommandCtx("/btw Which room?", {
-      media: [{ path: "note.txt", contentType: "text/plain", source: "quote" }],
-    });
-    expect(await runTestNativeSlashFastReply({ ctx })).toEqual({ handled: false });
-    expect(handleCommandsMock).not.toHaveBeenCalled();
-  });
-
   it("persists a native exec node selection before model dispatch", async () => {
     const { result, storePath } = await resolveNativeDirectiveCommand(
       "/exec host=node node=worker-1",

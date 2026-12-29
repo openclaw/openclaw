@@ -28,7 +28,6 @@ import { resolveReplyDirectives } from "./get-reply-directives.js";
 import { initFastReplySessionState } from "./get-reply-fast-path.js";
 import { handleInlineActions } from "./get-reply-inline-actions.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
-import { hasInboundMediaForUnderstanding } from "./inbound-media.js";
 import { resolveContextTokens } from "./model-selection-context.js";
 import { prepareReplyConversation } from "./prompt-session-context.js";
 import { persistReplySessionEntry } from "./session-entry-persistence.js";
@@ -54,10 +53,7 @@ function shouldRunNativeSlashCommandFastPath(ctx: MsgContext): boolean {
     commandName === "new" ||
     commandName === "reset" ||
     commandName === "dashboard" ||
-    commandName === "followup" ||
-    (ctx.CommandAuthorized &&
-      (commandName === "btw" || commandName === "side") &&
-      hasInboundMediaForUnderstanding(ctx))
+    commandName === "followup"
   ) {
     return false;
   }
