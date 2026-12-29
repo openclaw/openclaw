@@ -496,6 +496,31 @@ class GatewaySwitchFixture(GatewayFixture):
         expect_handler(handler.name)
         record("restart keeps a cache-only repair scoped to the existing launcher")
 
+        # Only GNOME knows about this router. In XFCE the sole user default
+        # points at the missing package and only its system cache remains.
+        packaged = f"[Default Applications]\n{mime}={launcher.name};\n".encode()
+        preferences.write_bytes(packaged)
+        generated.unlink()
+        cache.unlink()
+        (installed / binary.name).unlink()
+        os.environ["XDG_DATA_DIRS"] = f"{installed}:/usr/local/share:/usr/share"
+        expect_handler(handler.name)
+        os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
+        if self.chrome.command("xdg-mime", "query", "default", mime) != launcher.name:
+            raise RuntimeError("XFCE did not find the cached package")
+        if not self.chrome.command("gio", "mime", mime).startswith("No default applications"):
+            raise RuntimeError("XFCE still has a working fallback")
+        app = restart()
+        wait("Studio Gateway", "heading")
+        wait("Selected: Studio Gateway")
+        os.environ["XDG_CURRENT_DESKTOP"] = "GNOME"
+        expect_handler(handler.name)
+        if preferences.read_bytes() != packaged or not generated.is_file():
+            raise RuntimeError("Package recovery must only restore the launcher")
+        record("restart keeps another desktop's selection when the package is unavailable")
+        (installed / binary.name).symlink_to(binary)
+        del os.environ["XDG_DATA_DIRS"]
+
         # The router advertises the scheme but was never selected here.
         # GIO chooses it automatically while the preferred copy is missing.
         del os.environ["XDG_CURRENT_DESKTOP"], os.environ["XDG_CONFIG_DIRS"]

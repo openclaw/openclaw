@@ -95,6 +95,47 @@ enum Registration {
 }
 
 #[cfg(target_os = "linux")]
+const DEFAULTS: &str = "Default Applications";
+
+#[cfg(target_os = "linux")]
+fn mime_directories() -> impl Iterator<Item = (PathBuf, Option<&'static str>)> {
+    let configs = std::iter::once(glib::user_config_dir())
+        .chain(glib::system_config_dirs())
+        .map(|dir| (dir, None));
+    // GIO still uses applications/defaults.list on upgraded desktops.
+    let data = std::iter::once(glib::user_data_dir())
+        .chain(glib::system_data_dirs())
+        .map(|dir| (dir.join("applications"), Some("defaults.list")));
+    configs.chain(data)
+}
+
+#[cfg(target_os = "linux")]
+fn has_desktop_default(mime: &str) -> Result<bool, Box<dyn std::error::Error>> {
+    for (dir, _) in mime_directories() {
+        if !dir.is_dir() {
+            continue;
+        }
+        for item in std::fs::read_dir(dir)? {
+            let item = item?;
+            let filename = item.file_name();
+            if !filename.to_string_lossy().ends_with("-mimeapps.list") || !item.path().is_file() {
+                continue;
+            }
+            // An unreadable inactive desktop may have a preference.
+            let entry = KeyFile::new();
+            if entry
+                .load_from_file(item.path(), KeyFileFlags::NONE)
+                .is_err()
+                || (entry.has_group(DEFAULTS) && entry.has_key(DEFAULTS, mime)?)
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+#[cfg(target_os = "linux")]
 fn saved_registration(
     mime: &str,
     generated: &str,
@@ -105,13 +146,12 @@ fn saved_registration(
 ) -> Result<Registration, Box<dyn std::error::Error>> {
     // Both resolvers skip unavailable executables. The XDG writer can still
     // replace that saved choice, including a user's ordered fallback list.
-    const DEFAULTS: &str = "Default Applications";
     let mut others: Vec<_> = [xdg, gio]
         .into_iter()
         .filter(|id| !id.is_empty() && *id != generated && Some(*id) != bare)
         .collect();
     let mut preferred = false;
-    let mut assign = others.is_empty() && gio != generated && (!installed || gio.is_empty());
+    let assign = others.is_empty() && gio != generated && (!installed || gio.is_empty());
     let user_default = glib::user_config_dir().join("mimeapps.list");
     let mut names: Vec<_> = std::env::var("XDG_CURRENT_DESKTOP")
         .unwrap_or_default()
@@ -120,14 +160,7 @@ fn saved_registration(
         .map(|id| format!("{}-mimeapps.list", id.to_ascii_lowercase()))
         .collect();
     names.push("mimeapps.list".to_owned());
-    let configs = std::iter::once(glib::user_config_dir())
-        .chain(glib::system_config_dirs())
-        .map(|dir| (dir, None));
-    // GIO still uses applications/defaults.list on upgraded desktops.
-    let data = std::iter::once(glib::user_data_dir())
-        .chain(glib::system_data_dirs())
-        .map(|dir| (dir.join("applications"), Some("defaults.list")));
-    for (dir, legacy) in configs.chain(data) {
+    for (dir, legacy) in mime_directories() {
         for name in names.iter().map(String::as_str).chain(legacy) {
             let file = dir.join(name);
             if !file.try_exists()? {
@@ -164,27 +197,6 @@ fn saved_registration(
             others.retain(|id| !rest.iter().any(|fallback| fallback.as_str() == *id));
             if others.is_empty() {
                 return Ok(Registration::Repair);
-            }
-        }
-        // Check other sessions before writing a higher-priority user default,
-        // including when a previous registration couldn't write the preference.
-        if assign && dir.is_dir() {
-            for item in std::fs::read_dir(&dir)? {
-                let item = item?;
-                let filename = item.file_name();
-                if filename.to_string_lossy().ends_with("-mimeapps.list") && item.path().is_file() {
-                    let entry = KeyFile::new();
-                    // An unreadable inactive desktop may have a preference.
-                    // We can still install the launcher without setting a default.
-                    if entry
-                        .load_from_file(item.path(), KeyFileFlags::NONE)
-                        .is_err()
-                        || (entry.has_group(DEFAULTS) && entry.has_key(DEFAULTS, mime)?)
-                    {
-                        assign = false;
-                        break;
-                    }
-                }
             }
         }
     }
@@ -353,9 +365,11 @@ pub(crate) fn register_linux(
     };
     // Without a cache or a saved choice GIO cannot see even a correct Exec.
     // Retry a failed first registration only while both are still missing.
-    if matches!(action, Registration::SetDefault)
-        || (!indexed && matches!(action, Registration::IfUnindexed))
-    {
+    let assign = matches!(action, Registration::SetDefault)
+        || (!indexed && matches!(action, Registration::IfUnindexed));
+    // Even replacing a missing package in the user's generic default can
+    // shadow a working system preference on another desktop.
+    if assign && !has_desktop_default(&mime)? {
         let status = Command::new("xdg-mime")
             .args(["default", &generated, &mime])
             .status()?;
