@@ -3,6 +3,7 @@ import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { fetchWithSsrFGuard } from "../../api.js";
 import type { WebhookContext } from "../types.js";
+import { ProviderHttpError } from "./base.js";
 import { TelnyxProvider } from "./telnyx.js";
 
 const PROVIDER_CONFIG = { apiKey: "KEY123", connectionId: "CONN456", publicKey: undefined };
@@ -192,6 +193,47 @@ describe("TelnyxProvider.parseWebhookEvent", () => {
 });
 
 describe("TelnyxProvider Media Streaming (PCMU)", () => {
+  it("marks a rejected placement response as a provider HTTP error", async () => {
+    apiMocks.fetchWithSsrFGuard.mockResolvedValue({
+      response: Response.json({ errors: [{ detail: "rejected" }] }, { status: 422 }),
+      finalUrl: "https://api.telnyx.com/v2/calls",
+      release: vi.fn(async () => {}),
+    });
+    const provider = new TelnyxProvider(PROVIDER_CONFIG);
+
+    const error = await provider
+      .initiateCall({
+        callId: "call-rejected",
+        from: "+15550000001",
+        to: "+15550000002",
+        webhookUrl: "https://example.test/voice/webhook",
+      })
+      .catch((cause: unknown) => cause);
+    expect(error).toBeInstanceOf(ProviderHttpError);
+    expect(error).toMatchObject({ status: 422 });
+  });
+
+  it("keeps an unreadable successful placement response unresolved", async () => {
+    apiMocks.fetchWithSsrFGuard.mockResolvedValue({
+      response: new Response("not json", { status: 200 }),
+      finalUrl: "https://api.telnyx.com/v2/calls",
+      release: vi.fn(async () => {}),
+    });
+    const provider = new TelnyxProvider(PROVIDER_CONFIG);
+
+    const error = await provider
+      .initiateCall({
+        callId: "call-unreadable",
+        from: "+15550000001",
+        to: "+15550000002",
+        webhookUrl: "https://example.test/voice/webhook",
+      })
+      .catch((cause: unknown) => cause);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(ProviderHttpError);
+    expect(String(error)).toContain("malformed JSON response");
+  });
+
   it("omits streaming fields from the dial payload when streamUrl is absent", async () => {
     mockResponse({ call_control_id: "call-control-1" });
     const provider = new TelnyxProvider(PROVIDER_CONFIG);

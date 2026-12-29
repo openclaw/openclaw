@@ -24,13 +24,18 @@ import { updateCall } from "./mutations.js";
 import { endCall } from "./outbound.js";
 import { appendCallReplayKey, rememberManagerReplayKey } from "./replay-keys.js";
 import { addTranscriptEntry, copyCallRecord, transitionState } from "./state.js";
-import { findCallInStore, persistCallRecord } from "./store.js";
+import { findCallByProviderCallIdInStore, findCallInStore, persistCallRecord } from "./store.js";
 import { resolveTranscriptWaiter, startMaxDurationTimer } from "./timers.js";
 
 const log = createSubsystemLogger("voice-call/events");
 
 export type ProcessEventResult =
-  | { kind: "ignored"; replayable?: true; rejectedCapacity?: true }
+  | {
+      kind: "ignored";
+      replayable?: true;
+      rejectedCapacity?: true;
+      pendingRefusalSettlement?: Promise<void>;
+    }
   | { kind: "processed"; replayable?: true; rejectedCapacity?: true }
   | {
       kind: "final-speech";
@@ -95,6 +100,33 @@ export function resolveRetainedInboundRefusal(
   })
     ? undefined
     : "inbound-policy";
+}
+
+async function findRetainedCall(
+  ctx: CallManagerContext,
+  callId: string | undefined,
+  providerCallId: string | undefined,
+): Promise<CallRecord | undefined> {
+  if (callId && (!providerCallId || providerCallId !== callId)) {
+    const byInternalId = await findCallInStore(ctx.storePath, callId, ctx.stateRuntime);
+    if (byInternalId) {
+      return byInternalId;
+    }
+  }
+  if (providerCallId) {
+    const byProviderId = await findCallByProviderCallIdInStore(
+      ctx.storePath,
+      providerCallId,
+      ctx.stateRuntime,
+    );
+    if (byProviderId) {
+      return byProviderId;
+    }
+  }
+  if (callId && providerCallId === callId) {
+    return await findCallInStore(ctx.storePath, callId, ctx.stateRuntime);
+  }
+  return undefined;
 }
 
 async function endDetectedCall(
@@ -234,10 +266,7 @@ async function processEventInQueue(
   if (ctx.processedEventIds.has(dedupeKey)) {
     const lookupId = event.callId ?? event.providerCallId;
     if (event.direction === "inbound" && lookupId) {
-      let retained = await findCallInStore(ctx.storePath, lookupId, ctx.stateRuntime);
-      if (!retained && event.providerCallId && event.providerCallId !== lookupId) {
-        retained = await findCallInStore(ctx.storePath, event.providerCallId, ctx.stateRuntime);
-      }
+      const retained = await findRetainedCall(ctx, event.callId, event.providerCallId);
       if (retained?.metadata?.rejectionReason === "max-concurrent-calls") {
         return { kind: "ignored", rejectedCapacity: true };
       }
@@ -254,10 +283,7 @@ async function processEventInQueue(
   let providerCallId = event.providerCallId;
   let retained: CallRecord | undefined;
   if (!call) {
-    retained = await findCallInStore(ctx.storePath, event.callId, ctx.stateRuntime);
-    if (!retained && providerCallId && providerCallId !== event.callId) {
-      retained = await findCallInStore(ctx.storePath, providerCallId, ctx.stateRuntime);
-    }
+    retained = await findRetainedCall(ctx, event.callId, providerCallId);
     const retainedRejection = retained?.metadata?.rejectionReason;
     if (
       retained &&
@@ -276,7 +302,7 @@ async function processEventInQueue(
     const providerOwner =
       providerCallId === event.callId && retained
         ? retained
-        : await findCallInStore(ctx.storePath, providerCallId, ctx.stateRuntime);
+        : await findCallByProviderCallIdInStore(ctx.storePath, providerCallId, ctx.stateRuntime);
     if (providerOwner?.callId === call.callId) {
       providerCallId = call.providerCallId;
     }
@@ -286,9 +312,12 @@ async function processEventInQueue(
       event.direction === "inbound" ? await findRecentOutboundCallback(ctx, event.from) : undefined;
     const pid = providerCallId;
     if (event.direction === "inbound" && ctx.rejectedProviderCallIds.has(pid)) {
-      return retained?.metadata?.rejectionReason === "max-concurrent-calls"
-        ? { kind: "ignored", rejectedCapacity: true }
-        : { kind: "ignored" };
+      const ignored: Extract<ProcessEventResult, { kind: "ignored" }> =
+        retained?.metadata?.rejectionReason === "max-concurrent-calls"
+          ? { kind: "ignored", rejectedCapacity: true }
+          : { kind: "ignored" };
+      const pendingRefusalSettlement = ctx.getPendingCapacityRefusalSettlement?.(pid);
+      return pendingRefusalSettlement ? { ...ignored, pendingRefusalSettlement } : ignored;
     }
     const pendingAdmissionKey =
       event.direction === "inbound"

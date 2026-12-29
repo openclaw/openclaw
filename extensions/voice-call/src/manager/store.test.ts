@@ -23,6 +23,7 @@ import { setVoiceCallStateRuntime } from "../runtime-state.js";
 import { CallRecordSchema, type CallRecord } from "../types.js";
 import { MAX_CALL_REPLAY_KEYS } from "./replay-keys.js";
 import {
+  findCallByProviderCallIdInStore as findCallByProviderCallId,
   findCallInStore as findCall,
   getCallHistoryFromStore as history,
   loadActiveCallsFromStore as restore,
@@ -548,6 +549,25 @@ it("finds retained snapshots outside recent history and preserves internal-id pr
       state: "completed",
     });
   }
+});
+
+it("resolves the newest carrier identity record without changing internal-id precedence", async () => {
+  const legacyRefusal = await saveCall("CA-legacy-refusal", {
+    providerCallId: "CA-legacy-refusal",
+    direction: "inbound",
+    state: "hangup-bot",
+    endReason: "hangup-bot",
+    metadata: { rejectionReason: "inbound-policy" },
+  });
+  const completed = await saveCall("completed-uuid", {
+    providerCallId: "CA-legacy-refusal",
+    direction: "inbound",
+    state: "completed",
+    endReason: "completed",
+  });
+
+  expect(await findCallByProviderCallId(storePath, "CA-legacy-refusal")).toEqual(completed);
+  expect(await findCall(storePath, "CA-legacy-refusal")).toEqual(legacyRefusal);
 });
 
 it("keeps restore order when the host clock steps backward mid-call", async () => {

@@ -1005,6 +1005,51 @@ describe("processEvent (functional inbound calls)", () => {
     expect(hangup).not.toHaveBeenCalled();
   });
 
+  it("keeps a completed call authoritative when an older refusal shares its carrier ID", async () => {
+    const hangup = vi.fn(async () => {});
+    const ctx = createContext({
+      config: inboundConfig({ inboundPolicy: "open", maxConcurrentCalls: 1 }),
+      provider: createProvider({ hangupCall: hangup }),
+    });
+    await persistCallRecord(
+      ctx.storePath,
+      createCall({
+        callId: "CA-shared-legacy-refusal",
+        providerCallId: "CA-shared-legacy-refusal",
+        direction: "inbound",
+        state: "hangup-bot",
+        from: "+15554444444",
+        startedAt: 1_700_000_000_000,
+        endedAt: 1_700_000_001_000,
+        endReason: "hangup-bot",
+        processedEventIds: ["evt-original-policy"],
+        metadata: { rejectionReason: "inbound-policy" },
+      }),
+      ctx.stateRuntime,
+    );
+    await persistCallRecord(
+      ctx.storePath,
+      createCall({
+        callId: "completed-carrier-call",
+        providerCallId: "CA-shared-legacy-refusal",
+        direction: "inbound",
+        state: "completed",
+        from: "+15554444444",
+        startedAt: 1_700_000_002_000,
+        endedAt: 1_700_000_003_000,
+        endReason: "completed",
+        processedEventIds: ["evt-completed"],
+      }),
+      ctx.stateRuntime,
+    );
+
+    expect(
+      await processEvent(ctx, inboundEvent("evt-late-for-completed", "CA-shared-legacy-refusal")),
+    ).toEqual({ kind: "ignored" });
+    expect(ctx.activeCalls.size).toBe(0);
+    expect(hangup).not.toHaveBeenCalled();
+  });
+
   it("restores capacity disposition for the exact replayed request key", async () => {
     const hangup = vi.fn(async () => {});
     const ctx = createContext({

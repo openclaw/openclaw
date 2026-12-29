@@ -11,6 +11,7 @@ import {
   resolveVoiceCallSessionKey,
   type CallMode,
 } from "../config.js";
+import { ProviderHttpError } from "../providers/base.js";
 import { resolvePreferredTtsVoice } from "../tts-provider-voice.js";
 import {
   type EndReason,
@@ -255,7 +256,7 @@ export async function initiateCall(
           : {}),
       });
     } catch (error) {
-      placementFailed = true;
+      placementFailed = error instanceof ProviderHttpError;
       throw error;
     }
 

@@ -1,6 +1,7 @@
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { ProviderHttpError } from "../providers/base.js";
 import {
   CallRecordSchema,
   type CallRecord,
@@ -516,7 +517,9 @@ it("releases the issued Telnyx stream credential when placement is definitively 
     streamUrl: "wss://example.test/voice/stream/realtime/token-definitive-failure",
   };
   const releaseStreamSession = vi.fn();
-  initiateProviderCall.mockRejectedValueOnce(new Error("Telnyx API error: 422 rejected"));
+  initiateProviderCall.mockRejectedValueOnce(
+    new ProviderHttpError(422, "Telnyx API error: 422 rejected"),
+  );
   const result = await initiateCall(
     {
       ...ctx,
@@ -528,6 +531,30 @@ it("releases the issued Telnyx stream credential when placement is definitively 
   expect(result.success).toBe(false);
   expect(result.error).toContain("Telnyx API error: 422");
   expect(releaseStreamSession).toHaveBeenCalledExactlyOnceWith(credentials.token);
+  expect(ctx.activeCalls.size).toBe(0);
+});
+
+it("keeps the issued Telnyx stream credential when the carrier response is unreadable", async () => {
+  const { ctx, initiateProviderCall } = dial({ realtime: { enabled: true } }, "telnyx");
+  const credentials = {
+    token: "token-unreadable-placement",
+    streamUrl: "wss://example.test/voice/stream/realtime/token-unreadable-placement",
+  };
+  const releaseStreamSession = vi.fn();
+  initiateProviderCall.mockRejectedValueOnce(
+    new Error("Telnyx API error: malformed JSON response"),
+  );
+  const result = await initiateCall(
+    {
+      ...ctx,
+      streamSessionIssuer: vi.fn(() => credentials),
+      releaseStreamSession,
+    } as never,
+    "+14155550123",
+  );
+  expect(result.success).toBe(false);
+  expect(result.error).toContain("malformed JSON response");
+  expect(releaseStreamSession).not.toHaveBeenCalled();
   expect(ctx.activeCalls.size).toBe(0);
 });
 

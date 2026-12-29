@@ -4,6 +4,7 @@ import {
 } from "openclaw/plugin-sdk/response-limit-runtime";
 import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
 import { fetchWithSsrFGuard } from "../../../api.js";
+import { ProviderHttpError } from "../base.js";
 const VOICE_CALL_PROVIDER_API_TIMEOUT_MS = 30_000;
 const PROVIDER_JSON_RESPONSE_MAX_BYTES = 1 * 1024 * 1024;
 const PROVIDER_ERROR_RESPONSE_MAX_BYTES = 8 * 1024;
@@ -49,7 +50,10 @@ export async function guardedJsonApiRequest<T = unknown>(params: {
       const errorText = prefix.truncated ? `${text.trimEnd()}... [truncated]` : text;
       throw params.createError
         ? params.createError(response.status, errorText)
-        : new Error(`${params.errorPrefix}: ${response.status} ${errorText}`);
+        : new ProviderHttpError(
+            response.status,
+            `${params.errorPrefix}: ${response.status} ${errorText}`,
+          );
     }
 
     const body = await readResponseWithLimit(response, PROVIDER_JSON_RESPONSE_MAX_BYTES, {

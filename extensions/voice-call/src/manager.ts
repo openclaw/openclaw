@@ -26,6 +26,7 @@ import { rememberManagerReplayKey } from "./manager/replay-keys.js";
 import { copyCallRecord } from "./manager/state.js";
 import {
   canOpenCallRecordStore,
+  findCallByProviderCallIdInStore,
   findCallInStore,
   getCallHistoryFromStore,
   loadActiveCallsFromStore,
@@ -77,6 +78,7 @@ export class CallManager {
   private readonly pendingCallAdmissions = new Set<CallId>();
   private readonly registrationOwnedInboundAdmissions = new Set<string>();
   private readonly pendingRefusalSettlements = new Map<string, Promise<void>>();
+  private readonly pendingCapacityRefusalSettlements = new Map<string, Promise<void>>();
   private inboundStreamContinuationProbe?: (providerCallId: string) => boolean;
   private readonly pendingWork = new Set<Promise<unknown>>();
   private readonly notifyHangupTimers = new Map<CallId, NodeJS.Timeout>();
@@ -542,6 +544,8 @@ export class CallManager {
         };
         void settlement.then(cleanup, cleanup);
       },
+      getPendingCapacityRefusalSettlement: (providerCallId) =>
+        this.pendingCapacityRefusalSettlements.get(providerCallId),
       trackCallWork: this.trackCallWork,
       isStopping: () => this.closing,
       notifyHangupTimers: this.notifyHangupTimers,
@@ -573,7 +577,15 @@ export class CallManager {
   }
 
   processEvent(event: NormalizedEvent): Promise<ProcessEventResult> {
-    return this.runOperation(() => processManagerEvent(this.getContext(), event));
+    return this.runOperation(async () => {
+      const result = await processManagerEvent(this.getContext(), event);
+      if (result.kind === "ignored" && result.pendingRefusalSettlement) {
+        await result.pendingRefusalSettlement;
+        const { pendingRefusalSettlement: _pending, ...settled } = result;
+        return { ...settled, rejectedCapacity: true };
+      }
+      return result;
+    });
   }
 
   createAutoResponseGuard(call: CallRecord): {
@@ -711,7 +723,7 @@ export class CallManager {
       return true;
     }
     const retained = await this.runOperation(() =>
-      findCallInStore(this.storePath, providerCallId, this.stateRuntime),
+      findCallByProviderCallIdInStore(this.storePath, providerCallId, this.stateRuntime),
     );
     if (this.getCallByProviderCallId(providerCallId)) {
       return true;
@@ -772,7 +784,11 @@ export class CallManager {
     rememberManagerReplayKey(this.rejectedProviderCallIds, providerCallId);
     const settlement = this.runOperation(() =>
       this.mutationQueue.enqueue("state", async () => {
-        const retained = await findCallInStore(this.storePath, providerCallId, this.stateRuntime);
+        const retained = await findCallByProviderCallIdInStore(
+          this.storePath,
+          providerCallId,
+          this.stateRuntime,
+        );
         if (retained) {
           if (
             retained.metadata?.rejectionReason === "inbound-policy" &&
@@ -814,11 +830,15 @@ export class CallManager {
       throw error;
     });
     this.pendingRefusalSettlements.set(providerCallId, settlement);
+    this.pendingCapacityRefusalSettlements.set(providerCallId, settlement);
     try {
       await settlement;
     } finally {
       if (this.pendingRefusalSettlements.get(providerCallId) === settlement) {
         this.pendingRefusalSettlements.delete(providerCallId);
+      }
+      if (this.pendingCapacityRefusalSettlements.get(providerCallId) === settlement) {
+        this.pendingCapacityRefusalSettlements.delete(providerCallId);
       }
     }
   }

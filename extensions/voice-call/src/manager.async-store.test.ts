@@ -446,6 +446,109 @@ it("records a capacity refusal when an allowed stored policy refusal finds the l
   });
 });
 
+it("ignores a completed carrier call after a legacy policy refusal", async () => {
+  const { manager, config, persist } = await createDelayedStore();
+  config.inboundPolicy = "open";
+  await persist("CA-shared-legacy-refusal", "CA-shared-legacy-refusal", {
+    direction: "inbound",
+    state: "hangup-bot",
+    from: "+15550004444",
+    endedAt: 1_700_000_001_000,
+    endReason: "hangup-bot",
+    metadata: { rejectionReason: "inbound-policy" },
+  });
+  await persist("completed-carrier-call", "CA-shared-legacy-refusal", {
+    direction: "inbound",
+    state: "completed",
+    from: "+15550004444",
+    endedAt: 1_700_000_003_000,
+    endReason: "completed",
+    processedEventIds: ["evt-completed"],
+  });
+
+  expect(
+    await manager.admitInboundCall("CA-shared-legacy-refusal", {
+      from: "+15550004444",
+      to: "+15550000000",
+    }),
+  ).toBe(false);
+  expect(manager.getActiveCalls()).toHaveLength(0);
+});
+
+it("waits for an in-flight capacity refusal before acknowledging a status callback", async () => {
+  const { manager, config, holdNextWrite } = await createDelayedStore();
+  config.inboundPolicy = "open";
+  await manager.processEvent({
+    id: "evt-fill-pending-refusal-capacity",
+    type: "call.initiated",
+    callId: "filled-pending-refusal-provider",
+    providerCallId: "filled-pending-refusal-provider",
+    direction: "inbound",
+    from: "+15550005555",
+    to: "+15550000000",
+    timestamp: Date.now(),
+  });
+
+  const readEntered = createDeferred<void>();
+  const releaseRead = createDeferred<void>();
+  const realFindByProvider = callStore.findCallByProviderCallIdInStore;
+  let delayed = false;
+  const readSpy = vi
+    .spyOn(callStore, "findCallByProviderCallIdInStore")
+    .mockImplementation(async (...args) => {
+      if (!delayed && args[1] === "status-refusal-pending") {
+        delayed = true;
+        readEntered.resolve();
+        await releaseRead.promise;
+      }
+      return await realFindByProvider(...args);
+    });
+  onTestFinished(() => readSpy.mockRestore());
+
+  const gate = holdNextWrite();
+  const statusCallback = manager.processEvent({
+    id: "evt-pending-refusal-status",
+    type: "call.ringing",
+    callId: "status-refusal-pending",
+    providerCallId: "status-refusal-pending",
+    direction: "inbound",
+    from: "+15550008888",
+    to: "+15550000000",
+    timestamp: Date.now(),
+  });
+  await readEntered.promise;
+
+  let refusalFailure: unknown;
+  const refusal = manager
+    .recordInboundCapacityRejection({
+      providerCallId: "status-refusal-pending",
+      from: "+15550008888",
+      to: "+15550000000",
+    })
+    .catch((error: unknown) => {
+      refusalFailure = error;
+    });
+  releaseRead.resolve();
+  await gate.entered;
+
+  let statusSettled = false;
+  void statusCallback.then(
+    () => {
+      statusSettled = true;
+    },
+    () => {
+      statusSettled = true;
+    },
+  );
+  await Promise.resolve();
+  expect(statusSettled).toBe(false);
+
+  gate.fail();
+  await expect(statusCallback).rejects.toThrow("Synthetic delayed persistence failure");
+  await refusal;
+  expect(String(refusalFailure)).toContain("Synthetic delayed persistence failure");
+});
+
 it("keeps a registration-owned reservation when transport cleanup releases it", async () => {
   const { manager, config, holdNextWrite } = await createDelayedStore();
   config.inboundPolicy = "open";

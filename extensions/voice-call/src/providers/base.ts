@@ -18,6 +18,16 @@ import type {
 
 export class CallNeedsHangupError extends Error {}
 
+export class ProviderHttpError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "ProviderHttpError";
+    this.status = status;
+  }
+}
+
 export interface VoiceCallProvider {
   readonly name: ProviderName;
 
