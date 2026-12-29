@@ -5653,20 +5653,37 @@ ${step.run}`,
     mkdirSync(path.join(dir, "a"), { recursive: true });
     writeFileSync(path.join(dir, "good.yaml"), "name: clean\n");
     writeFileSync(path.join(dir, "ignored.txt"), "\t");
+    // Linux permits non-UTF-8 filenames. Both filesystem lookup and output must keep the bytes.
+    const rawName = Buffer.from([0xfe, 0x2e, 0x79, 0x6d, 0x6c]);
+    const rawFile = Buffer.concat([Buffer.from(dir + "/"), rawName]);
+    if (process.platform === "linux") {
+      writeFileSync(rawFile, "clean");
+    }
     const clean = runWorkflowShellScript(run, { cwd });
     expect([clean.status, clean.stdout, clean.stderr]).toEqual([0, "", ""]);
 
-    const bad = ["a/nested.yml", "a-sibling.yml", ".hidden.yaml"];
-    for (const name of bad) {
+    const names = ["a/nested.yml", "a-sibling.yml", "\uE000.yml", ".hidden.yaml"];
+    for (const name of names) {
       writeFileSync(path.join(dir, name), Buffer.from([0xff, 0x09]));
     }
-    const rejected = runWorkflowShellScript(run, { cwd });
+    const expected = names.map((name) => Buffer.from(name));
+    if (process.platform === "linux") {
+      writeFileSync(rawFile, "\t");
+      expected.splice(2, 0, rawName);
+    }
+    const rejected = runWorkflowShellScript(`(\n${run}\n) > diagnostics`, { cwd });
     expect(rejected.status).toBe(1);
     expect(rejected.stderr).toBe("");
-    expect(rejected.stdout.trimEnd().split(/\r?\n/u)).toEqual([
-      "Tabs found in workflow file(s):",
-      ...bad.map((name) => `- ${path.join(".github", "workflows", name)}`),
-    ]);
+    expect(readFileSync(path.join(cwd, "diagnostics"))).toEqual(
+      Buffer.concat([
+        Buffer.from("Tabs found in workflow file(s):\n"),
+        ...expected.flatMap((name) => [
+          Buffer.from("- .github/workflows/"),
+          name,
+          Buffer.from("\n"),
+        ]),
+      ]),
+    );
   });
 
   it("bounds the workflow sanity ShellCheck download", () => {
