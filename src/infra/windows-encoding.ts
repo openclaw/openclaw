@@ -76,7 +76,6 @@ export function resolveWindowsConsoleEncoding(): string | null {
   if (cachedWindowsConsoleEncoding !== undefined) {
     return cachedWindowsConsoleEncoding;
   }
-  // Consoles start on the OEM code page, but chcp can select an ANSI one.
   cachedWindowsConsoleEncoding = probeWindowsEncoding(
     getWindowsCmdExePath,
     ["/d", "/s", "/c", "chcp"],
@@ -207,7 +206,6 @@ function createLegacyDecoder(encoding: string): OutputTextDecoder {
     if (!iconv.encodingExists(encoding)) {
       throw error;
     }
-    // The OEM pages TextDecoder lacks are single-byte, so chunks decode independently.
     return { decode: (buffer) => (buffer ? iconv.decode(buffer, encoding) : "") };
   }
 }

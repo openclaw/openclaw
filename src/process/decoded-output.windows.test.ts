@@ -4,14 +4,14 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { resolveWindowsConsoleEncoding } from "../infra/windows-encoding.js";
 import { getWindowsCmdExePath } from "../infra/windows-install-roots.js";
 import { onDecodedOutput } from "./decoded-output.js";
 import { runCommandWithTimeout } from "./exec.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-// GitHub's Windows hosts use OEM code page 437, which has no TextDecoder label.
-it.runIf(process.platform === "win32")(
+it.runIf(["cp437", "cp850", "cp858"].includes(resolveWindowsConsoleEncoding() ?? ""))(
   "keeps accented names from cmd.exe in captured and streamed output",
   async () => {
     const cwd = tempDirs.make("openclaw-oem-output-");
