@@ -366,10 +366,10 @@ it.each([
   expect(resolve(other).cursor).toBeUndefined();
 });
 
-it.each(["Last learned", "Last read at", "Last message time"])(
+it.each(["Last learned:", "Last read at:", "Last message time:", "saved up to"])(
   "retains %s after a blank line in an explicit skip",
   (label) => {
-    const row = `- ${key} — skipped\n\n${label}: ${iso}\n`;
+    const row = `- ${key} — skipped\n\n${label} ${iso}\n`;
     const resolve = conversationCheckpoints(new Map([[1, note(1, row)]]), receipts);
     expect(() => resolve(key)).toThrow("is ambiguous");
   },
@@ -558,11 +558,16 @@ it.each([1, 2])("keeps a Markdown-wrapped punctuation neighbor separate in part 
   expect(reopened(punctuated).cursor?.through).toBe(later);
 });
 
-it.each([":", "."])(
-  "uses and replaces a newer bare %s separator in a numbered note",
-  (separator) => {
+it.each([
+  [":", " "],
+  [".", " "],
+  [":", "\n  through: "],
+  [".", "\n  through: "],
+])(
+  "uses and replaces a newer bare %s separator with progress prefix %j in a numbered note",
+  (separator, progressPrefix) => {
     const later = through + 10_000;
-    const legacy = `- ${key}${separator} ${new Date(later).toISOString()}`;
+    const legacy = `- ${key}${separator}${progressPrefix}${new Date(later).toISOString()}`;
     const neighbor = `- \`${key}${separator}\` — ${new Date(later + 1).toISOString()}`;
     const pages = new Map([
       [1, note(1, `- ${key} — ${iso}\n`)],
@@ -573,7 +578,9 @@ it.each([":", "."])(
     expect(resolve(key + separator).cursor?.through).toBe(later + 1);
     const updated = resolve(key).write(later + 2, later + 3, nextReceipt);
     expect(updated.title).toBe(note(2, "").title);
-    expect(updated.body).not.toContain(legacy);
+    for (const line of legacy.split("\n")) {
+      expect(updated.body.split("\n")).not.toContain(line);
+    }
     expect(updated.body).toContain(neighbor);
     pages.set(2, note(2, updated.body));
     const reopened = conversationCheckpoints(pages, receipts);

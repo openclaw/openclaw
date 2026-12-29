@@ -202,15 +202,12 @@ function tabCursor(line: string, receipts: Receipts) {
   };
 }
 
-function bareSeparatorKey(line: string) {
-  const [, key, progress] = /^\s*[-*+]\s+(agent:\S+)[.:]\s+(.+)$/u.exec(line) ?? [];
-  // A bare separator before a timestamp belongs to the row, not to the session key.
-  // A wrapped key or a key followed by a separate dash keeps its punctuation.
+function bareSeparatorKey(line: string, next: string | undefined) {
+  const [, key, progress = ""] = /^\s*[-*+]\s+(agent:\S+)[.:](?:\s+(.*))?$/u.exec(line) ?? [];
   return key &&
     tokens(key)[0] === key &&
-    progress &&
     progressLine(progress) &&
-    times(progress).length
+    markdownProgress(progress, next).dates.length
     ? key
     : undefined;
 }
@@ -235,7 +232,7 @@ function skipEvidence(lines: string[], index: number, remaining: string, explici
     const progress = progressLine(next);
     const explicitContinuation =
       /^(?:[-*+] )?(?:through|cursor|timestamp|saved up to)\s*[:=]/iu.test(next) ||
-      (explicit && progress && /\p{L}[\s`"'_*]*[:=]/u.test(next));
+      (explicit && progress && /\p{L}/u.test(next.replace(timestamp, "")));
     if (
       !reason &&
       ((separated && !/^\s/u.test(next) && !explicitContinuation) ||
@@ -471,7 +468,7 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
     for (const [n, line] of page.lines.entries()) {
       const partial = partialCursor(line);
       const tab = partial ? undefined : tabCursor(line, receipts);
-      const separatorKey = tab || partial ? undefined : bareSeparatorKey(line);
+      const separatorKey = tab || partial ? undefined : bareSeparatorKey(line, page.lines[n + 1]);
       const exact = partial?.key ?? (tab ? undefined : (exactLegacySkipKey(line) ?? separatorKey));
       const keys = new Set(
         exact !== undefined ? [exact] : (tab?.names ?? tokens(line).filter(Boolean)),
