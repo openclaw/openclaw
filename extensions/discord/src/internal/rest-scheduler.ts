@@ -276,6 +276,9 @@ export class RestScheduler<TData> {
       if (bucket.active !== 0 || countPending(bucket) > 0) {
         continue;
       }
+      if (globalWaitMs > 0 && !isInteractionCallback(key)) {
+        continue;
+      }
       if (bucket.remaining === 0 && bucket.resetAt > now) {
         continue;
       }

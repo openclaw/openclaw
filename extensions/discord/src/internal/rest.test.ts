@@ -201,6 +201,35 @@ describe("RequestClient", () => {
     },
   );
 
+  it("keeps shared channel limits when a callback runs during a bot pause", async () => {
+    vi.useFakeTimers({ now: 0 });
+    const release = createDeferred<void>();
+    const sent: number[] = [];
+    const fetch = vi
+      .fn(async (input: string | URL | Request) => {
+        if (!new Request(input).url.includes("/channels/")) {
+          return createJsonResponse({});
+        }
+        await release.promise;
+        sent.push(Date.now());
+        return bucketResponse("m1", sent.length <= 2 ? "1" : "0", { "X-RateLimit-Reset": "5" });
+      })
+      .mockResolvedValueOnce(rateLimitResponse(4, {}, true));
+    const client = requestClient(fetch);
+    const readBoth = () => Promise.all([client.get(messagePath), client.get(`${messagePath}/m1`)]);
+    const paused = client.get("/guilds/g1/roles");
+    const active = readBoth();
+    await vi.advanceTimersByTimeAsync(0);
+    release.resolve();
+    await active;
+    const callback = client.post("/interactions/123/token/callback");
+    await vi.advanceTimersByTimeAsync(0);
+    const queued = readBoth();
+    await vi.advanceTimersByTimeAsync(5_000);
+    await Promise.all([paused, callback, queued]);
+    expect(sent).toEqual([0, 0, 4_000, 5_000]);
+  });
+
   it.each([
     { body: "9007199254741", header: "7", expected: 7 },
     { body: "1e3", header: "9007199254741", expected: 1 },
