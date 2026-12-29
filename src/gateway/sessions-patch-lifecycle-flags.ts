@@ -114,7 +114,11 @@ export function applySessionPatchLifecycleFlags(params: {
     }
   }
   if (typeof patch.category === "string" && next.$sidebarParentKey) {
-    return invalid("Chat placement changed. Refresh before moving it to a group.").error;
+    if (next.$sidebarParentKey !== next.parentSessionKey) {
+      return invalid("Chat placement changed. Refresh before moving it to a group.").error;
+    }
+    next.sidebarRoot = true;
+    delete next.$sidebarParentKey;
   }
   if ("archived" in patch) {
     if (patch.archived === true) {

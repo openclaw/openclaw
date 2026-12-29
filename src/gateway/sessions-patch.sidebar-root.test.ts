@@ -45,6 +45,15 @@ describe("persistent sidebar roots", () => {
     expect(promoted).toMatchObject({ ...lineage, sessionId: "child", sidebarRoot: true });
     expect(promoted.$sidebarParentKey).toBeUndefined();
   });
+  test("grouping releases a chat from its creation parent but not from another thread", async () => {
+    const category = "Projects";
+    const nested = child({ $sidebarParentKey: parent });
+    const grouped = expectPatchOk(await nested.patch({ category, expectedSessionId: undefined }));
+    expect(grouped).toMatchObject({ ...lineage, category, sidebarRoot: true });
+    expect(grouped.$sidebarParentKey).toBeUndefined();
+    const moved = child({ $sidebarParentKey: "agent:main:dashboard:second" });
+    expectPatchError(await moved.patch({ category }), "Chat placement changed");
+  });
   test("promotes and pins atomically without changing lineage or execution authority", async () => {
     const { patch } = child();
     const promoted = expectPatchOk(await patch({ sidebarRoot: true, pinned: true }));

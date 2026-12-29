@@ -266,7 +266,7 @@ owner to a person or configured agent. The creator does not change. See
 | `sessions.groups.rename`, `sessions.groups.delete`   | Also update the member sessions.                                                                                                                                                                                              |
 | `sessions.groups.defaults`, `sessions.groups.update` | Read or replace a group's default folder and worktree settings (`operator.write`). Folders outside agent workspaces need `operator.admin`.                                                                                    |
 
-A session belongs to the group in its `category`.
+A session belongs to the group in its `category`. Setting a group on a chat that is still nested under its creation parent moves it to the top level.
 
 ### Stop work
 

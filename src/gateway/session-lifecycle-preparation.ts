@@ -335,7 +335,7 @@ export function resolveSessionCreateChildIntentError(
   if (params.nestUnderParent && (!parentSessionKey || params.sidebarRoot)) {
     return errorShape(
       ErrorCodes.INVALID_REQUEST,
-      "nestUnderParent requires parentSessionKey and excludes sidebarRoot",
+      "nestUnderParent requires parentSessionKey and cannot be combined with sidebarRoot: true",
     );
   }
   if (params.spawnDepth !== undefined) {
