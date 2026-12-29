@@ -147,6 +147,9 @@ export async function clearRemovedPluginMcpOAuth(params: {
     if (configured?.kind === "http" && configured.url === url) {
       continue;
     }
+    if (scope && Object.hasOwn(params.config.mcp?.servers ?? {}, serverName)) {
+      continue;
+    }
     let keepShared = scope === "per-requester";
     let keepRequesters = scope === "shared";
     for (const servers of workspaceServers) {

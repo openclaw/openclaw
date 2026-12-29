@@ -608,6 +608,31 @@ it.each([
   },
 );
 
+it.each(["management", "cli"] as const)(
+  "keeps the sign-in on %s uninstall of an accepted Cursor fallback replaced by an explicit server at another URL",
+  async (caller) => {
+    const { pluginId, config } = await installMcpPlugin({
+      enabled: true,
+      cursor: "only",
+      servers: { servers: { docs: { url: alphaDocsUrl, transport: "streamable-http" } } },
+    });
+    expect(loadEnabledBundleMcpConfig({ workspaceDir: "", cfg: config }).pluginIdsByServer).toEqual(
+      {
+        docs: pluginId,
+      },
+    );
+    for (const identity of [operator, requester]) {
+      seedMcpOAuthStoreForTest(identity.storeKey, signedIn);
+    }
+
+    await uninstall(pluginId, caller);
+
+    for (const identity of [operator, requester]) {
+      expect(await readMcpOAuthStore(identity.storeKey)).toEqual(signedIn);
+    }
+  },
+);
+
 it.each(
   [
     {
