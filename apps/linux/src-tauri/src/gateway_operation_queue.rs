@@ -24,6 +24,12 @@ pub(crate) enum GatewayOperation {
     },
 }
 
+impl GatewayOperation {
+    pub(crate) fn is_remote_edit(&self) -> bool {
+        matches!(self, Self::ConnectRemote(_) | Self::RetryRemote)
+    }
+}
+
 pub(crate) enum GatewayOperationError {
     Action(String),
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -36,9 +42,21 @@ struct QueuedGatewayOperation {
     selection: u64,
 }
 
+#[derive(Default)]
+struct Selection {
+    generation: u64,
+    pending_remote_edits: usize,
+}
+
+impl Selection {
+    fn advance(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+    }
+}
+
 pub(crate) struct GatewayOperationQueue {
     sender: mpsc::Sender<QueuedGatewayOperation>,
-    selection: Arc<Mutex<u64>>,
+    selection: Arc<Mutex<Selection>>,
 }
 
 impl GatewayOperationQueue {
@@ -48,21 +66,25 @@ impl GatewayOperationQueue {
         E: Fn(GatewayOperationError) + Send + Sync + 'static,
     {
         let (sender, receiver) = mpsc::channel::<QueuedGatewayOperation>();
-        let selection = Arc::new(Mutex::new(0));
+        let selection = Arc::new(Mutex::new(Selection::default()));
         let current = Arc::clone(&selection);
         thread::Builder::new()
             .name("openclaw-gateway-operations".to_string())
             .spawn(move || {
                 for request in receiver {
                     if matches!(request.operation, GatewayOperation::RecoverRemote { .. })
-                        && *current.lock().expect("selection") != request.selection
+                        && current.lock().expect("selection").generation != request.selection
                     {
                         continue;
                     }
                     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
                     let runtime_action = matches!(&request.operation, GatewayOperation::Runtime(_));
+                    let remote_edit = request.operation.is_remote_edit();
                     let result = sink(request.operation, request.selection);
                     if let Some(reply) = request.reply {
+                        if remote_edit {
+                            current.lock().expect("selection").pending_remote_edits -= 1;
+                        }
                         let _ = reply.send(result);
                     } else if let Err(error) = result {
                         #[cfg(any(
@@ -83,27 +105,39 @@ impl GatewayOperationQueue {
     }
 
     pub(crate) fn selection_is_current(&self, expected: u64) -> bool {
-        *self.selection.lock().expect("selection") == expected
+        self.current_selection() == expected
     }
 
     pub(crate) fn current_selection(&self) -> u64 {
-        *self.selection.lock().expect("selection")
+        self.selection.lock().expect("selection").generation
     }
 
     pub(crate) fn while_current<T>(&self, expected: u64, publish: impl FnOnce() -> T) -> Option<T> {
         let selection = self.selection.lock().expect("selection");
-        (*selection == expected).then(publish)
+        (selection.generation == expected).then(publish)
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn present_or_connect(
+        &self,
+        present: impl FnOnce(bool) -> Result<bool, String>,
+    ) -> Result<(), String> {
+        let mut selection = self.selection.lock().expect("selection");
+        if !present(selection.pending_remote_edits != 0)? {
+            self.submit_locked(&mut selection, GatewayOperation::Connect, None)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn invalidate_recovery(&self) {
-        let mut selection = self.selection.lock().expect("selection");
-        *selection = selection.wrapping_add(1);
+        self.selection.lock().expect("selection").advance();
     }
 
     pub(crate) fn submit_recovery(&self, child_id: u64) {
         self.submit_detached(GatewayOperation::RecoverRemote { child_id });
     }
 
+    #[cfg(any(not(target_os = "linux"), test))]
     pub(crate) fn submit_connect(&self) {
         self.submit_detached(GatewayOperation::Connect);
     }
@@ -141,19 +175,33 @@ impl GatewayOperationQueue {
         operation: GatewayOperation,
         reply: Option<oneshot::Sender<Result<GatewaySnapshot, String>>>,
     ) -> Result<(), String> {
+        let mut selection = self.selection.lock().expect("selection");
+        self.submit_locked(&mut selection, operation, reply)
+    }
+
+    fn submit_locked(
+        &self,
+        selection: &mut Selection,
+        operation: GatewayOperation,
+        reply: Option<oneshot::Sender<Result<GatewaySnapshot, String>>>,
+    ) -> Result<(), String> {
         // Recovery follows the latest explicit intent in FIFO order without
         // replacing it; explicit submissions invalidate older automatic work.
-        let mut selection = self.selection.lock().expect("selection");
         if !matches!(operation, GatewayOperation::RecoverRemote { .. }) {
-            *selection = selection.wrapping_add(1);
+            selection.advance();
         }
+        let remote_edit = reply.is_some() && operation.is_remote_edit();
         self.sender
             .send(QueuedGatewayOperation {
                 operation,
                 reply,
-                selection: *selection,
+                selection: selection.generation,
             })
-            .map_err(|_| "Gateway operation queue is unavailable.".to_string())
+            .map_err(|_| "Gateway operation queue is unavailable.".to_string())?;
+        if remote_edit {
+            selection.pending_remote_edits += 1;
+        }
+        Ok(())
     }
 }
 
@@ -169,6 +217,33 @@ mod tests {
     enum ObservedOperation {
         Stop,
         Connect,
+    }
+
+    #[test]
+    fn open_keeps_admission_locked_through_the_tray_fallback() {
+        let (sender, receiver) = mpsc::channel();
+        let queue = GatewayOperationQueue::new(
+            move |op, selection| {
+                assert!(matches!(op, GatewayOperation::Connect));
+                sender.send(selection).unwrap();
+                Ok(crate::gateway::GatewaySnapshot::remote_opening())
+            },
+            |_| unreachable!(),
+        );
+        for handled in [true, false] {
+            queue
+                .present_or_connect(|editing| {
+                    assert!(!editing);
+                    assert!(matches!(
+                        queue.selection.try_lock(),
+                        Err(std::sync::TryLockError::WouldBlock)
+                    ));
+                    Ok(handled)
+                })
+                .unwrap();
+            assert_eq!(queue.current_selection(), u64::from(!handled));
+        }
+        assert_eq!(receiver.recv_timeout(Duration::from_secs(1)).unwrap(), 1);
     }
 
     #[test]

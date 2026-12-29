@@ -1,3 +1,4 @@
+import { tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
 import type { CliDeps } from "../cli/deps.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { type InternalHookSelection, resolveInternalHookSelection } from "../hooks/configured.js";
@@ -368,12 +369,23 @@ export async function startGatewaySidecars(params: {
           defaultProvider: DEFAULT_PROVIDER,
         });
         if (hooksModelRef) {
+          const agentId = tryResolveAmbientOwnerAgentId(params.cfg);
+          if (!agentId) {
+            params.logHooks.warn(
+              "Skipped the hooks.gmail.model check. No single agent owns this check and agents.defaults.systemAgent.agentId is unset.",
+            );
+            return;
+          }
           const defaultModel = resolveConfiguredModelRef({
             cfg: params.cfg,
             defaultProvider: DEFAULT_PROVIDER,
           });
           const catalog = (
-            await loadPreparedModelCatalogOwnerSnapshot({ config: params.cfg, readOnly: true })
+            await loadPreparedModelCatalogOwnerSnapshot({
+              config: params.cfg,
+              agentId,
+              readOnly: true,
+            })
           ).modelCatalog.entries;
           if (isStopped()) {
             return;

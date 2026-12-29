@@ -71,7 +71,7 @@ other runtimes that still use the old workspace. Private sandboxes remain eligib
 pruning while the Gateway waits for recovery or active shared work.
 
 Previous shared browsers and Docker sandboxes with no recorded daemon require named recovery,
-even when the Docker connection is unchanged. This includes shared browsers from 2026.12.22 and
+even when the Docker connection is unchanged. This includes shared browsers from 2026.12.23 and
 shared Docker sandboxes created through TCP or SSH. Stop the Gateway, select the original Docker
 connection, and verify the daemon's ID with `docker info --format '{{.ID}}'`. Run
 `openclaw sandbox recreate --runtime <name> --original-docker-daemon <id>`, adding `--browser`

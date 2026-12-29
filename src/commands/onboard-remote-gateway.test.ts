@@ -1,8 +1,10 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
-import type {
-  SystemAgentSetupActivateStartParams,
-  WizardNextParams,
+import {
+  validateSystemAgentSetupActivateStartParams,
+  validateSystemAgentSetupAuthStartParams,
+  type SystemAgentSetupActivateStartParams,
+  type WizardNextParams,
 } from "../../packages/gateway-protocol/src/index.js";
 import type { HelloOk } from "../../packages/gateway-protocol/src/schema/frames.js";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
@@ -285,6 +287,276 @@ describe("runRemoteGatewayInferenceOnboarding", () => {
       },
     });
     await expect(work).rejects.toThrow("different model role");
+  });
+
+  it("starts a new provider sign-in with a request the Gateway accepts", async () => {
+    const call = vi.fn(async (options: CallGatewayCliOptions) => {
+      if (options.method === "openclaw.setup.activate.start") {
+        expect(validateSystemAgentSetupActivateStartParams(options.params)).toBe(true);
+      }
+      if (options.method === "openclaw.setup.auth.start") {
+        expect(validateSystemAgentSetupAuthStartParams(options.params)).toBe(true);
+        expect(options.params).toMatchObject({
+          authChoice: "fixture-free",
+          workspace: "/gateway/workspace",
+        });
+        return { sessionId: "fixture-session", done: false, status: "running" };
+      }
+      return setupReply(options, "fixture/free");
+    });
+    await runWithGatewayMocks({
+      callGateway: asGatewayCall(call),
+      runGuidedOnboarding: async (_options, runtime, deps) => {
+        await deps?.detect?.();
+        const result = await deps?.activate?.({
+          kind: "provider-auth",
+          authChoice: "fixture-free",
+          surface: "cli",
+          runtime,
+        });
+        expect(result).toMatchObject({ ok: true, modelRef: "fixture/free" });
+      },
+    });
+    expect(call.mock.calls.map(([options]) => options.method)).toContain(
+      "openclaw.setup.auth.start",
+    );
+  });
+
+  it.each(["browser approval", "late answer"] as const)(
+    "continues a browser sign-in that the Gateway finished first: %s",
+    async (mode) => {
+      const step = { id: "code", type: "text", externalUrl: "https://example.test/authorize" };
+      let approved = false;
+      let checked = false;
+      const answers: unknown[] = [];
+      const call = vi.fn(async (options: CallGatewayCliOptions): Promise<unknown> => {
+        if (options.method === "openclaw.setup.auth.start") {
+          return { sessionId: "browser", done: false, status: "running", step };
+        }
+        if (options.method === "wizard.next") {
+          const { answer } = options.params as WizardNextParams;
+          if (answer) {
+            answers.push(answer.value);
+            if (answer.stepId === step.id && mode === "late answer") {
+              approved = true;
+              throw new Error("wizard: no pending step");
+            }
+          } else if (!approved) {
+            approved = true;
+            throw Object.assign(new Error("connection dropped"), {
+              name: "GatewayTransportError",
+              kind: "closed",
+              connectionDetails: {},
+            });
+          } else if (!checked) {
+            checked = true;
+            return { done: false, status: "running", step: { id: "check", type: "progress" } };
+          }
+        }
+        return setupReply(options, "fixture/free");
+      });
+      let promptSignal: AbortSignal | undefined;
+      const prompter = createWizardPrompter({
+        text: vi.fn(async ({ signal }) => {
+          promptSignal = signal;
+          if (mode === "late answer") {
+            return "pasted-address";
+          }
+          return await new Promise<string>((_resolve, reject) => {
+            signal?.addEventListener("abort", () => reject(new WizardCancelledError()), {
+              once: true,
+            });
+          });
+        }),
+      });
+      await runWithGatewayMocks({
+        callGateway: asGatewayCall(call),
+        runGuidedOnboarding: async (_options, runtime, deps) => {
+          await expect(
+            deps?.activate?.({
+              kind: "provider-auth",
+              authChoice: "fixture-free",
+              surface: "cli",
+              runtime,
+              prompter,
+            }),
+          ).resolves.toMatchObject({ ok: true, modelRef: "fixture/free" });
+        },
+      });
+      expect(promptSignal?.aborted).toBe(true);
+      expect(answers).toEqual(mode === "late answer" ? ["pasted-address"] : []);
+      expect(call.mock.calls.map(([options]) => options.method)).not.toContain("wizard.cancel");
+    },
+  );
+
+  it("lists only the sign-ins saved on the Gateway for another try", async () => {
+    const saved = {
+      kind: "saved-auth:fixture:setup-new",
+      label: "Fixture sign-in",
+      detail: "Saved",
+      modelRef: "fixture/free",
+      recommended: false,
+      free: true,
+    };
+    const call = vi.fn(async (options: CallGatewayCliOptions) =>
+      options.method === "openclaw.setup.detect"
+        ? { ...detectResult(), candidates: [...detectResult().candidates, saved] }
+        : setupReply(options),
+    );
+    await runWithGatewayMocks({
+      callGateway: asGatewayCall(call),
+      runGuidedOnboarding: async (_options, _runtime, deps) => {
+        await expect(deps?.listSavedCandidates?.()).resolves.toEqual([saved]);
+      },
+    });
+  });
+
+  it.each([
+    { mode: "refuses connections", hello: false, step: "browser", ends: true },
+    { mode: "never answers", hello: false, step: "browser", ends: true },
+    { mode: "never answers", hello: false, step: "pasted address", ends: true },
+    { mode: "never answers", hello: false, step: "late pasted address", ends: true },
+    { mode: "never answers", hello: false, step: "device code", ends: true },
+    { mode: "is busy", hello: true, step: "browser", ends: false },
+    { mode: "is busy", hello: true, step: "device code", ends: false },
+  ])("ends a $step sign-in after 45 s without contact: Gateway $mode", async (scenario) => {
+    const { mode, hello, step, ends } = scenario;
+    vi.useFakeTimers();
+    try {
+      const call = vi.fn(async (options: CallGatewayCliOptions): Promise<unknown> => {
+        if (options.method === "openclaw.setup.auth.start") {
+          return {
+            sessionId: "browser",
+            done: false,
+            status: "running",
+            step:
+              step === "device code"
+                ? { id: "code", type: "progress", message: "Waiting for approval…" }
+                : { id: "code", type: "text", externalUrl: "https://example.test/authorize" },
+          };
+        }
+        if (hello) {
+          options.onHelloOk?.(gatewayHello("boot"));
+        }
+        if (mode !== "refuses connections") {
+          await new Promise((resolve) => {
+            setTimeout(resolve, options.timeoutMs ?? 0);
+          });
+        }
+        throw Object.assign(new Error("connection dropped"), {
+          name: "GatewayTransportError",
+          kind: mode === "refuses connections" ? "closed" : "timeout",
+          connectionDetails: {},
+        });
+      });
+      const prompter = createWizardPrompter({
+        text: vi.fn(
+          async ({ signal }) =>
+            await new Promise<string>((resolve, reject) => {
+              if (step.endsWith("pasted address")) {
+                setTimeout(() => resolve("pasted-address"), step.startsWith("late") ? 30_000 : 0);
+              }
+              signal?.addEventListener("abort", () => reject(new WizardCancelledError()), {
+                once: true,
+              });
+            }),
+        ),
+      });
+      const stop = new AbortController();
+      let failure: unknown;
+      const finished = runWithGatewayMocks({
+        callGateway: asGatewayCall(call),
+        runGuidedOnboarding: async (_options, runtime, deps) => {
+          await deps?.activate?.({
+            kind: "provider-auth",
+            authChoice: "fixture-free",
+            surface: "cli",
+            runtime,
+            prompter,
+            signal: stop.signal,
+          });
+        },
+      }).catch((error: unknown) => {
+        failure = error;
+      });
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect(failure).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(ends ? 15_000 : 14 * 60_000);
+      if (ends) {
+        expect(failure).toMatchObject({
+          errors: expect.arrayContaining([
+            expect.objectContaining({ message: "connection dropped" }),
+          ]),
+        });
+      } else {
+        expect(failure).toBeUndefined();
+        stop.abort(new Error("test finished"));
+        await vi.advanceTimersByTimeAsync(300_000);
+      }
+      await finished;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows a device code once, with its expiry", async () => {
+    let polls = 0;
+    const session = new WizardSession(async (prompter) => {
+      await prompter.deviceCode?.({ title: "GitHub", code: "ABCD-1234", expiresInMinutes: 15 });
+      prompter.progress("Waiting for approval…");
+      await new Promise(() => {});
+    });
+    const call = vi.fn(async (options: CallGatewayCliOptions): Promise<unknown> => {
+      if (options.method === "openclaw.setup.auth.start") {
+        return { sessionId: "device-code", done: false, status: "running" };
+      }
+      return options.method === "wizard.next" && ++polls <= 2
+        ? { ...(await session.next()) }
+        : setupReply(options);
+    });
+    const prompter = createWizardPrompter({ note: vi.fn(async () => {}) });
+    try {
+      await runWithGatewayMocks({
+        callGateway: asGatewayCall(call),
+        runGuidedOnboarding: async (_options, runtime, deps) => {
+          await deps?.activate?.({
+            kind: "provider-auth",
+            authChoice: "github-copilot",
+            surface: "cli",
+            runtime,
+            prompter,
+          });
+        },
+      });
+    } finally {
+      session.cancel();
+    }
+    const notes = vi.mocked(prompter.note).mock.calls.map(([message]) => message);
+    expect(notes.filter((message) => message.includes("ABCD-1234"))).toEqual([
+      expect.stringContaining("Code expires in 15 minutes."),
+    ]);
+  });
+
+  it("reports an unreachable provider after one check", async () => {
+    let verifyAttempts = 0;
+    const call = vi.fn(async (options: CallGatewayCliOptions) => {
+      if (options.method === "openclaw.setup.verify") {
+        verifyAttempts += 1;
+        return verifyAttempts === 1
+          ? { ok: false, status: "unavailable", error: "provider unreachable" }
+          : setupReply(options);
+      }
+      return setupReply(options);
+    });
+    await runWithGatewayMocks({
+      callGateway: asGatewayCall(call),
+      runGuidedOnboarding: async (_options, runtime, deps) => {
+        await expect(
+          deps?.activate?.({ kind: "claude-cli", surface: "cli", runtime }),
+        ).rejects.toThrow("provider unreachable");
+      },
+    });
+    expect(verifyAttempts).toBe(1);
   });
 
   it.each(["accept", "decline", "cancel"] as const)(
