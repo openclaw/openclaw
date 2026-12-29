@@ -1408,7 +1408,7 @@ it("recovers a rejected message with the summary that is ready", async () => {
   expect(compactions(key)).toBe(1);
 }, 180_000);
 
-it.each([3_000, ABOVE_EARLY_MARK / 2])(
+it.each([6_000, ABOVE_EARLY_MARK / 2])(
   "writes a new summary when the ready one keeps less than %i recent tokens",
   async (keepRecentTokens) => {
     await start();
