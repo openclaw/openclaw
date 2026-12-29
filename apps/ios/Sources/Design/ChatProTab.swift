@@ -246,8 +246,8 @@ struct ChatProTab: View {
                 if self.showsQuestionDesktop { self.desktopPresentations.interrupt(desktopHandoff) }
                 self.desktopHandoff = nil
                 self.hideQuestionDesktop()
-                self.presentPendingDesktopIfNeeded()
             }
+            self.presentPendingDesktopIfNeeded()
         }
         .onChange(of: self.appModel.pendingDesktopCommand) { _, intent in
             guard self.isCurrentRoute, let intent else { return }

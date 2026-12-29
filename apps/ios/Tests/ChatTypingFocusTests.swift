@@ -684,6 +684,45 @@ final class ChatTypingFocusTests: XCTestCase {
         }
         XCTAssertEqual(model.pendingDesktopHandoffs.first?.sourceID, "desktop-b")
         XCTAssertEqual(model.visibleQuestionCards.first?.status(), .pending)
+
+        guard delayOwner else { return }
+        app.activeGatewayConnectConfig = try Self.gatewayConfig(token: "synthetic-pending-session")
+        owner.sync(appModel: app)
+        let replacement = try XCTUnwrap(owner.viewModel)
+        defer { replacement.detachTransport() }
+        await replacement.bootstrapTask?.value
+        XCTAssertFalse(replacement === model)
+        XCTAssertNotEqual(owner.presentationID, presentationID)
+        XCTAssertTrue(owner.isCurrent(appModel: app))
+        XCTAssertTrue(replacement.pendingDesktopHandoffs.isEmpty)
+        XCTAssertNil(Self.desktopWebView(in: controller.view))
+
+        func showCommand(_ source: String) throws -> WKWebView {
+            let previous = Self.desktopWebView(in: controller.view)
+            app.pendingDesktopCommand = .init(
+                sourceID: source,
+                open: true,
+                sessionKey: replacement.sessionKey,
+                agentID: "main",
+                authorityGeneration: app.operatorAuthorityGeneration)
+            ChatTypingMainRunLoop.settle {
+                guard let current = Self.desktopWebView(in: controller.view) else { return false }
+                return current !== previous && renderedOwner.desktopProbe.renderedPhase == 1
+            }
+            return try XCTUnwrap(Self.desktopWebView(in: controller.view))
+        }
+        _ = try showCommand("first-command")
+        try replacement.upsertQuestion(Self.desktopQuestion(source: "desktop-c"))
+        let blockingDesktop = try showCommand("next-command")
+        try embeddedBack(blockingDesktop)
+        ChatTypingMainRunLoop.settle {
+            renderedOwner.desktopProbe.renderedPhase == 0 && Self.desktopWebView(in: controller.view) == nil
+        }
+        try replacement.upsertQuestion(Self.desktopQuestion(source: "desktop-d"))
+        XCTAssertEqual(replacement.pendingDesktopHandoffs.first?.sourceID, "desktop-c")
+        ChatTypingMainRunLoop.settle {
+            renderedOwner.desktopProbe.renderedPhase == 1 && Self.desktopWebView(in: controller.view)?.isHidden == false
+        }
     }
 
     private static func desktopWebView(in view: UIView) -> WKWebView? {
