@@ -31,11 +31,6 @@ async function readHistoryWindow(
     return undefined;
   }
   const scope = memory?.target ?? target;
-  if (!memory) {
-    const { restoreSessionColdTranscript } =
-      await import("../config/sessions/session-cold-storage.js");
-    await restoreSessionColdTranscript(scope, () => signal?.throwIfAborted());
-  }
   await waitForSessionTranscriptProjection(scope, signal);
   const read = () => readSessionTranscriptBoundedMessageTailPageAsync(scope, options, signal);
   return await read().catch(async (error: unknown) => {
