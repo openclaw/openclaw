@@ -266,12 +266,6 @@ Register each capability inside `register(api)` alongside your existing
 
     Declare capabilities statically; do not compute them from `api.config`.
 
-    Existing image callbacks retain concrete `requestEndpoint` delivery. Image requests also expose an optional
-    `resolveRequestEndpoint()` callback for endpoint-specific named auth. Pass the complete request when delegating to
-    `describeImageWithModel` or `describeImagesWithModel`: those helpers resolve the endpoint only when the prepared model
-    uses the native Ollama API. A direct implementation can keep using the concrete endpoint, or await the callback when it
-    will use that endpoint. Do not resolve credentials for an endpoint your implementation will not call.
-
     | Member                                   | Contract                                                                                                                                                                                                                                                   |
     | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
     | `inheritConfiguredImageCapability: true` | Adds image support when the current request's configured provider models accept images.                                                                                                                                                                     |

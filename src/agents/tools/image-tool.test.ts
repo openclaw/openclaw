@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/config.js";
 import { createPluginMetadataSnapshot } from "../../config/plugin-auto-enable.test-helpers.js";
 import type { ModelDefinitionConfig } from "../../config/types.models.js";
+import type { describeImageWithModelCore } from "../../media-understanding/image.js";
 import {
   buildMediaUnderstandingRegistry,
   getMediaUnderstandingProvider,
@@ -977,21 +978,33 @@ describe("image tool implicit imageModel config", () => {
     const { models, imageUrl, timeoutMs, baseUrl, headers } = scenario;
     const primary =
       ("primary" in scenario ? scenario.primary : undefined) ?? `ollama/${visionModel}`;
+    const registeredProvider = "provider" in scenario ? scenario.provider : undefined;
     await withTempWorkspacePng(async ({ workspaceDir, imagePath }) => {
       await withTempAgentDir(async (agentDir) => {
-        const requests: ReturnType<typeof firstImageRequest>[] = [];
-        const describeImage = vi.fn(async (request: ReturnType<typeof firstImageRequest>) => {
+        const requests: Parameters<typeof describeImageWithModelCore>[0][] = [];
+        const describeImage = vi.fn<typeof describeImageWithModelCore>(async (request) => {
+          if (registeredProvider) {
+            expect(request).not.toHaveProperty("resolveRequestEndpoint");
+          }
           requests.push({
             ...request,
             requestEndpoint: (await request.resolveRequestEndpoint?.()) ?? request.requestEndpoint,
           });
           return replyImageOk(request);
         });
-        installFastLocalImageProviderStubs({
-          id: ("provider" in scenario ? scenario.provider : undefined) ?? "ollama",
-          capabilities: ["image"],
-          describeImage,
-        });
+        installImageUnderstandingProviderDeps(
+          [
+            {
+              id: registeredProvider ?? "ollama",
+              capabilities: ["image"],
+              ...(registeredProvider ? { describeImage } : {}),
+            },
+          ],
+          {
+            describeImageWithModel: describeImage,
+            resolveImageCompressionPolicy: async ({ imageCount }) => ({ imageCount }),
+          },
+        );
         const cfg: OpenClawConfig = {
           agents: { defaults: { imageModel: { primary } } },
           tools: {

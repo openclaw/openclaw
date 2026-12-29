@@ -12,6 +12,7 @@ import type { ConfiguredProviderRequest } from "../../config/types.provider-requ
 import type { SecretInput } from "../../config/types.secrets.js";
 import * as image from "../../image-generation/runtime.js";
 import * as imageRuntime from "../../media-understanding/image-runtime.js";
+import type { describeImageWithModelCore } from "../../media-understanding/image.js";
 import * as mediaRegistry from "../../media-understanding/provider-registry.js";
 import type { MediaUnderstandingProvider } from "../../media-understanding/provider-types.js";
 import * as media from "../../media-understanding/runtime.js";
@@ -130,14 +131,16 @@ it.each(imageAuthScopes)("uses %s credentials", async (scope) =>
     const named = scope.endsWith("key");
     const imageDefault = scope === "image" || scope === "image-key";
     vi.mocked(media.describeImageFile).mockRestore();
-    const requests: Parameters<typeof imageRuntime.describeImageWithModel>[0][] = [];
-    vi.spyOn(imageRuntime, "describeImageWithModel").mockImplementation(async (request) => {
-      requests.push({
-        ...request,
-        requestEndpoint: (await request.resolveRequestEndpoint?.()) ?? request.requestEndpoint,
-      });
-      return { text: "image received", model: "vision" };
-    });
+    const requests: Parameters<typeof describeImageWithModelCore>[0][] = [];
+    vi.spyOn(imageRuntime, "describeImageWithModel").mockImplementation(
+      async (request: Parameters<typeof describeImageWithModelCore>[0]) => {
+        requests.push({
+          ...request,
+          requestEndpoint: (await request.resolveRequestEndpoint?.()) ?? request.requestEndpoint,
+        });
+        return { text: "image received", model: "vision" };
+      },
+    );
     const model = (id: string, secretId: string) => ({
       provider: "ollama",
       model: id,

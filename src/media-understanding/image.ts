@@ -36,6 +36,12 @@ import { createMediaAssistantTextCoercer, MediaAssistantNoTextError } from "./as
 import { resolveImageRuntime } from "./image-model-runtime.js";
 import type { ImageDescriptionRequest, ImagesDescriptionRequest } from "./provider-types.js";
 
+type ImagesDescriptionRuntimeRequest = ImagesDescriptionRequest & {
+  resolveRequestEndpoint?: () => Promise<ImagesDescriptionRequest["requestEndpoint"]>;
+};
+type ImageDescriptionRuntimeRequest = ImageDescriptionRequest &
+  Pick<ImagesDescriptionRuntimeRequest, "resolveRequestEndpoint">;
+
 const coerceImageAssistantText = createMediaAssistantTextCoercer("Image");
 
 const IMAGE_REASONING_FALLBACK_SIGNATURES = new Set([
@@ -303,7 +309,7 @@ async function withImageDescriptionTimeout<T>(params: {
 }
 
 export async function describeImagesWithModelPayloadTransformCore(
-  params: ImagesDescriptionRequest,
+  params: ImagesDescriptionRuntimeRequest,
   onPayload: ProviderStreamOptions["onPayload"],
 ): Promise<ImagesDescriptionResult> {
   return await runWithAsyncWorkResources(async (onAcquired) => {
@@ -535,7 +541,9 @@ export async function describeImagesWithModelPayloadTransformCore(
   });
 }
 
-function toImagesDescriptionRequest(params: ImageDescriptionRequest): ImagesDescriptionRequest {
+function toImagesDescriptionRequest(
+  params: ImageDescriptionRuntimeRequest,
+): ImagesDescriptionRuntimeRequest {
   const {
     buffer,
     fileName,
@@ -557,19 +565,19 @@ function toImagesDescriptionRequest(params: ImageDescriptionRequest): ImagesDesc
 }
 
 export async function describeImagesWithModelCore(
-  params: ImagesDescriptionRequest,
+  params: ImagesDescriptionRuntimeRequest,
 ): Promise<ImagesDescriptionResult> {
   return await describeImagesWithModelPayloadTransformCore(params, undefined);
 }
 
 export async function describeImageWithModelCore(
-  params: ImageDescriptionRequest,
+  params: ImageDescriptionRuntimeRequest,
 ): Promise<ImageDescriptionResult> {
   return await describeImagesWithModelCore(toImagesDescriptionRequest(params));
 }
 
 export async function describeImageWithModelPayloadTransformCore(
-  params: ImageDescriptionRequest,
+  params: ImageDescriptionRuntimeRequest,
   onPayload: ProviderStreamOptions["onPayload"],
 ): Promise<ImageDescriptionResult> {
   return await describeImagesWithModelPayloadTransformCore(

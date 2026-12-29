@@ -40,7 +40,7 @@ const mocks = vi.hoisted(() => {
     normalizeMediaProviderId: vi.fn((provider: string) => provider.trim().toLowerCase()),
     buildMediaUnderstandingRegistry: vi.fn(() => new Map()),
     getMediaUnderstandingProvider: vi.fn(),
-    describeImageWithModel: vi.fn<typeof import("./image-runtime.js").describeImageWithModel>(
+    describeImageWithModel: vi.fn<typeof import("./image.js").describeImageWithModelCore>(
       async () => ({ text: "generic image ok", model: "vision" }),
     ),
     convertHeicToJpeg: vi.fn(async () => Buffer.from("jpeg-normalized")),

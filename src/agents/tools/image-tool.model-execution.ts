@@ -217,13 +217,24 @@ export async function runImagePrompt(params: {
           prompt: params.prompt,
           maxTokens: 4096,
           timeoutMs,
-          requestEndpoint: providerMethod
-            ? await resolveImageRequestEndpoint(media?.image, transportEntry, undefined, false)
-            : undefined,
-          resolveRequestEndpoint: () => {
-            assertCurrent();
-            return (endpointPromise ??= resolveImageRequestEndpoint(media?.image, endpointEntry));
-          },
+          ...(providerMethod
+            ? {
+                requestEndpoint: await resolveImageRequestEndpoint(
+                  media?.image,
+                  transportEntry,
+                  undefined,
+                  false,
+                ),
+              }
+            : {
+                resolveRequestEndpoint: () => {
+                  assertCurrent();
+                  return (endpointPromise ??= resolveImageRequestEndpoint(
+                    media?.image,
+                    endpointEntry,
+                  ));
+                },
+              }),
           profile: selected?.entry.profile,
           preferredProfile: selected?.entry.preferredProfile,
           ...(signal ? { signal } : {}),
