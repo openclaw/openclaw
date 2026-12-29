@@ -37,6 +37,7 @@ import { ensureCanonicalGatewayOwnerProfile } from "../../state/user-profile-wri
 import type { AgentRuntimeIdentity } from "../agent-runtime-identity-token.js";
 import { captureAgentTurnPrincipal } from "../agent-turn/principal.js";
 import { revokeMcpLoopbackClientGrant } from "../mcp-grant-store.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { closeMcpLoopbackServer, ensureMcpLoopbackServer } from "../mcp-http.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { recoveryFixture } from "../operator-run-recovery.test-support.js";
@@ -438,7 +439,8 @@ describe("requester continuation persisted automation management", () => {
       setRuntimeConfigSnapshot(config);
       const fixture = createCronFixture(undefined, config);
       const scopes = ["operator.read", "operator.write"];
-      const client = createOperatorClient({ profileId: "fixture-operator", scopes });
+      const profileId = ensureProfileForEmail("limited-person@example.test").id;
+      const client = createOperatorClient({ profileId, scopes });
       const captured = expectDefined(
         await prepareGatewayOperatorRunAuthority({
           client,
@@ -481,7 +483,7 @@ describe("requester continuation persisted automation management", () => {
               clearGatewayContextResolver(admitted);
             }
           },
-          "fixture-operator",
+          profileId,
           captured.authority,
           successorAuthority,
         );

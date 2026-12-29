@@ -1,5 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred, withinTest, withTestTimeout } from "../../../test/helpers/promise.js";
 import {
   createAdmittedRunOperatorAuthority,
@@ -28,6 +28,7 @@ import {
 import { extractFirstTextBlock } from "../../shared/chat-message-content.js";
 import { linkUserChannelIdentity } from "../../state/user-channel-identities.js";
 import { linkOpenClawIdUserProfile } from "../../state/user-profile-openclaw-id.worker.js";
+import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import {
@@ -1239,6 +1240,7 @@ it.each([
   const profileId = ensureProfileForEmail(email).id;
   const sender = { channelId: "telegram", accountId: "default", senderId: "77" };
   linkUserChannelIdentity(profileId, sender);
+  onTestFinished(await prepareUserProfileCatalog());
   const link = await prepareChannelOperatorAuthority(config, sender);
   if (link.state !== "linked") {
     throw new Error("Expected a linked Telegram person");
@@ -1357,14 +1359,17 @@ it("refuses automations from an unlinked Telegram sender", async () => {
         senderIsOwner: false,
         turnSourceChannel: "telegram",
       });
-      await expect(addJob(tools, "Not allowed", { sessionTarget: "isolated" })).rejects.toThrow();
-      await expect(
-        tools.invoke(AUTOMATIONS_TOOL_NAME, {
+      const refused = { details: { gated: true } };
+      expect(await addJob(tools, "Not allowed", { sessionTarget: "isolated" })).toMatchObject(
+        refused,
+      );
+      expect(
+        await tools.invoke(AUTOMATIONS_TOOL_NAME, {
           action: "update",
           jobId: job.id,
           job: { payload: { kind: "agentTurn", message: "Not allowed" } },
         }),
-      ).rejects.toThrow();
+      ).toMatchObject(refused);
     }),
   );
   expect(await fixture.read()).toEqual(before);
