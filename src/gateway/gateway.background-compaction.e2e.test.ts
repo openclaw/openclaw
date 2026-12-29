@@ -1464,6 +1464,30 @@ it("writes a new summary for a request with instructions", async () => {
   expect(compactions(key)).toBe(1);
 }, 180_000);
 
+it("records a paid summary reply when the compaction is stopped before the next one", async () => {
+  await start();
+  const sessionKey = "agent:main:manual-stopped";
+  await fill(sessionKey, 100_000);
+  await waitForSessionMaintenance(sessionKey);
+  const { runId } = await chat.client.request<{ runId: string }>("chat.send", {
+    sessionKey,
+    message: "/compact",
+    deliver: false,
+    idempotencyKey: randomUUID(),
+  });
+  await until(() => expect(held).toHaveLength(1));
+  summaries = "unusable";
+  held.shift()?.();
+  summaries = "hold";
+  await until(() => expect(requests).toEqual(["answer", "summary", "summary"]));
+  await chat.client.request("chat.abort", { sessionKey, runId });
+  await vi.waitFor(async () => expect(await billedSummaries(sessionKey)).toHaveLength(1), {
+    timeout: 20_000,
+    interval: 100,
+  });
+  expect(compactions(sessionKey)).toBe(0);
+}, 180_000);
+
 it("writes no cached summary for a compaction that pays with another profile", async () => {
   await start();
   const sessionKey = "agent:main:manual-profile";

@@ -68,16 +68,45 @@ import { collectRegisteredToolNames, toSessionToolAllowlist } from "./tool-name-
 import { prepareEmbeddedThinking } from "./utils.js";
 import { flushPendingToolResultsAfterIdle } from "./wait-for-idle-before-flush.js";
 
+type TakeSummaryParams = Parameters<
+  typeof import("../prompt-cache-keep-warm.js").takeCompactionSummary
+>[0];
+
 async function takePreparedSummary(
-  params: Parameters<typeof import("../prompt-cache-keep-warm.js").takeCompactionSummary>[0],
+  params: Omit<TakeSummaryParams, "write">,
+  write: false | { authProfileId: string | undefined; openForUsage: () => Promise<SessionManager> },
 ) {
+  const billed: Record<string, unknown>[] = [];
   try {
     const { takeCompactionSummary } = await import("../prompt-cache-keep-warm.js");
-    return await runWithoutOwnedSessionTranscriptWrites(() => takeCompactionSummary(params));
+    return await runWithoutOwnedSessionTranscriptWrites(() =>
+      takeCompactionSummary({
+        ...params,
+        ...(write
+          ? {
+              write: {
+                authProfileId: write.authProfileId,
+                onUsage: (usage) => billed.push({ usage, ...params.route, timestamp: Date.now() }),
+              },
+            }
+          : {}),
+      }),
+    );
   } catch (error) {
     params.signal.throwIfAborted();
     log.warn(`[compaction] no prepared summary: ${formatErrorMessage(error)}`);
     return undefined;
+  } finally {
+    if (write && billed.length > 0) {
+      try {
+        const manager = await write.openForUsage();
+        for (const data of billed) {
+          await manager.appendCustomEntryAsync(COMPACTION_ATTEMPT_CUSTOM_TYPE, data);
+        }
+      } catch (error) {
+        log.warn(`[compaction] summary usage was not recorded: ${formatErrorMessage(error)}`);
+      }
+    }
   }
 }
 
@@ -144,32 +173,28 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
       memoryTranscript?.assertActive ?? captureOwnedTranscriptWriteAssertion(sessionTarget);
     assertActive();
     const summaryOwner = { ...sessionTarget, agentId: sessionTarget.agentId ?? sessionAgentId };
-    const summaryUsage: Record<string, unknown>[] = [];
+    const sessionLimits = resolveEmbeddedSessionContextLimits({ contextTokenBudget });
     // A custom instruction needs its own summary, and a repeated overflow a smaller one.
     let prepared =
       params.customInstructions || memoryTranscript || accountingRecorder?.minimumTail
         ? undefined
-        : await takePreparedSummary({
-            candidate: summaryOwner,
-            route: { provider, model: modelId },
-            ...(trigger === "manual"
-              ? {
-                  write: {
-                    authProfileId: params.authProfileId?.trim() || undefined,
-                    onUsage: (usage) =>
-                      summaryUsage.push({
-                        usage,
-                        provider,
-                        model: modelId,
-                        timestamp: Date.now(),
-                      }),
-                  },
-                }
-              : {}),
-            signal: params.abortSignal ?? new AbortController().signal,
-            timeoutMs: compactionTimeoutMs,
-            onProgress: () => params.compactionTimeoutReset?.(),
-          });
+        : await takePreparedSummary(
+            {
+              candidate: summaryOwner,
+              route: { provider, model: modelId },
+              signal: params.abortSignal ?? new AbortController().signal,
+              timeoutMs: compactionTimeoutMs,
+              onProgress: () => params.compactionTimeoutReset?.(),
+            },
+            trigger === "manual" && {
+              // The profile that the compaction resolved, which can differ from the requested one.
+              authProfileId: params.authProfileId ? runtime.apiKeyInfo.profileId : undefined,
+              openForUsage: async () => {
+                assertActive();
+                return await SessionManager.openAsync(sessionTarget, undefined, sessionLimits);
+              },
+            },
+          );
     assertActive();
     const transcriptPolicy = runtimePlan.transcript.resolvePolicy(runtimePlanModelContext);
     const settingsManager = createPreparedEmbeddedAgentSettingsManager({
@@ -203,7 +228,7 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
         (await SessionManager.openAsync(
           sessionTarget,
           undefined,
-          resolveEmbeddedSessionContextLimits({ contextTokenBudget }),
+          sessionLimits,
           params.abortSignal,
         )),
       {
@@ -220,13 +245,6 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
     );
     assertActive();
     compactionSessionManager = sessionManager;
-    for (const data of summaryUsage) {
-      await sessionManager
-        .appendCustomEntryAsync(COMPACTION_ATTEMPT_CUSTOM_TYPE, data)
-        .catch((error: unknown) =>
-          log.warn(`[compaction] summary usage was not recorded: ${formatErrorMessage(error)}`),
-        );
-    }
     const recordUsage = accountingRecorder?.recordUsage
       ? (usage: UsageLike) => {
           const normalized = normalizeUsage(usage);

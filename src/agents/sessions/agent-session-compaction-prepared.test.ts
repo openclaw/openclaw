@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
-import type { PromptCacheIdleCompaction } from "../prompt-cache-keep-warm-candidates.js";
 import {
   agentSessionAutomaticCompaction,
   agentSessionSetContextReplacementHook,
@@ -113,12 +112,15 @@ describe("public SDK compaction adapter", () => {
           sessionKey: "agent:main:prepared",
           entryId: kept.id,
           generation: "unused",
+          rawSeq: 4,
+          effectiveParentId: kept.parentId,
+          activeMessagePosition: 3,
         },
         route: { provider: testModel.provider, model: testModel.id },
         expiresAt: Date.now() + 60_000,
         endedAt: Date.now(),
         result: f.result,
-      } as unknown as PromptCacheIdleCompaction,
+      },
     });
     await expect(attempt).rejects.toThrow("cancelled");
     expect(f.publicBefore).toHaveBeenCalledOnce();
