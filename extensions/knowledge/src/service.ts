@@ -433,11 +433,28 @@ export function createKnowledgeService(
         const window = context.tool.toolBindings?.knowledge_finish_conversation;
         const observed: unknown =
           typeof window === "function" ? window(input.sessionKey, input.through) : undefined;
+        const observedObject =
+          observed !== null && typeof observed === "object" ? observed : undefined;
+        const listedAt =
+          typeof observed === "number"
+            ? observed
+            : observedObject &&
+                "listedAt" in observedObject &&
+                typeof observedObject.listedAt === "number"
+              ? observedObject.listedAt
+              : undefined;
+        const truncatedCount =
+          observedObject &&
+          "truncatedCount" in observedObject &&
+          typeof observedObject.truncatedCount === "number"
+            ? observedObject.truncatedCount
+            : undefined;
         return {
           ...(await agentChange("finishConversation")(
             {
               input,
-              ...(typeof observed === "number" ? { listedAt: observed } : {}),
+              ...(listedAt !== undefined ? { listedAt } : {}),
+              ...(truncatedCount !== undefined ? { truncatedCount } : {}),
               recoverOnly: observed === "covered",
             },
             context,

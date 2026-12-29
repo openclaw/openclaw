@@ -18,6 +18,7 @@ import {
   removeSessionMember,
 } from "../config/sessions/session-sharing-store.native.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "../config/sessions/types.js";
+import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 import * as harnessKeys from "../sessions/agent-harness-session-key.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
@@ -42,6 +43,7 @@ import {
   holdForeground,
   watchRowFacts,
 } from "./session-row-projection.read-fixture.test-support.js";
+import * as runtimeScope from "./session-runtime-scope.js";
 import { roleClient, rolePolicyConfig } from "./session-sharing.test-utils.js";
 import { listProjectedSessions } from "./session-utils-list.js";
 import type { SessionsListResult } from "./session-utils.types.js";
@@ -780,7 +782,7 @@ it("reuses free-text search partitions until a row or live-fact term changes", a
     }));
     for (const [index, scope] of scopes.entries()) {
       replaceSessionEntrySync(scope, {
-        sessionId: `item-${index}`,
+        sessionId: index === 1 ? " item-1 " : `item-${index}`,
         updatedAt: now - index,
         label: `Review ${index}`,
         visibility: "shared",
@@ -810,8 +812,24 @@ it("reuses free-text search partitions until a row or live-fact term changes", a
     const running = { ...request, search: "running" };
     await listSessions({ context, client, request: running });
     filter.mockClear();
-    await listSessions({ context, client, request: running });
+    const capture = vi.spyOn(runtimeScope, "captureRuntimeSessionTarget");
+    const result = await listSessions({ context, client, request: running });
+    expect(result.totalCount).toBe(0);
     expect(filter).toHaveBeenCalled();
+    expect(capture).not.toHaveBeenCalled();
+    registerAgentRunContext("search-run", {
+      agentId: "main",
+      sessionId: "item-1",
+      projectSessionActive: true,
+    });
+    try {
+      const active = await listSessions({ context, client, request: running });
+      expect(active.sessions.map((row) => row.key)).toEqual([scopes[1]!.sessionKey]);
+      const idle = await listSessions({ context, client, request: { ...request, search: "idle" } });
+      expect(idle.totalCount).toBe(5);
+    } finally {
+      clearAgentRunContext("search-run");
+    }
   });
 });
 

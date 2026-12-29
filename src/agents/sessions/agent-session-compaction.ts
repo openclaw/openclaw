@@ -554,7 +554,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       let coldRequest: CheckpointRequest | undefined;
       const cold: CheckpointRequest = async (instruction, signal, onProgress) => {
         if (!coldRequest) {
-          const resolvePromptTokens = async (maxTokens: number) => {
+          const resolveRequestLimits = async (maxTokens: number) => {
             const transport = readCompactionOutputLimit(
               await options.transport?.resolveOutputTokens?.(model, {
                 maxTokens,
@@ -576,12 +576,18 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
                 ? 0
                 : (requiredReplyTokens(window, transport) ?? 0),
             );
-            const inputTokens = (window - reservedTokens) / Math.max(1, sameRouteMeasuredScale);
-            return Math.floor(
-              (inputTokens - fixedTokens - transport.additionalInputTokens) / SAFETY_MARGIN,
-            );
+            const inputTokenLimit = window - reservedTokens;
+            const requestFixedTokens = fixedTokens + transport.additionalInputTokens;
+            return {
+              inputTokenLimit,
+              fixedTokens: requestFixedTokens,
+              promptTokens: Math.floor(
+                (inputTokenLimit / Math.max(1, sameRouteMeasuredScale) - requestFixedTokens) /
+                  SAFETY_MARGIN,
+              ),
+            };
           };
-          const promptTokens = await resolvePromptTokens(summaryMaxTokens);
+          const requestLimits = await resolveRequestLimits(summaryMaxTokens);
           const largerMaxTokens = compactionSummaryMaxTokens(model, reserveTokens, knownWindow);
           coldRequest = createColdCheckpointRequest({
             pathEntries,
@@ -593,12 +599,12 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
             options: coldOptions,
             rejectedRequests: this.rejectedCompactionRequests,
             getDeferredToolNames: this[agentSessionDeferredToolNames],
-            promptTokens,
+            ...requestLimits,
             ...(largerMaxTokens > summaryMaxTokens
               ? {
                   largerReply: {
                     maxTokens: largerMaxTokens,
-                    promptTokens: await resolvePromptTokens(largerMaxTokens),
+                    promptTokens: (await resolveRequestLimits(largerMaxTokens)).promptTokens,
                   },
                 }
               : {}),

@@ -159,6 +159,11 @@ const refusalCauses = {
     nextStep:
       "Pick another account with `openclaw automations edit <jobId> --model <provider/model>@<account>`, or remove the pin with `--model <provider/model>`.",
   },
+  "automation-channel-and-gateway": {
+    why: "This automation has no recorded creator channel. Chat access alone can't renew its original Gateway authorization.",
+    nextStep:
+      'To run under the channel account, pause the original on the Automations page. Then recreate it in the original chat with the same tools and toolsAllowMode set to "exact".',
+  },
   "automation-owner-unrecorded": {
     why: "The automation's human owner is not recorded.",
     nextStep:

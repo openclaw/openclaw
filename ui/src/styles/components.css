@@ -3734,36 +3734,7 @@ openclaw-tooltip:last-child > .refresh-button,
 :where(.input)[aria-expanded="true"]:not(.oc-menu-item) {
   border-color: var(--field-focus-border);
   outline: none;
-}
-@media (forced-colors: active) {
-  :where(.field) :where(input, textarea, select):focus-visible:focus-visible,
-  :where(.settings-input):focus-visible:focus-visible,
-  :where(select.settings-select):focus-visible:focus-visible,
-  :where(.picker-select__trigger):focus-visible:focus-visible,
-  :where(.agent-select__trigger):focus-visible:focus-visible,
-  :where(.multi-select):focus-visible:focus-visible,
-  :where(.usage-date-input):focus-visible:focus-visible,
-  :where(.usage-select):focus-visible:focus-visible,
-  :where(.usage-query-input):focus-visible:focus-visible,
-  :where(.sessions-sort) :where(select):focus-visible:focus-visible,
-  :where(.dashboards-search) :where(input):focus-visible:focus-visible,
-  :where(.data-table-search) :where(input):focus-visible:focus-visible,
-  :where(.cron-search-box) :where(input):focus-visible:focus-visible,
-  :where(.input):focus-visible:focus-visible,
-  :where(.field) :where(input, textarea, select)[aria-expanded="true"]:not(.oc-menu-item),
-  :where(.settings-input)[aria-expanded="true"]:not(.oc-menu-item),
-  :where(select.settings-select)[aria-expanded="true"]:not(.oc-menu-item),
-  :where(.picker-select__trigger)[aria-expanded="true"]:not(.oc-menu-item),
-  :where(.agent-select__trigger)[aria-expanded="true"]:not(.oc-menu-item),
-  :where(.multi-select)[aria-expanded="true"]:not(.oc-menu-item),
-  :where(.usage-date-input)[aria-expanded="true"]:not(.oc-menu-item),
-  :where(.usage-select)[aria-expanded="true"]:not(.oc-menu-item),
-  :where(.usage-query-input)[aria-expanded="true"]:not(.oc-menu-item),
-  :where(.sessions-sort) :where(select)[aria-expanded="true"]:not(.oc-menu-item),
-  :where(.dashboards-search) :where(input)[aria-expanded="true"]:not(.oc-menu-item),
-  :where(.data-table-search) :where(input)[aria-expanded="true"]:not(.oc-menu-item),
-  :where(.cron-search-box) :where(input)[aria-expanded="true"]:not(.oc-menu-item),
-  :where(.input)[aria-expanded="true"]:not(.oc-menu-item) {
+  @media (forced-colors: active) {
     outline-offset: 2px;
     outline: 2px solid selecteditem;
   }
