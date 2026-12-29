@@ -251,15 +251,19 @@ async function checkOcPathFileCanGrow(handle: FileHandle, nextSize: number): Pro
 }
 
 async function restoreOcPathFile(handle: FileHandle, original: Buffer): Promise<boolean> {
-  const holdsOriginal = async () => {
-    const buffer = Buffer.alloc(original.length + 1);
+  const holdsOriginal = async (windowSize: number) => {
+    const buffer = Buffer.alloc(windowSize);
     const bytesRead = await readFileWindowFully(handle, buffer, 0);
     return buffer.subarray(0, bytesRead).equals(original);
   };
-  if (!(await holdsOriginal())) {
+  const { size } = await handle.stat();
+  if (size > original.length) {
+    await handle.truncate(original.length).catch(() => undefined);
+  }
+  if (!(await holdsOriginal(original.length))) {
     await overwriteFileHandle(handle, original);
   }
-  return (await syncOcPathFile(handle)) && holdsOriginal();
+  return (await syncOcPathFile(handle)) && holdsOriginal(original.length + 1);
 }
 
 async function overwriteOcPathFile(

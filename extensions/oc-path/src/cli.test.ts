@@ -1137,7 +1137,7 @@ describe("openclaw path CLI", () => {
       },
     );
 
-    type WriteStep = "write" | "partial";
+    type WriteStep = "write" | "partial" | "fail";
 
     const ioErrors = {
       ENOSPC: { errno: -28, text: "no space left on device" },
@@ -1155,7 +1155,7 @@ describe("openclaw path CLI", () => {
       plan: ReadonlyArray<WriteStep>,
       options: {
         grow?: "fail";
-        firstRollbackTruncate?: "fail";
+        rollbackTruncateFailures?: number;
         readBack?: "fail";
         maxReadBytes?: number;
         close?: "fail";
@@ -1166,7 +1166,7 @@ describe("openclaw path CLI", () => {
       const sizesAtFailure: number[] = [];
       const contentsAtSync: string[] = [];
       let call = 0;
-      let rollbackTruncateFails = options.firstRollbackTruncate === "fail";
+      let rollbackTruncateFailures = options.rollbackTruncateFailures ?? 0;
       const writeFile = fs.writeFile.bind(fs);
       const writeFileSpy = vi
         .spyOn(fs, "writeFile")
@@ -1206,8 +1206,8 @@ describe("openclaw path CLI", () => {
             if (options.grow === "fail" && size > statSync(filePath).size) {
               throw ioError("ENOSPC", "ftruncate");
             }
-            if (rollbackTruncateFails && sizesAtFailure.length > 0) {
-              rollbackTruncateFails = false;
+            if (rollbackTruncateFailures > 0 && sizesAtFailure.length > 0) {
+              rollbackTruncateFailures--;
               throw ioError("EIO", "ftruncate");
             }
             await truncate(size);
@@ -1332,32 +1332,43 @@ describe("openclaw path CLI", () => {
       },
     );
 
-    it("CLI-S20 removes leftover bytes past the end of the original before calling it unchanged", async () => {
-      const { workspaceDir, filePath } = fileFixture("note.md");
-      const before = "---\nname: old\n---\nbody\n";
-      writeFileSync(filePath, before, "utf-8");
-      const faults = injectWriteFaults(filePath, ["partial", "write"], {
-        firstRollbackTruncate: "fail",
-        maxReadBytes: before.length,
-      });
-      const rt = createTestRuntime();
-      try {
-        await pathSetCommand(
-          "oc://note.md/[frontmatter]/name",
-          "a longer new name",
-          { cwd: workspaceDir, json: true },
-          rt,
-        );
-      } finally {
-        faults.restore();
-      }
-      expect(faults.sizesAtWrite[1]).toBeGreaterThan(before.length);
-      expect(rt.exitCode).toBe(2);
-      const out = JSON.parse(stdoutText(rt));
-      expect(out.error.message).toContain("ENOSPC");
-      expect(out.error.message).toContain("The file was left unchanged");
-      expect(readFileSync(filePath, "utf-8")).toBe(before);
-    });
+    it.each<[string, ReadonlyArray<WriteStep>, number, boolean]>([
+      ["removes them without rewriting the intact original", ["partial"], 1, true],
+      ["rewrites nothing while they cannot be removed", ["partial"], Infinity, false],
+      ["tries again after repairing the original", ["write", "partial", "fail", "write"], 2, true],
+    ])(
+      "CLI-S20 finds leftover bytes past the end of the original and %s",
+      async (_outcome, plan, rollbackTruncateFailures, isRestored) => {
+        const { workspaceDir, filePath } = fileFixture("note.md");
+        const before = "---\nname: old\n---\nbody\n";
+        writeFileSync(filePath, before, "utf-8");
+        const faults = injectWriteFaults(filePath, plan, {
+          rollbackTruncateFailures,
+          maxReadBytes: before.length,
+        });
+        const rt = createTestRuntime();
+        try {
+          await pathSetCommand(
+            "oc://note.md/[frontmatter]/name",
+            "a longer new name",
+            { cwd: workspaceDir, json: true },
+            rt,
+          );
+        } finally {
+          faults.restore();
+        }
+        expect(faults.sizesAtWrite).toHaveLength(plan.length);
+        expect(faults.sizesAtFailure[0]).toBeGreaterThan(before.length);
+        expect(rt.exitCode).toBe(2);
+        const out = JSON.parse(stdoutText(rt));
+        expect(out.error.message).toContain("ENOSPC");
+        expect(out.error.message.includes("The file was left unchanged")).toBe(isRestored);
+        expect(out.error.message.includes(lostOrIncomplete)).toBe(!isRestored);
+        const after = readFileSync(filePath, "utf-8");
+        expect(after.startsWith(before)).toBe(true);
+        expect(after === before).toBe(isRestored);
+      },
+    );
 
     it.each<[string, ReadonlyArray<WriteStep>, "fail" | undefined]>([
       ["the rollback also runs out of space", ["write", "partial"], undefined],
