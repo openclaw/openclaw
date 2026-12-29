@@ -347,8 +347,7 @@ function closeSession(session: ClaudeCliSession, error?: unknown) {
     return;
   }
   session.closed = true;
-  clearTimeout(session.idleTimer);
-  session.idleTimer = undefined;
+  stopIdleTimer(session);
   session.capability?.remove(session.handle);
   const turn = session.currentTurn;
   session.currentTurn = undefined;
@@ -359,6 +358,22 @@ function closeSession(session: ClaudeCliSession, error?: unknown) {
     turn.events.end();
   }
   session.transport?.close();
+}
+
+function startIdleTimer(session: ClaudeCliSession) {
+  if (session.closed || session.currentTurn) {
+    return;
+  }
+  clearTimeout(session.idleTimer);
+  session.idleTimer = runInDetachedAsyncContext(() =>
+    setTimeout(() => session.handle.close("idle"), IDLE_TIMEOUT_MS),
+  );
+  session.idleTimer.unref();
+}
+
+function stopIdleTimer(session: ClaudeCliSession) {
+  clearTimeout(session.idleTimer);
+  session.idleTimer = undefined;
 }
 
 function completeTurn(session: ClaudeCliSession, turn: ClaudeCliTurn, failed = false) {
@@ -375,10 +390,7 @@ function completeTurn(session: ClaudeCliSession, turn: ClaudeCliTurn, failed = f
   if (!session.capability || holdsBackgroundTasks || orphanedInput || failed) {
     session.handle.close(holdsBackgroundTasks || orphanedInput ? "abort" : "idle");
   } else {
-    session.idleTimer = runInDetachedAsyncContext(() =>
-      setTimeout(() => session.handle.close("idle"), IDLE_TIMEOUT_MS),
-    );
-    session.idleTimer.unref();
+    startIdleTimer(session);
   }
 }
 
@@ -692,7 +704,7 @@ function createSession(capability?: CliBackendLiveSessionCapability): ClaudeCliS
     handle: {
       generation: randomUUID(),
       fingerprint: capability?.fingerprint ?? randomUUID(),
-      isIdle: () => !session.closed && !session.currentTurn,
+      isIdle: () => session.idleTimer !== undefined,
       close: (_reason, error) => closeSession(session, error),
       waitForExit: async () => {
         const startup = session.transportStartup?.catch((error: unknown) =>
@@ -788,26 +800,36 @@ export async function* executeClaudeCli(
     existing && existing.fingerprint === capability?.fingerprint
       ? sessions.get(existing)
       : undefined;
-  const reusable =
-    candidate &&
-    !candidate.closed &&
-    (await hasConnectedOpenClawMcp(candidate, context.abortSignal)) &&
-    !candidate.closed
-      ? candidate
-      : undefined;
-  context.abortSignal?.throwIfAborted();
-  if (!reusable && capability) {
-    candidate?.handle.close("restart");
-    await capability.restart();
+  let reusable: ClaudeCliSession | undefined;
+  if (candidate) {
+    stopIdleTimer(candidate);
   }
-  context.assertCurrent?.();
+  try {
+    if (
+      candidate &&
+      !candidate.closed &&
+      (await hasConnectedOpenClawMcp(candidate, context.abortSignal)) &&
+      !candidate.closed
+    ) {
+      reusable = candidate;
+    }
+    context.abortSignal?.throwIfAborted();
+    if (!reusable && capability) {
+      candidate?.handle.close("restart");
+      await capability.restart();
+    }
+    context.assertCurrent?.();
+  } catch (error) {
+    if (candidate) {
+      startIdleTimer(candidate);
+    }
+    throw error;
+  }
   const session = reusable ?? createSession(capability);
   session.capability = capability;
   if (session.closed || session.currentTurn) {
     throw new Error("Claude CLI live session is closed or already handling another turn.");
   }
-  clearTimeout(session.idleTimer);
-  session.idleTimer = undefined;
   const inputUuid = randomUUID();
   const turn: ClaudeCliTurn = {
     context,

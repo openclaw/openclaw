@@ -16,7 +16,7 @@ import {
   withinTest,
   type FixtureReceiptChannel,
 } from "openclaw/plugin-sdk/test-fixtures";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import * as cliProcess from "./cli-process.js";
 import { CLAUDE_PROTOCOL_FIXTURE } from "./cli-runtime.protocol.test-support.js";
 import {
@@ -30,6 +30,7 @@ import {
 import { executeClaudeCli, type ClaudeCliExecuteContext } from "./cli.runtime.js";
 
 const harness = createCliTestHarness("openclaw-claude-protocol-");
+const IDLE_TIMEOUT_MS = 10 * 60 * 1_000;
 const createLiveSession = harness.liveSession.bind(harness);
 const INPUT = "synthetic user input";
 const SYSTEM = "synthetic operator instructions";
@@ -311,17 +312,30 @@ describe("Claude native stdio boundary", () => {
     }
   });
 
-  it("stops waiting for MCP status when the turn is cancelled", async () => {
+  it("holds idle retirement during the MCP check and resumes it after cancellation", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const context = await createContext("normal", { sessionId: SESSION_ID });
     context.env.CLAUDE_FIXTURE_MCP_SERVERS = '[{"name":"openclaw","status":"connected"}]';
     await runDetail(context);
     await writeFile(fixtureFile(context, "mcp.status"), "silent");
     const controller = new AbortController();
     const cancelled = new Error("synthetic cancel");
+    const handle = context.liveSession.current();
+    expect(handle?.isIdle()).toBe(true);
+    const started = performance.now();
     const running = collect(context, { useResume: true, abortSignal: controller.signal });
+    expect(handle?.isIdle()).toBe(false);
+    vi.advanceTimersByTime(IDLE_TIMEOUT_MS);
+    expect(context.liveSession.current()).toBe(handle);
     controller.abort(cancelled);
     await expect(running).rejects.toBe(cancelled);
-    expect(context.liveSession.current()?.isIdle()).toBe(true);
+    expect(performance.now() - started).toBeLessThan(4_000);
+    expect(handle?.isIdle()).toBe(true);
+    vi.advanceTimersByTime(IDLE_TIMEOUT_MS);
+    expect(context.liveSession.current()).toBeUndefined();
   });
 
   it("retires a failed process even when the host refuses to replace it", async () => {

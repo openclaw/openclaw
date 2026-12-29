@@ -260,7 +260,7 @@
     {"surface":"operation","key":"gateway.cron-add-naming","unit":"ms","fallback":5000,"locations":["src/gateway/server-methods/cron-add.ts:245"]},
     {"surface":"operation","key":"gateway.discussion-title-wait","unit":"ms","fallback":10000,"locations":["src/gateway/server-methods/session-discussion.ts:115"]},
     {"surface":"operation","key":"infra.native-broker-idle","unit":"ms","fallback":60000,"locations":["src/infra/worker-native-lifecycle.ts:394"]},
-    {"surface":"operation","key":"plugin.anthropic.cli-mcp-status","unit":"ms","fallback":5000,"locations":["extensions/anthropic/cli.runtime.ts:665"]},
+    {"surface":"operation","key":"plugin.anthropic.cli-mcp-status","unit":"ms","fallback":5000,"locations":["extensions/anthropic/cli.runtime.ts:677"]},
     {"surface":"operation","key":"projects.project-checkout-wait","unit":"ms","fallback":30000,"locations":["src/projects/project-checkout.ts:35"]},
     {"surface":"operation","key":"session-title","unit":"ms","fallback":"sentinel: 0 (caller-defined behavior)","locations":["src/gateway/dashboard-session-title.ts:108","src/gateway/dashboard-session-title.ts:81"]},
     {"surface":"operation","key":"session-title","unit":"ms","fallback":15000,"locations":["src/gateway/dashboard-session-title.ts:403"]},
