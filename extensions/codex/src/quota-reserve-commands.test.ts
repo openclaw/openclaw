@@ -21,6 +21,15 @@ const requestMock = vi.hoisted(() => vi.fn());
 vi.mock("./app-server/request.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./app-server/request.js")>()),
   requestCodexAppServerJson: requestMock,
+  withCodexAppServerJsonClient: async (
+    _params: unknown,
+    run: (request: unknown, client: unknown, scope: unknown) => Promise<unknown>,
+  ) =>
+    run(
+      requestMock,
+      { addNotificationHandler: () => () => {}, getInstanceId: () => "client" },
+      { assertCurrent() {} },
+    ),
 }));
 
 const sessionKey = "agent:main:session-1";
@@ -153,6 +162,25 @@ describe("Codex model work on an attached account with a quota reserve", () => {
       await command(args, chosen.context);
 
       expect(dispatched()).toEqual([method, method]);
+    },
+  );
+
+  it.each(
+    ["goal set ship it", "goal resume", "goal status"].flatMap((args) => [
+      { args, source: "auto" as const, unavailable: true },
+      { args, source: "user" as const, unavailable: false },
+    ]),
+  )(
+    "/codex $args on an $source account reports unavailable continuation: $unavailable",
+    async ({ args, source, unavailable }) => {
+      usedPercent = 10;
+      requestMock.mockResolvedValue({ goal: { objective: "ship it", status: "active" } });
+      const { context } = await attachAccount(source);
+
+      const text = await command(args, context);
+
+      expect(text).toContain("Codex goal: ship it");
+      expect(text.includes("Goal continuation is unavailable on this thread")).toBe(unavailable);
     },
   );
 

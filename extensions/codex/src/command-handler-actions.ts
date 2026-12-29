@@ -301,13 +301,14 @@ export async function handleNativeGoal(
         ? "Cleared the Codex goal."
         : "No Codex goal was active.";
     }
+    let continuationOff = false;
     const response = await codexControlRequest(
       pluginConfig,
       CODEX_CONTROL_METHODS.getThreadGoal,
       { threadId: binding.threadId },
-      goalRequestOptions,
+      { ...goalRequestOptions, onGoalContinuationOff: () => (continuationOff = true) },
     );
-    return formatNativeGoal(response);
+    return formatNativeGoal(response, continuationOff);
   }
   const requestedStatus =
     action === "pause"
@@ -326,6 +327,7 @@ export async function handleNativeGoal(
   if (requestedStatus && args.length > 1) {
     return `Usage: /codex goal ${action}`;
   }
+  let continuationOff = false;
   const response = await deps.bindingStore.withLease(target.identity, () =>
     codexControlRequest(
       pluginConfig,
@@ -338,6 +340,7 @@ export async function handleNativeGoal(
       {
         ...goalRequestOptions,
         assertOwnerCurrent: () => assertCodexHostOwnerCurrent(ctx),
+        onGoalContinuationOff: () => (continuationOff = true),
         ...((isObjectiveUpdate || requestedStatus === "active") &&
         connection.usesSupervisionConnection
           ? { beforeRequest: supervisedCommandGuard(deps, target.identity, binding) }
@@ -345,10 +348,10 @@ export async function handleNativeGoal(
       },
     ),
   );
-  return formatNativeGoal(response);
+  return formatNativeGoal(response, continuationOff);
 }
 
-function formatNativeGoal(response: JsonValue | undefined): string {
+function formatNativeGoal(response: JsonValue | undefined, continuationOff: boolean): string {
   const goal = isJsonObject(response) && isJsonObject(response.goal) ? response.goal : undefined;
   if (!goal) {
     return "No Codex goal is active.";
@@ -361,6 +364,11 @@ function formatNativeGoal(response: JsonValue | undefined): string {
     `Codex goal: ${formatCodexDisplayText(objective)}`,
     `- Status: ${formatCodexDisplayText(status)}`,
     `- Tokens: ${tokensUsed}${tokenBudget === undefined ? "" : ` / ${tokenBudget}`}`,
+    ...(continuationOff && status === "active"
+      ? [
+          "Goal continuation is unavailable on this thread because OpenClaw is keeping your quota reserve, so Codex will not work on this goal by itself. Send messages to work on it, or choose this account with /model and then send a message.",
+        ]
+      : []),
   ].join("\n");
 }
 

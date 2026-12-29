@@ -15,7 +15,7 @@ import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { closeCodexStartupClientBestEffort } from "./app-server/attempt-client-cleanup.js";
 import { prepareCodexAppServerAuthBinding } from "./app-server/auth-binding.js";
 import { resolveCodexAppServerPreparedAuthHandoff } from "./app-server/auth-bridge.js";
-import { hasQuotaReserve } from "./app-server/auth-profile-selection.js";
+import { hasQuotaReserve, isQuotaReserveError } from "./app-server/auth-profile-selection.js";
 import {
   resolveCodexAppServerAuthProfileId,
   resolveCodexAppServerAuthProfileStore,
@@ -27,6 +27,7 @@ import {
   describeControlFailure,
   type CodexControlMethod,
 } from "./app-server/capabilities.js";
+import { consumeCodexAppServerLiveThread } from "./app-server/client-runtime.js";
 import {
   CodexAppServerRpcError,
   isCodexAppServerIndeterminateRequestCancellationError,
@@ -49,8 +50,11 @@ import type {
 } from "./app-server/protocol.js";
 import { isJsonObject } from "./app-server/protocol.js";
 import {
+  applyCodexThreadGoalsPolicy,
   assertCodexAttachedAccountOutsideReserve,
   codexQuotaReserveThreadConfig,
+  readCodexThreadGoalsOff,
+  recordCodexThreadGoalsPolicy,
 } from "./app-server/quota-reserve-gate.js";
 import type { CodexControlRequestObservation } from "./app-server/request-observation.js";
 import {
@@ -60,6 +64,7 @@ import {
   type CodexAppServerScopedRequest,
 } from "./app-server/request.js";
 import { createCodexSessionGenerationSupersededError } from "./app-server/session-binding.js";
+import { retainCodexAppServerBindingSubscription } from "./app-server/thread-ownership.js";
 import { resumeCodexAppServerThread } from "./app-server/thread-resume.js";
 import type { CodexCatalogPreviewCache } from "./session-catalog-native-projection.js";
 
@@ -88,6 +93,8 @@ export type CodexControlRequestOptions = {
   catalogPreviewCache?: CodexCatalogPreviewCache;
   catalogRows?: number;
   controlObservation?: CodexControlRequestObservation;
+  /** Called when Codex will not continue a goal on this thread because of a quota reserve. */
+  onGoalContinuationOff?: () => void;
   beforeRequest?: (
     request: CodexAppServerScopedRequest,
     client: CodexAppServerClient,
@@ -345,10 +352,24 @@ export async function codexControlRequest(
     if (usesQuota) {
       await assertCodexAttachedAccountOutsideReserve(attached);
     }
-    const goalsOff =
-      method === "thread/resume" ? await codexQuotaReserveThreadConfig(attached) : undefined;
+    const checksGoals =
+      hasQuotaReserve(options.config) &&
+      (method === "thread/resume" || usesQuota || options.onGoalContinuationOff !== undefined);
+    // Reading a goal stays available when every account is held.
+    const goalsOff = checksGoals
+      ? await codexQuotaReserveThreadConfig(attached).catch((error: unknown) => {
+          if (usesQuota || !isQuotaReserveError(error)) {
+            throw error;
+          }
+          return { "features.goals": false as const };
+        })
+      : undefined;
+    const threadId =
+      isJsonObject(requestParams) && typeof requestParams.threadId === "string"
+        ? requestParams.threadId
+        : undefined;
     const dispatchParams =
-      goalsOff && isJsonObject(requestParams)
+      method === "thread/resume" && goalsOff && isJsonObject(requestParams)
         ? {
             ...requestParams,
             config: {
@@ -382,13 +403,42 @@ export async function codexControlRequest(
       ...(options.controlObservation ? { controlObservation: options.controlObservation } : {}),
       ...auth.clientOptions,
     };
-    if (options.onResponse || options.beforeRequest) {
+    if (options.onResponse || options.beforeRequest || checksGoals) {
       return await withCodexAppServerJsonClient(
         controlRequestOptions,
         async (request, client, scope) => {
           await options.beforeRequest?.(request, client, scope);
           scope.assertCurrent();
           let response: unknown;
+          const loadedGoalsOff = threadId ? readCodexThreadGoalsOff(client, threadId) : undefined;
+          let resumedGoalsOff = goalsOff !== undefined;
+          if (checksGoals && method === "thread/resume" && threadId) {
+            const ownership =
+              loadedGoalsOff === resumedGoalsOff
+                ? undefined
+                : await consumeCodexAppServerLiveThread(client, threadId);
+            const policy = await applyCodexThreadGoalsPolicy({
+              client,
+              threadId,
+              goalsOff: resumedGoalsOff,
+              ownership,
+              start: startOptions,
+              timeoutMs: controlRequestOptions.timeoutMs,
+            });
+            resumedGoalsOff = policy.goalsOff;
+            if (ownership && !policy.released) {
+              await retainCodexAppServerBindingSubscription(client, threadId, ownership);
+            }
+          } else if (goalsOff && usesQuota && loadedGoalsOff === false) {
+            throw Object.assign(new Error("Codex thread is loaded with goal continuation on."), {
+              code: "auth_profile_quota_reserve",
+              userMessage:
+                "⚠️ OpenClaw is keeping your quota reserve. This thread is still loaded with goal continuation on. Send a message first, or choose this account with /model.",
+            });
+          }
+          if (goalsOff || loadedGoalsOff === true) {
+            options.onGoalContinuationOff?.();
+          }
           if (method === "thread/resume") {
             if (!isJsonObject(dispatchParams) || typeof dispatchParams.threadId !== "string") {
               throw new Error("Codex thread/resume requires a thread id.");
@@ -423,6 +473,9 @@ export async function codexControlRequest(
               }
               throw error;
             }
+          }
+          if (checksGoals && method === "thread/resume" && threadId) {
+            recordCodexThreadGoalsPolicy(client, threadId, resumedGoalsOff);
           }
           if (options.onResponse) {
             await options.onResponse(response, client, {

@@ -56,6 +56,7 @@ import type {
 import {
   codexQuotaReserveThreadConfig,
   isCodexAuthProfileUserChosen,
+  recordCodexThreadGoalsPolicy,
 } from "./app-server/quota-reserve-gate.js";
 import {
   assertNativeConversationApprovalPolicySupported,
@@ -323,8 +324,9 @@ async function resolveThreadBindingRuntime(params: CodexThreadBindingParams) {
   using _ = { [Symbol.dispose]: () => !transferred && release() };
   assertNativeConversationApprovalPolicySupported(runtime);
   const quotaReserveConfig = await codexQuotaReserveThreadConfig({
-    authProfileId: params.authProfileId,
+    authProfileId: runtime.start.homeScope === "user" ? null : params.authProfileId,
     config: params.config,
+    agentDir: params.agentDir,
     session: params.source,
   });
   const clientOptions = {
@@ -535,6 +537,14 @@ async function bindThread(params: CodexThreadBindingParams, threadId?: string) {
               ...(resolved.incognito ? { ephemeral: true } : {}),
             },
             requestOptions(),
+          );
+        }
+        // Only a new thread certainly took the config; a resumed one may already have been loaded.
+        if (!threadId || resolved.runtime.networkProxy) {
+          recordCodexThreadGoalsPolicy(
+            client,
+            response.thread.id,
+            resolved.quotaReserveConfig !== undefined,
           );
         }
         return await writeThreadBindingFromResponse(

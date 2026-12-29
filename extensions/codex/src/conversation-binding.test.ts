@@ -1643,144 +1643,216 @@ it.each([
 });
 
 it.each([
-  { reserve: 20, goals: { "features.goals": false } },
-  { reserve: 0, goals: {} },
-])("loads a bound thread for a $reserve% reserve", async ({ reserve, goals }) => {
-  const sessionFile = await boundSession("reserve-goals.jsonl", { threadId: "thread-1" });
-  const { client, notify, request } = conversationClient(
-    {
-      "thread/read": { thread: threadResult(tempDir, "thread-1").thread },
-      "thread/resume": () => threadResult(tempDir, "thread-1"),
-      "turn/start": () => {
-        setImmediate(() => notify(turnCompleted("thread-1", "turn-1", "Served")));
-        return { turn: { id: "turn-1" } };
-      },
-    },
-    "client-for-selected-account",
-  );
-  acquireClient.mockResolvedValue(client);
-
-  await claimData(conversationData(legacyCodexConversationBindingId(sessionFile)), {
-    config: {
-      auth: {
-        profiles: {
-          "openai:reserved": { provider: "openai", mode: "token", quotaReservePercent: reserve },
-        },
-      },
-    },
-  });
-
-  const resume = request.mock.calls.find(([method]) => method === "thread/resume");
-  const resumed = resume?.[1] as { config?: Record<string, unknown> } | undefined;
-  expect(resumed?.config).toEqual(expect.objectContaining(goals));
-  expect(Object.hasOwn(resumed?.config ?? {}, "features.goals")).toBe(reserve > 0);
-});
-
-it("reloads a resident thread with goals off once its account becomes automatic", async () => {
-  const reserved = "openai:reserved";
-  const session = sourceSession("resident-source");
-  const storePath = path.join(tempDir, "resident.sqlite");
-  const select = (source: "auto" | "user") =>
-    seedSession(session, storePath, {
-      authProfileOverride: reserved,
-      authProfileOverrideSource: source,
-    });
-  const claims = {
-    "https://api.openai.com/auth": {
-      chatgpt_account_id: "resident-account",
-      chatgpt_user_id: "resident-user",
-    },
-  };
-  agentRuntimeMocks.ensureAuthProfileStoreAsync.mockResolvedValue({
-    version: 1,
-    profiles: {
-      [reserved]: {
-        type: "oauth",
-        provider: "openai",
-        access: `e30.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.signature`,
-        refresh: "synthetic-refresh",
-        expires: Date.now() + 3_600_000,
-        accountId: "resident-account",
-      },
-    },
-  });
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () =>
-      Response.json({
-        account_id: "resident-account",
-        user_id: "resident-user",
-        rate_limit: {
-          limit_reached: false,
-          primary_window: { used_percent: 10, reset_after_seconds: 3_600 },
-        },
+  { reserve: 20, profile: "openai:reserved", goals: { "features.goals": false } },
+  { reserve: 0, profile: "openai:reserved", goals: {} },
+  { reserve: 20, profile: "openai:unprotected", goals: {} },
+])(
+  "loads a bound thread served by $profile with a $reserve% reserve",
+  async ({ reserve, profile, goals }) => {
+    const token = `e30.${Buffer.from(
+      JSON.stringify({
+        "https://api.openai.com/auth": { chatgpt_account_id: profile, chatgpt_user_id: profile },
       }),
-    ),
-  );
-  const sessionFile = await boundSession("resident.jsonl", {
-    threadId: "thread-1",
-    authProfileId: reserved,
-  });
-  const fixture = conversationClient(
-    {
-      "thread/read": { thread: threadResult(tempDir, "thread-1").thread },
-      "thread/resume": () => threadResult(tempDir, "thread-1"),
-      "thread/unsubscribe": () => {
-        queueMicrotask(() =>
-          fixture.notify({ method: "thread/closed", params: { threadId: "thread-1" } }),
-        );
-        return {};
+    ).toString("base64url")}.signature`;
+    agentRuntimeMocks.ensureAuthProfileStoreAsync.mockResolvedValue({
+      version: 1,
+      profiles: {
+        [profile]: {
+          type: "oauth",
+          provider: "openai",
+          access: token,
+          refresh: "synthetic-refresh",
+          expires: Date.now() + 3_600_000,
+        },
       },
-      "turn/start": () => {
-        setImmediate(() => fixture.notify(turnCompleted("thread-1", "turn-1", "Served")));
-        return { turn: { id: "turn-1" } };
-      },
-    },
-    "resident-client",
-  );
-  exposeRetainedClient(fixture.client);
-  const turn = async () => {
-    fixture.operations.length = 0;
-    await expectReply(
-      claimData(
-        conversationData(legacyCodexConversationBindingId(sessionFile), {
-          source: {
-            agentId: session.agentId,
-            sessionId: session.sessionId,
-            threadId: session.threadId,
+      order: { openai: [profile] },
+    });
+    providerAuthMocks.resolveAuthProfileOrder.mockReturnValue([profile] as never);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json({
+          account_id: profile,
+          user_id: profile,
+          rate_limit: {
+            limit_reached: false,
+            primary_window: { used_percent: 10, reset_after_seconds: 3_600 },
           },
         }),
-        {
-          config: {
-            session: { store: storePath },
-            auth: {
-              profiles: {
-                [reserved]: { provider: "openai", mode: "oauth", quotaReservePercent: 20 },
+      ),
+    );
+    const sessionFile = await boundSession("reserve-goals.jsonl", { threadId: "thread-1" });
+    const { client, notify, request } = conversationClient(
+      {
+        "thread/read": {
+          thread: { ...threadResult(tempDir, "thread-1").thread, status: { type: "notLoaded" } },
+        },
+        "thread/resume": () => threadResult(tempDir, "thread-1"),
+        "turn/start": () => {
+          setImmediate(() => notify(turnCompleted("thread-1", "turn-1", "Served")));
+          return { turn: { id: "turn-1" } };
+        },
+      },
+      "client-for-selected-account",
+    );
+    acquireClient.mockResolvedValue(client);
+
+    await claimData(conversationData(legacyCodexConversationBindingId(sessionFile)), {
+      config: {
+        auth: {
+          profiles: {
+            "openai:reserved": { provider: "openai", mode: "oauth", quotaReservePercent: reserve },
+          },
+        },
+      },
+    });
+
+    const resume = request.mock.calls.find(([method]) => method === "thread/resume");
+    const resumed = resume?.[1] as { config?: Record<string, unknown> } | undefined;
+    expect(resumed?.config).toEqual(expect.objectContaining(goals));
+    expect(Object.hasOwn(resumed?.config ?? {}, "features.goals")).toBe("features.goals" in goals);
+    vi.unstubAllGlobals();
+  },
+);
+
+it.each([
+  { unload: "confirmed", unloads: true },
+  { unload: "unconfirmed", unloads: false },
+])(
+  "applies a changed goal policy to a resident thread after an $unload unload",
+  async ({ unloads }) => {
+    const reserved = "openai:reserved";
+    const session = sourceSession("resident-source");
+    const storePath = path.join(tempDir, "resident.sqlite");
+    const select = (source: "auto" | "user") =>
+      seedSession(session, storePath, {
+        authProfileOverride: reserved,
+        authProfileOverrideSource: source,
+      });
+    const claims = {
+      "https://api.openai.com/auth": {
+        chatgpt_account_id: "resident-account",
+        chatgpt_user_id: "resident-user",
+      },
+    };
+    agentRuntimeMocks.ensureAuthProfileStoreAsync.mockResolvedValue({
+      version: 1,
+      profiles: {
+        [reserved]: {
+          type: "oauth",
+          provider: "openai",
+          access: `e30.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.signature`,
+          refresh: "synthetic-refresh",
+          expires: Date.now() + 3_600_000,
+          accountId: "resident-account",
+        },
+      },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json({
+          account_id: "resident-account",
+          user_id: "resident-user",
+          rate_limit: {
+            limit_reached: false,
+            primary_window: { used_percent: 10, reset_after_seconds: 3_600 },
+          },
+        }),
+      ),
+    );
+    const sessionFile = await boundSession("resident.jsonl", {
+      threadId: "thread-1",
+      authProfileId: reserved,
+    });
+    let loaded = false;
+    const fixture = conversationClient(
+      {
+        "thread/read": () => ({
+          thread: {
+            ...threadResult(tempDir, "thread-1").thread,
+            status: { type: loaded ? "idle" : "notLoaded" },
+          },
+        }),
+        "thread/resume": () => {
+          loaded = true;
+          return threadResult(tempDir, "thread-1");
+        },
+        "thread/unsubscribe": () => {
+          loaded = !unloads;
+          queueMicrotask(() =>
+            fixture.notify({ method: "thread/closed", params: { threadId: "thread-1" } }),
+          );
+          return {};
+        },
+        "turn/start": () => {
+          setImmediate(() => fixture.notify(turnCompleted("thread-1", "turn-1", "Served")));
+          return { turn: { id: "turn-1" } };
+        },
+      },
+      "resident-client",
+    );
+    exposeRetainedClient(fixture.client);
+    const turn = async (reply = "Served") => {
+      fixture.operations.length = 0;
+      await expectReplyContaining(
+        claimData(
+          conversationData(legacyCodexConversationBindingId(sessionFile), {
+            source: {
+              agentId: session.agentId,
+              sessionId: session.sessionId,
+              threadId: session.threadId,
+            },
+          }),
+          {
+            config: {
+              session: { store: storePath },
+              auth: {
+                profiles: {
+                  [reserved]: { provider: "openai", mode: "oauth", quotaReservePercent: 20 },
+                },
               },
             },
           },
-        },
-      ),
-      "Served",
-    );
-    return fixture.operations
-      .filter(({ method }) => method === "thread/resume" || method === "thread/unsubscribe")
-      .map(({ method, params }) => ({
-        method,
-        goals: (params.config as Record<string, unknown> | undefined)?.["features.goals"],
-      }));
-  };
+        ),
+        reply,
+      );
+      return fixture.operations
+        .filter(({ method }) =>
+          ["thread/resume", "thread/unsubscribe", "turn/start"].includes(method),
+        )
+        .map(({ method, params }) => ({
+          method,
+          goals: (params.config as Record<string, unknown> | undefined)?.["features.goals"],
+        }));
+    };
 
-  await select("user");
-  await expect(turn()).resolves.toEqual([{ method: "thread/resume", goals: undefined }]);
-  await select("auto");
-  await expect(turn()).resolves.toEqual([
-    { method: "thread/unsubscribe", goals: undefined },
-    { method: "thread/resume", goals: false },
-  ]);
-  await expect(turn()).resolves.toEqual([]);
-  vi.unstubAllGlobals();
-});
+    const started = { method: "turn/start", goals: undefined };
+    const unsubscribed = { method: "thread/unsubscribe", goals: undefined };
+    await select("user");
+    await expect(turn()).resolves.toEqual([{ method: "thread/resume", goals: undefined }, started]);
+    await select("auto");
+    if (!unloads) {
+      await expect(turn("Codex still has this thread loaded")).resolves.toEqual([unsubscribed]);
+      await expect(turn("Codex still has this thread loaded")).resolves.toEqual([]);
+      vi.unstubAllGlobals();
+      return;
+    }
+    await expect(turn()).resolves.toEqual([
+      unsubscribed,
+      { method: "thread/resume", goals: false },
+      started,
+    ]);
+    await expect(turn()).resolves.toEqual([started]);
+    await select("user");
+    await expect(turn()).resolves.toEqual([
+      unsubscribed,
+      { method: "thread/resume", goals: undefined },
+      started,
+    ]);
+    vi.unstubAllGlobals();
+  },
+);
 
 it("does not name the account when a bound turn stops at the quota reserve", async () => {
   const reserved = "openai:private@example.test";

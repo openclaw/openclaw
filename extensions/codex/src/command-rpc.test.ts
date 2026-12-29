@@ -48,6 +48,9 @@ describe("Codex command RPC helpers", () => {
       setRuntimeConfigSnapshot(config);
       harness = createClientHarness();
       requestMock.mockReset().mockResolvedValue(resumeResponse);
+      vi.spyOn(harness.client, "request").mockResolvedValue({
+        thread: { id: "thread-1", status: { type: "notLoaded" } },
+      });
       clientMock.mockReset().mockImplementation(
         async (_options, run) =>
           await run(requestMock, harness.client, {

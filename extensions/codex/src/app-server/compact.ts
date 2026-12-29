@@ -46,8 +46,11 @@ import { readCodexRuntimeModelId } from "./model-runtime.js";
 import { codexNativeSubagentMonitorRuntime } from "./native-subagent-monitor.js";
 import type { JsonObject } from "./protocol.js";
 import {
+  applyCodexThreadGoalsPolicy,
   assertCodexAttachedAccountOutsideReserve,
   codexQuotaReserveThreadConfig,
+  readCodexThreadGoalsOff,
+  recordCodexThreadGoalsPolicy,
 } from "./quota-reserve-gate.js";
 import { CODEX_RESPONSES_OAUTH_PROVIDER } from "./responses-oauth.js";
 import { CodexAppServerScopedRequestRejectedError } from "./rpc-error.js";
@@ -421,6 +424,25 @@ export async function maybeCompactCodexAppServerSession(
                   client,
                   binding.threadId,
                 );
+                // Session threads always load with goals off; bound and reattached ones may not.
+                const loadedGoalsOff = readCodexThreadGoalsOff(client, binding.threadId);
+                if (
+                  goalsOff &&
+                  (loadedGoalsOff === false ||
+                    (loadedGoalsOff === undefined && bindingIdentity.kind === "conversation"))
+                ) {
+                  const policy = await applyCodexThreadGoalsPolicy({
+                    client,
+                    threadId: binding.threadId,
+                    goalsOff: true,
+                    ownership: retainedThreadOwnership,
+                    start: appServer.start,
+                    timeoutMs: appServer.requestTimeoutMs,
+                  });
+                  if (policy.released) {
+                    retainedThreadOwnership = undefined;
+                  }
+                }
                 if (!retainedThreadOwnership) {
                   const resumed = await resumeCodexAppServerThread({
                     client,
@@ -436,6 +458,9 @@ export async function maybeCompactCodexAppServerSession(
                     signal: attempt.abortSignal,
                   });
                   releaseThreadSubscription = async () => releaseCompactionThread(binding.threadId);
+                  if (goalsOff) {
+                    recordCodexThreadGoalsPolicy(client, binding.threadId, true);
+                  }
                   assertCodexSupervisionThreadLineage(binding, resumed.thread);
                 } else if (binding.connectionScope === "supervision") {
                   releaseThreadSubscription = async () =>

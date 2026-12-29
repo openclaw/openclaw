@@ -8,8 +8,10 @@ import {
   retireUnsafeCodexTurnClientBestEffort,
   unsubscribeCodexThreadBestEffort,
 } from "./app-server/attempt-client-cleanup.js";
+import { hasQuotaReserve } from "./app-server/auth-profile-selection.js";
 import {
   normalizeCodexAppServerBindingModelProvider,
+  resolveCodexAppServerAuthProfileIdForAgent,
   resolveModelBackedReviewerPolicyProvider,
 } from "./app-server/auth-profile.js";
 import {
@@ -30,9 +32,9 @@ import {
 } from "./app-server/protocol-validators.js";
 import type { CodexTurnStartResponse } from "./app-server/protocol.js";
 import {
+  applyCodexThreadGoalsPolicy,
   codexQuotaReserveThreadConfig,
   recordCodexThreadGoalsPolicy,
-  releaseCodexThreadLoadedWithGoals,
 } from "./app-server/quota-reserve-gate.js";
 import { CodexAppServerRpcError, isCodexThreadReadMissingError } from "./app-server/rpc-error.js";
 import { assertNativeConversationApprovalPolicySupported } from "./app-server/sandbox-guard.js";
@@ -192,16 +194,26 @@ async function runBoundTurn(params: {
         ...modelSelection,
       };
 
+      // Resolve once, so the goal policy is derived from the account the client signs in with.
+      const clientAuthProfileId =
+        authProfileId ??
+        (hasQuotaReserve(agentLookup.config) && runtime.start.homeScope !== "user"
+          ? await resolveCodexAppServerAuthProfileIdForAgent({
+              ...agentLookup,
+              enforceQuotaReserve: true,
+            })
+          : undefined);
       const clientOptions = {
         assertCurrentAsync: assertCurrent,
         startOptions: runtime.start,
         timeoutMs: runtime.requestTimeoutMs,
-        authProfileId,
+        authProfileId: clientAuthProfileId,
         ...agentLookup,
       } satisfies CodexAppServerClientOptions;
       const quotaReserveConfig = await codexQuotaReserveThreadConfig({
-        authProfileId,
+        authProfileId: runtime.start.homeScope === "user" ? null : (clientAuthProfileId ?? null),
         config: agentLookup.config,
+        agentDir: agentLookup.agentDir,
         session: params.data.source,
       });
       const client = await getLeasedSharedCodexAppServerClient(clientOptions);
@@ -218,6 +230,7 @@ async function runBoundTurn(params: {
           }
         | undefined;
       let ownsNativeSubscription = false;
+      let threadGoalsOff = quotaReserveConfig !== undefined;
       let turnSucceeded = false;
       const withCurrent = async (write: () => void) => {
         await assertCurrent();
@@ -237,19 +250,28 @@ async function runBoundTurn(params: {
         }
         if (!incognito && isCodexAppServerClientRuntimeLive(client)) {
           const ownership = await consumeCodexAppServerLiveThread(client, threadId);
-          const released =
-            ownership && quotaReserveConfig
-              ? await releaseCodexThreadLoadedWithGoals({
-                  client,
-                  threadId,
-                  ownership,
-                  start: runtime.start,
-                })
-              : false;
-          if (ownership && !released) {
+          const policy = await applyCodexThreadGoalsPolicy({
+            client,
+            threadId,
+            goalsOff: threadGoalsOff,
+            ownership,
+            start: runtime.start,
+            timeoutMs: runtime.requestTimeoutMs,
+          });
+          threadGoalsOff = policy.goalsOff;
+          if (ownership && !policy.released) {
             liveThreadOwnership = { client, threadId, ownership };
             ownsNativeSubscription = true;
           }
+        } else if (quotaReserveConfig) {
+          // An in-memory thread cannot be unloaded, so it must already have goals off.
+          await applyCodexThreadGoalsPolicy({
+            client,
+            threadId,
+            goalsOff: true,
+            start: runtime.start,
+            timeoutMs: runtime.requestTimeoutMs,
+          });
         }
         if (
           params.resumeThreadId ||
@@ -315,7 +337,7 @@ async function runBoundTurn(params: {
             : result;
           threadId = response.thread.id;
           ownsNativeSubscription = true;
-          recordCodexThreadGoalsPolicy(client, threadId, quotaReserveConfig !== undefined);
+          recordCodexThreadGoalsPolicy(client, threadId, threadGoalsOff);
           assertCodexThreadAcceptsDirectInput(response.thread);
           if (
             networkProxyBindingChanged &&
