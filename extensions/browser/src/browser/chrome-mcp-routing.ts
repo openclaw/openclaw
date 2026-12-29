@@ -160,7 +160,9 @@ async function callTool(
       lease.session.transport.pid !== null
     ) {
       throw new ChromeMcpInspectionTimeout(
-        "Browser document inspection timed out. Retry the request.",
+        name === "new_page"
+          ? "Chrome MCP tab creation timed out."
+          : "Browser document inspection timed out. Retry the request.",
         {
           cause: err,
         },

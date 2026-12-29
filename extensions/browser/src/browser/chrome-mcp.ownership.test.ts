@@ -1,3 +1,4 @@
+import { SdkError, SdkErrorCode } from "@modelcontextprotocol/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createSessionStub,
@@ -244,6 +245,34 @@ describe("Chrome MCP durable tab ownership", () => {
       } else {
         expect(pages).toEqual([existingPage]);
       }
+    },
+  );
+
+  it.each([false, true])(
+    "recovers only a unique auto-connected marker after SDK timeout (duplicate: %s)",
+    async (duplicate) => {
+      const { pages, events, callTool } = createMarkerSession({
+        createError: new SdkError(SdkErrorCode.RequestTimeout, "Request timed out"),
+      });
+      const handle = callTool.getMockImplementation();
+      if (!handle) {
+        throw new Error("Expected MCP fixture");
+      }
+      callTool.mockImplementation(async (call) => {
+        if (duplicate && call.name === "list_pages" && pages.length > 1) {
+          pages.push({ id: 3, nativeTargetId: "UNRELATED", url: pages[1]!.url });
+        }
+        return handle(call);
+      });
+      await expect(
+        openChromeMcpTab("chrome-live", "https://example.test/", undefined, {
+          timeoutMs: 750,
+          cdpPolicy: {},
+        }),
+      ).rejects.toThrow(/timed out/i);
+      expect(events.filter((event) => event.startsWith("close:"))).toHaveLength(duplicate ? 0 : 1);
+      expect(pages[0]).toEqual(existingPage);
+      expect(fetchOkMock).not.toHaveBeenCalled();
     },
   );
 

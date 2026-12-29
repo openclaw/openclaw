@@ -22,6 +22,7 @@ import {
 } from "./chrome-mcp-contracts.js";
 import { extractStructuredPages } from "./chrome-mcp-result.js";
 import {
+  ChromeMcpInspectionTimeout,
   getChromeMcpRoutingState,
   registerChromeMcpTargets,
   withChromeMcpLease,
@@ -159,13 +160,27 @@ export async function openChromeMcpTab(
         "Chrome MCP cannot safely open the first page without an explicit CDP endpoint.",
       );
     }
-    const markerUrl = normalizedProfileOptions.browserUrl
-      ? `about:blank#openclaw-${randomUUID()}`
-      : undefined;
+    const markerUrl =
+      normalizedProfileOptions.browserUrl || options.timeoutMs !== undefined
+        ? `about:blank#openclaw-${randomUUID()}`
+        : undefined;
     const initialUrl = markerUrl ?? "about:blank";
     let capturedNativeTargetId: string | undefined;
     let created: ReturnType<typeof registerChromeMcpTargets>[number] | undefined;
-    const closeUntrackedPage = async () => {
+    const closeUntrackedPage = async (openError: unknown) => {
+      if (
+        !created &&
+        !normalizedProfileOptions.browserUrl &&
+        markerUrl &&
+        openError instanceof ChromeMcpInspectionTimeout
+      ) {
+        const targets = await operation.listTargets({ timeoutMs: newPageTimeoutMs });
+        const matches = targets.filter(({ page }) => page.url === markerUrl);
+        const candidate = matches.length === 1 ? matches[0] : undefined;
+        if (candidate && !existingPages.some(({ page }) => page.id === candidate.page.id)) {
+          created = candidate;
+        }
+      }
       let directCloseError: unknown;
       if (normalizedProfileOptions.browserUrl && markerUrl) {
         try {
@@ -225,6 +240,8 @@ export async function openChromeMcpTab(
           timeout: newPageTimeoutMs,
         },
         {
+          preserveSessionOnTimeout:
+            !normalizedProfileOptions.browserUrl && markerUrl ? true : undefined,
           timeoutMs: withinTabBudget(
             Math.max(
               resolveTimeoutMs("plugin.browser.mcp.request", DEFAULT_REQUEST_TIMEOUT_MSEC),
@@ -280,7 +297,7 @@ export async function openChromeMcpTab(
       };
     } catch (openError) {
       try {
-        await closeUntrackedPage();
+        await closeUntrackedPage(openError);
       } catch (closeError) {
         throw Object.assign(
           new Error("Failed to open a tracked Chrome MCP page and close its marker", {
