@@ -7,6 +7,19 @@ import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { prepareAgyContainedLaunch, withAgyThrowawayGeminiDir } from "./agy-contained.js";
 
+const agyVersion = vi.hoisted(() => ({ fixed: undefined as string | undefined }));
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  const { promisify: toPromise } = await import("node:util");
+  const run = toPromise(actual.execFile);
+  const pinned = Object.defineProperty(actual.execFile.bind(null), toPromise.custom, {
+    value: async (...args: Parameters<typeof run>) =>
+      agyVersion.fixed ? { stdout: agyVersion.fixed, stderr: "" } : await run(...args),
+  });
+  return { ...actual, execFile: pinned };
+});
+
 const CONTAINMENT_USER_MESSAGE =
   "Google Antigravity could not start for this conversation. Please ask the operator to check the Gateway setup.";
 
@@ -32,6 +45,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  agyVersion.fixed = undefined;
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
@@ -41,6 +55,7 @@ describe.runIf(process.platform === "win32")("Antigravity containment hook on Wi
   it("runs through cmd.exe and approves OpenClaw tools", async () => {
     const exe = path.join(root, "bin", "agy.exe");
     await fs.copyFile(process.execPath, exe);
+    agyVersion.fixed = "1.5.25";
     const stateDir = path.join(root, "state %OS% with spaces");
     vi.spyOn(fs, "symlink").mockResolvedValue();
     await prepareAgyContainedLaunch({ stateDir, command: [exe, "acp"] });
