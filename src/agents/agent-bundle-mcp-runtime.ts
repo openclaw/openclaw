@@ -898,7 +898,7 @@ function createServerMcpRuntime(
       activeEntry.promise = runInDetachedAsyncContext(() =>
         (async (): Promise<void> => {
           const {
-            lifecycle: { isMcpHttpSessionExpired, isMcpHttpRateLimitError, isMcpProtocolError },
+            lifecycle: { isMcpHttpSessionExpired, isMcpHttpStatusError, isMcpProtocolError },
           } = await loadBundleMcpRuntimeModules();
           const clearSuspectSession = () => {
             if (suspectSession === session) {
@@ -916,9 +916,6 @@ function createServerMcpRuntime(
           } catch (error) {
             if (activeEntry.authorityAborted) {
               throw error;
-            }
-            if (isMcpHttpRateLimitError(error)) {
-              return;
             }
             if (isMcpProtocolError(error)) {
               clearSuspectSession();
@@ -974,6 +971,9 @@ function createServerMcpRuntime(
               }
               return;
             }
+            if (isMcpHttpStatusError(error)) {
+              return;
+            }
             throw error;
           }
           clearSuspectSession();
@@ -1001,9 +1001,11 @@ function createServerMcpRuntime(
     failIfDisposed();
     waitingSessionCalls += 1;
     try {
+      let validatedSession: BundleMcpSession | undefined;
       const activeValidation = validationInFlight;
       if (activeValidation) {
         await joinActiveValidation(activeValidation, options);
+        validatedSession = activeValidation.session;
       }
       if (startsOnFirstUse && !currentSession && !processStart) {
         processStart = loadCatalog();
@@ -1012,7 +1014,7 @@ function createServerMcpRuntime(
       if (awaitSessionRecovery && catalogInFlight) {
         await racePromiseWithAbortSignal(catalogInFlight, signal);
       }
-      if (currentSession) {
+      if (currentSession && currentSession !== validatedSession) {
         await validateSuspectSession(currentSession, options);
       }
       return requireConnectedSession();

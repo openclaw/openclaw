@@ -984,7 +984,6 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
       await vi.waitFor(() => expect(notificationControllers).toHaveLength(1));
       expect(upstreamGetLastEventIds).toEqual([null]);
 
-      // Close the caller scope; priming + reconnect GET must still proceed detached.
       notificationControllers[0]?.enqueue(encoder.encode("id: notif-9\ndata:\n\n"));
       notificationControllers[0]?.close();
       await vi.waitFor(() => expect(upstreamGetLastEventIds).toEqual([null, "notif-9"]));

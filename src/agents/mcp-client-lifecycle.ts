@@ -70,8 +70,8 @@ export function shouldValidateMcpHttpSessionAfterError(
   );
 }
 
-export function isMcpHttpRateLimitError(error: unknown): boolean {
-  return error instanceof SdkHttpError && error.status === 429;
+export function isMcpHttpStatusError(error: unknown): boolean {
+  return error instanceof SdkHttpError;
 }
 
 export function isMcpProtocolError(error: unknown): boolean {
