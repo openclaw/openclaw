@@ -397,7 +397,13 @@ export class XaiRealtimeVoiceBridge
             return;
           }
         }
-        this.flushAssistantTranscript(event.transcript ?? event.text);
+        // An item can finish before the enclosing response fails.
+        if (this.config.onIncompleteTranscript) {
+          this.assistantTranscriptBuffer =
+            event.transcript || event.text || this.assistantTranscriptBuffer;
+        } else {
+          this.flushAssistantTranscript(event.transcript ?? event.text);
+        }
         return;
       case "conversation.item.input_audio_transcription.delta":
         if (event.delta) {

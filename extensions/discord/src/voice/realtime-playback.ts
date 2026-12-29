@@ -46,6 +46,7 @@ export type RetainedSpeech = {
   saved?: Promise<boolean>;
   recordable?: boolean;
   capture?: VoiceSessionEntry["transcripts"];
+  recording?: import("./realtime-recording.js").DiscordRealtimeRecording;
 };
 
 type RealtimeExactSpeechState =
@@ -214,6 +215,7 @@ export class DiscordRealtimePlayback<TState> {
           text,
           saved,
           recordable === undefined ? undefined : (capture ?? null),
+          speech.recording,
         );
       } else {
         target.deliverRetainedSpeech(text);
@@ -416,13 +418,14 @@ export class DiscordRealtimePlayback<TState> {
     text: string,
     saved?: Promise<boolean>,
     capture?: RetainedSpeech["capture"] | null,
+    recording?: RetainedSpeech["recording"],
   ): void {
     if (this.retainedSpeechClosed) {
       return;
     }
     if (this.speechSuccessor) {
-      this.speechSuccessor.deliverRetainedSpeech(text, saved, capture);
-    } else if (this.retainExactSpeechMessage(text, saved, capture)) {
+      this.speechSuccessor.deliverRetainedSpeech(text, saved, capture, recording);
+    } else if (this.retainExactSpeechMessage(text, saved, capture, recording)) {
       this.drainQueuedExactSpeechMessages();
     }
   }
@@ -431,6 +434,7 @@ export class DiscordRealtimePlayback<TState> {
     text: string,
     saved?: Promise<boolean>,
     capture?: RetainedSpeech["capture"] | null,
+    recording?: RetainedSpeech["recording"],
   ): boolean {
     if (!text.trim()) {
       return false;
@@ -459,6 +463,7 @@ export class DiscordRealtimePlayback<TState> {
       saved,
       recordable: capture === undefined ? undefined : capture !== null,
       capture: capture ?? undefined,
+      recording,
     });
     return true;
   }

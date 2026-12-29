@@ -362,6 +362,60 @@ defineDiscordVoiceTests((harness) => {
     return { f, replacement, replies: () => rows().filter(([speaker]) => speaker === "Assistant") };
   }
 
+  it("orders a carried final behind its still pending original question", async () => {
+    const answer = createDeferred<{ payloads: Array<{ text: string }> }>();
+    agentCommandMock.mockReturnValueOnce(answer.promise);
+    resolveConfiguredRealtimeVoiceProviderMock.mockImplementation((params) => ({
+      provider: { id: "openai" },
+      capabilities: { supportsActivationNameGating: true, voices: ["marin", "cedar"] },
+      providerConfig: {
+        model: "gpt-realtime-2",
+        voice: "marin",
+        ...params?.providerConfigOverrides,
+      },
+    }));
+    const { f, batch, provider, rows } = await askWithPendingBatch();
+    const consult = Promise.resolve(
+      provider.onToolCall?.(
+        {
+          itemId: "review-item",
+          callId: "review-call",
+          name: "openclaw_agent_consult",
+          args: { question: "When is the review?" },
+        },
+        lastRealtimeBridge().session,
+      ),
+    );
+    await vi.waitFor(() => expect(agentCommandMock).toHaveBeenCalled());
+    const selection = registerRealtimeVoiceSelectionMock.mock.calls.at(-1)![0];
+    await selection.changeVoice("cedar", { assertCurrent: () => {} });
+    const replacement = lastRealtimeBridgeParams();
+    expect(replacement).not.toBe(provider);
+    answer.resolve({ payloads: [{ text: "Thursday at two." }] });
+    await consult;
+    await vi.waitFor(() =>
+      expect(sentUserMessages(lastRealtimeBridge().session)).toEqual([
+        expect.stringContaining("Thursday at two."),
+      ]),
+    );
+    try {
+      replacement.onTranscript?.("assistant", "Thursday at two.", true);
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+      expect(rows()).toEqual([]);
+    } finally {
+      batch.resolve();
+      await f.entry.processingQueue;
+    }
+    await vi.waitFor(() =>
+      expect(rows()).toEqual([
+        ["Owner", "When is the review?"],
+        ["Assistant", "Thursday at two."],
+      ]),
+    );
+  });
+
   it("saves an unspoken answer once after a voice change", async () => {
     const answer = createDeferred<{ payloads: Array<{ text: string }> }>();
     agentCommandMock.mockReturnValueOnce(answer.promise);

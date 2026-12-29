@@ -285,3 +285,24 @@ it.each(["failed", "incomplete"])(
     expect(fragments).toEqual(["Unfinished"]);
   },
 );
+
+it.each([
+  "response.text.done",
+  "response.output_text.done",
+  "response.output_audio_transcript.done",
+])("classifies %s at the response boundary for opted-in recorders", async (type) => {
+  const item = {
+    type,
+    ...(type.endsWith("transcript.done") ? { transcript: "Bring the" } : { text: "Bring the" }),
+  };
+  const legacy = await captureRealtimeOutcome(item);
+  expect(legacy.transcripts).toEqual([{ speaker: "assistant", text: "Bring the", final: true }]);
+  for (const status of ["failed", "incomplete", "completed"]) {
+    const fragments: string[] = [];
+    const result = await captureRealtimeOutcome([item, terminal(status)], {
+      onIncompleteTranscript: (text) => fragments.push(text),
+    });
+    expect(result.transcripts).toEqual(status === "completed" ? legacy.transcripts : []);
+    expect(fragments).toEqual(status === "completed" ? [] : ["Bring the"]);
+  }
+});

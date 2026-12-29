@@ -326,3 +326,27 @@ it("records both sides of a fresh turn after provider continuity resets", async 
   await stop();
   expect(saved).toEqual(["New question", "New answer"]);
 });
+it.each([true, false])(
+  "checks live audio acceptance before Stop publishes a reply (reject: %s)",
+  async (reject) => {
+    const { saved, session, capture, stop, storage } = meeting();
+    const r = session();
+    const input = new DiscordRealtimeRecordingInput(false);
+    const receipt = { capture, recordingEpoch: 1n, startedAt: 1 };
+    input.noteReceipt(receipt);
+    r.attach(input, { id: "owner", label: "Owner" });
+    input.submit(receipt);
+    r.reply("Answer");
+    const stopping = stop();
+    await Promise.resolve();
+    const attempts = storage.attempts;
+    if (reject) {
+      input.reject();
+    }
+    input.seal("audio");
+    await stopping;
+    expect(attempts).toBe(0);
+    expect(saved).toEqual(reject ? [] : ["Answer"]);
+    input.seal("batch");
+  },
+);

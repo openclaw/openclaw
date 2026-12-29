@@ -501,8 +501,8 @@ export class DiscordRealtimeSpeakerSession {
   transferPendingSpeechTo(replacement: DiscordRealtimeSpeakerSession): void {
     const original = this.recording.replyCapture() ?? null;
     this.playback.transferPendingSpeechTo({
-      deliverRetainedSpeech: (text, saved, capture = original) =>
-        replacement.playback.deliverRetainedSpeech(text, saved, capture),
+      deliverRetainedSpeech: (text, saved, capture = original, recording = this.recording) =>
+        replacement.playback.deliverRetainedSpeech(text, saved, capture, recording),
     });
   }
 

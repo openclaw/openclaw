@@ -20,6 +20,7 @@ export class DiscordRealtimeRecordingInput {
   eligible = true;
   replyCapture: Capture;
   readonly settled = createDeferred<void>();
+  readonly audioClosed = createDeferred<void>();
   unavailable: boolean;
   private readonly sealed = { audio: false, batch: false };
   private pending = 0;
@@ -76,11 +77,15 @@ export class DiscordRealtimeRecordingInput {
 
   reject(): void {
     this.replyCapture = undefined;
+    this.audioClosed.resolve();
     this.exclude();
   }
 
   seal(input: "audio" | "batch"): void {
     this.sealed[input] = true;
+    if (input === "audio") {
+      this.audioClosed.resolve();
+    }
     this.onChange?.();
     this.settleWhenComplete();
   }
@@ -237,6 +242,11 @@ export class DiscordRealtimeRecording {
     const response = this.responding;
     this.endReply();
     const speech = response?.speech ?? activeSpeech;
+    // A voice switch moves playback, not the question's write queue.
+    if (speech?.recording && speech.recording !== this) {
+      speech.recording.reply(text, speech);
+      return;
+    }
     const moved = speech?.recordable !== undefined;
     const input = moved ? undefined : response?.input;
     const capture = moved ? speech.capture : input?.replyCapture;
@@ -387,6 +397,14 @@ export class DiscordRealtimeRecording {
       }
       this.publishing = row;
       try {
+        // Stop may bypass batch ordering, never the receive stream's acceptance.
+        if (this.draining && row.input?.initialReceipt && !row.input.complete) {
+          await row.input.audioClosed.promise;
+          if (!row.input.replyCapture) {
+            row.saved.resolve(false);
+            continue;
+          }
+        }
         if (row.replayOf && (await row.replayOf)) {
           row.saved.resolve(true);
           continue;
