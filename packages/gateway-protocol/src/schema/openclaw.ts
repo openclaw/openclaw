@@ -233,6 +233,7 @@ export const SystemAgentSetupDetectResultSchema = closedObject({
       modelTarget: Type.Optional(Type.Literal("utility")),
       recommended: Type.Boolean(),
       credentials: Type.Optional(Type.Boolean()),
+      free: Type.Optional(withSince("2026.12", Type.Literal(true))),
       icon: Type.Optional(SetupInferenceHttpsUrl),
       website: Type.Optional(SetupInferenceHttpsUrl),
     }),

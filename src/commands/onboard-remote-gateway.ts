@@ -173,15 +173,22 @@ export async function runRemoteGatewayInferenceOnboarding(
             await prompter.note(step.message ?? shownDeviceCode, step.title ?? "Device code");
           }
           if (step.type === "text" && step.externalUrl) {
+            let offlineSince: number | undefined;
             result = await completeGatewayBrowserStep({
               step,
               signal: params.signal,
               prompt: async (signal) => await answerGatewayWizardStep(step, prompter, { signal }),
               poll: async () => {
                 try {
-                  return await next();
+                  const current = await next();
+                  offlineSince = undefined;
+                  return current;
                 } catch (error) {
-                  if (isGatewayTransportError(error)) {
+                  offlineSince ??= performance.now();
+                  if (
+                    isGatewayTransportError(error) &&
+                    performance.now() - offlineSince < GATEWAY_RESTART_WAIT_TIMEOUT_MS
+                  ) {
                     return undefined;
                   }
                   throw error;

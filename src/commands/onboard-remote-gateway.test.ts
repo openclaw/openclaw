@@ -389,6 +389,62 @@ describe("runRemoteGatewayInferenceOnboarding", () => {
     },
   );
 
+  it("ends a browser sign-in when the Gateway stays offline", async () => {
+    vi.useFakeTimers();
+    try {
+      const call = vi.fn(async (options: CallGatewayCliOptions): Promise<unknown> => {
+        if (options.method === "openclaw.setup.auth.start") {
+          return {
+            sessionId: "browser",
+            done: false,
+            status: "running",
+            step: { id: "code", type: "text", externalUrl: "https://example.test/authorize" },
+          };
+        }
+        throw Object.assign(new Error("connection dropped"), {
+          name: "GatewayTransportError",
+          kind: "closed",
+          connectionDetails: {},
+        });
+      });
+      const prompter = createWizardPrompter({
+        text: vi.fn(
+          async ({ signal }) =>
+            await new Promise<string>((_resolve, reject) => {
+              signal?.addEventListener("abort", () => reject(new WizardCancelledError()), {
+                once: true,
+              });
+            }),
+        ),
+      });
+      let failure: unknown;
+      void runWithGatewayMocks({
+        callGateway: asGatewayCall(call),
+        runGuidedOnboarding: async (_options, runtime, deps) => {
+          await deps?.activate?.({
+            kind: "provider-auth",
+            authChoice: "fixture-free",
+            surface: "cli",
+            runtime,
+            prompter,
+          });
+        },
+      }).catch((error: unknown) => {
+        failure = error;
+      });
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(failure).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(failure).toMatchObject({
+        errors: expect.arrayContaining([
+          expect.objectContaining({ message: "connection dropped" }),
+        ]),
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("shows a device code once, with its expiry", async () => {
     let polls = 0;
     const session = new WizardSession(async (prompter) => {

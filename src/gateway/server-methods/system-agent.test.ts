@@ -506,7 +506,7 @@ describe("openclaw.chat", () => {
     await pending;
 
     expect(activeAtResponse).toEqual([0]);
-    expect(payload).toEqual({ setupComplete: false, candidates: [{ label: "Saved" }] });
+    expect(payload).toEqual({ setupComplete: false, candidates: [{ label: "Saved", free: true }] });
     const [detectOptions] =
       setupInferenceDetectionMocks.detectSetupInferenceIsolated.mock.calls[0]!;
     expect(detectOptions?.agentId).toBe("research");
