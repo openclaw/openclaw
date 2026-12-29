@@ -17,7 +17,7 @@ import { normalizeCompactionRecoveryTranscriptTail } from "./attempt-transcript-
 import { canContinueFromMessage } from "./compaction-timeout.js";
 
 const cases = (["recovery", "yield"] as const).flatMap((caller) =>
-  (["none", "before", "after"] as const).flatMap((arrival) =>
+  (["none", "before", "after", "after metadata following"] as const).flatMap((arrival) =>
     [false, true].map((bounded) => ({ caller, arrival, bounded })),
   ),
 );
@@ -78,7 +78,10 @@ it.each(cases)(
           await resultArrives();
         }
         await sessionManager.appendMessageAsync(failed);
-        if (arrival === "after") {
+        if (arrival === "after metadata following") {
+          await sessionManager.appendCustomEntryAsync("test-usage", { value: 1 });
+        }
+        if (arrival === "after" || arrival === "after metadata following") {
           await resultArrives();
           await sessionManager.appendCustomEntryAsync("test-metadata", { value: 1 });
         }
