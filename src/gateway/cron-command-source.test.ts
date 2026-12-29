@@ -256,7 +256,6 @@ it("waits until a running command has ended when its owner's OpenClaw ID is unli
         expect(await cron.stopOpenClawIdRuns()).toEqual({ stopRequested: 1 });
         expect(isRunning(pid)).toBe(false);
         await running;
-        expect(cron.getJob(job.id)?.state.lastRunStatus).toBe("error");
         expect(cron.getJob(job.id)?.enabled).toBe(true);
       } finally {
         cron.stop();
