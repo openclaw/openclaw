@@ -22,6 +22,7 @@ import {
   pageRunner,
   settingsPageOptions,
 } from "./config-composer-fixtures.test-support.ts";
+import { waitForCommittedState } from "./settle.test-support.ts";
 
 const suite = createConfigSuite("Control UI settings deep link mocked Gateway E2E");
 const withPage = pageRunner(suite, settingsPageOptions);
@@ -441,7 +442,13 @@ suite.define(() => {
           .first()
           .waitFor({ timeout: 4000 })
           .catch(() => {});
-        await page.waitForTimeout(400);
+        await waitForCommittedState(
+          page,
+          () =>
+            window.openclawControlUi?.snapshot().routeReady === true &&
+            !document.querySelector('main [aria-busy="true"]'),
+          undefined,
+        );
         const result = await page.evaluate((selector) => {
           const found = [...document.querySelectorAll<HTMLElement>(`main :is(${selector})`)];
           const ids = found.filter((row) => row.id).map((row) => row.id);
