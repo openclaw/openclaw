@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import path from "node:path";
@@ -105,7 +105,24 @@ function seal(
   });
 }
 
-describe("install smoke candidate payload", () => {
+it("reports how to seal with a missing compiler or missing prebuilt reader", async () => {
+  const fixture = await createFixture();
+  await withEnvAsync({ PATH: fixture.payloadDir }, async () => {
+    await expect(seal(fixture, {})).rejects.toThrow(/requires Go 1\.20.*--archive-reader/);
+    await expect(
+      seal(fixture, { archiveReader: path.join(fixture.root, "missing-reader") }),
+    ).rejects.toThrow(/Could not start .*missing-reader.*--archive-reader/);
+  });
+  expect(fs.readdirSync(fixture.payloadDir)).toEqual([]);
+});
+
+const goProbeError = spawnSync("go", ["version"], {
+  env: { ...process.env, GOTOOLCHAIN: "local" },
+}).error;
+const goMissing =
+  goProbeError !== undefined && "code" in goProbeError && goProbeError.code === "ENOENT";
+
+describe.skipIf(goMissing)("install smoke candidate payload", () => {
   beforeAll(() => {
     const dir = suiteDirs.make("install-smoke-reader-");
     prebuiltReader = path.join(dir, process.platform === "win32" ? "reader.exe" : "reader");
@@ -119,17 +136,6 @@ describe("install smoke candidate payload", () => {
         GOPROXY: "off",
       },
     });
-  });
-
-  it("reports how to seal with a missing compiler or missing prebuilt reader", async () => {
-    const fixture = await createFixture();
-    await withEnvAsync({ PATH: fixture.payloadDir }, async () => {
-      await expect(seal(fixture, {})).rejects.toThrow(/requires Go 1\.20.*--archive-reader/);
-      await expect(
-        seal(fixture, { archiveReader: path.join(fixture.root, "missing-reader") }),
-      ).rejects.toThrow(/Could not start .*missing-reader.*--archive-reader/);
-    });
-    expect(fs.readdirSync(fixture.payloadDir)).toEqual([]);
   });
 
   it("leaves the payload empty when a package ends before its final long-name member", async () => {
