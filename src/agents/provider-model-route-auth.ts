@@ -152,8 +152,8 @@ export type SavedSubscription = {
   authRequirement: ProviderModelRouteAuthRequirement;
 };
 
-function preferSavedSubscription<T extends { source: ProviderModelAuthProfileSource }>(
-  attempts: T[],
+function preferSavedSubscription(
+  attempts: Array<{ source: ProviderModelAuthProfileSource }>,
   saved: SavedSubscription | undefined,
 ): ProviderModelAuthProfileSource | undefined {
   if (!saved || attempts[0]?.source.mode !== "api_key") {
