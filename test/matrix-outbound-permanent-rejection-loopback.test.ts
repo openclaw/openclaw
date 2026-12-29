@@ -287,6 +287,12 @@ it.each([
             settlementFailure.mockRejectedValueOnce(new Error("Injected settlement write failure"));
           }
           await drain();
+          const fixture = recoveryFixture;
+          const freshPlanRetained =
+            mode === "wire" ? await instance.run(() => fixture.planExists(first)) : undefined;
+          if (mode === "wire") {
+            expect(freshPlanRetained).toBe(false);
+          }
           const retainedPlan = savedPlan;
           const planRetainedBeforeRetry = retainedPlan
             ? await instance.run(() => retainedPlan.planExists())
@@ -355,7 +361,6 @@ it.each([
           let replacementClientRecovery: unknown;
           fault = mode === "saved-client-replaced";
           if (mode === "saved-client-replaced") {
-            const fixture = recoveryFixture;
             await instance.run(() => fixture.stop());
           }
           await drain();
@@ -413,6 +418,9 @@ it.each([
               wirePaths.filter((route) => route.endsWith("/" + retainedPlan.transactionId)),
             ).toHaveLength(1);
           }
+          if (mode === "wire") {
+            expect(await instance.run(() => fixture.planExists(first))).toBe(false);
+          }
           expect(wireStatuses).toHaveLength(sends);
           console.info(
             "matrix-recovery-proof " +
@@ -424,6 +432,7 @@ it.each([
                 uploads,
                 afterInitial,
                 planRetainedBeforeRetry,
+                freshPlanRetained,
                 afterReopen: {
                   first: getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, first, stateDir),
                   later: getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, later, stateDir),

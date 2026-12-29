@@ -285,7 +285,9 @@ async function settleQueuedFailure(
     const settlement: DeliveryFailureSettlement = params.entry.settlement ?? {
       error: params.error,
       ...(params.terminals ? { terminals: params.terminals } : {}),
-      ...(unknownSend ? { unknownSendCleanup: true as const } : {}),
+      ...(unknownSend || params.rejectionError !== undefined
+        ? { unknownSendCleanup: true as const }
+        : {}),
       ...(params.rejectionError !== undefined
         ? { outcome: "failed" as const, rejectionError: params.rejectionError }
         : { outcome: unknownSend ? ("unknown" as const) : ("failed" as const) }),
