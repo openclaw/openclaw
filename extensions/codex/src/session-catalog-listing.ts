@@ -7,7 +7,6 @@ import type { CodexAppServerBindingStore } from "./app-server/session-binding.js
 import type { CodexCatalogHome } from "./session-catalog-homes.js";
 import {
   CatalogParamsError,
-  codexCatalogNodeInvokeTimeoutMs,
   CODEX_APP_SERVER_THREADS_CAPABILITY,
   CODEX_APP_SERVER_THREADS_LIST_COMMAND,
   CODEX_APP_SERVER_THREAD_TURNS_LIST_COMMAND,
@@ -30,6 +29,7 @@ import {
   createCodexTerminalNodeHostCommand,
   createCodexTerminalStartNodeHostCommand,
 } from "./session-catalog-terminal.js";
+import { codexCatalogNodeInvokeTimeoutMs } from "./session-catalog-timeouts.js";
 import type { readCodexCatalogTranscriptPage } from "./session-catalog-transcript.js";
 import type {
   CodexSessionCatalogControl,

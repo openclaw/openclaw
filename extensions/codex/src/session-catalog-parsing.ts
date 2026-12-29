@@ -1,11 +1,9 @@
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   asFiniteNumber,
   isRecord,
   truncateUtf16Safe,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { sanitizeTerminalText } from "openclaw/plugin-sdk/terminal-safe-text";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { CodexThreadTurnsListResponse } from "./app-server/protocol.js";
 import {
   CODEX_INTERACTIVE_CUSTOM_THREAD_SOURCES,
@@ -28,11 +26,6 @@ export const CODEX_APP_SERVER_THREAD_TURNS_LIST_COMMAND = "codex.appServer.threa
 export const CODEX_CATALOG_TRANSCRIPT_READ_COMMAND = "codex.sessionCatalog.transcript.read.v1";
 export const CODEX_LOCAL_SESSION_HOST_ID = "gateway:local";
 export const CODEX_SESSION_CATALOG_MAX_PAGE_LIMIT = 100;
-export const NODE_INVOKE_TIMEOUT_MS = 65_000;
-export function codexCatalogNodeInvokeTimeoutMs(config?: OpenClawConfig): number {
-  return resolveTimeoutMs("plugin.codex.catalog.node-invoke", NODE_INVOKE_TIMEOUT_MS, config);
-}
-
 const MAX_SEARCH_LENGTH = 500;
 export const MAX_CURSOR_LENGTH = 4096;
 const MAX_CURSOR_COUNT = 100;

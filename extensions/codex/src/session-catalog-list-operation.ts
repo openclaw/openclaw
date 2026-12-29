@@ -17,7 +17,6 @@ import {
   startCodexCatalogListTiming,
 } from "./session-catalog-diagnostics.js";
 import type { CodexCatalogHome } from "./session-catalog-homes.js";
-import { codexCatalogHostResponseTimeoutMs } from "./session-catalog-limits.js";
 import type { CatalogNode } from "./session-catalog-node-continue.js";
 import {
   CodexCatalogNodeSnapshots,
@@ -31,6 +30,7 @@ import {
   readGatewayParams,
 } from "./session-catalog-parsing.js";
 import { codexNodeTerminalCapability } from "./session-catalog-terminal.js";
+import { codexCatalogHostResponseTimeoutMs } from "./session-catalog-timeouts.js";
 import type {
   CodexSessionCatalogControlFactory,
   CodexSessionCatalogHost,

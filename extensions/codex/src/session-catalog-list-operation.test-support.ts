@@ -36,9 +36,14 @@ export function observe<T>(promise: Promise<T>) {
   return { state, done };
 }
 
-export async function fixture(homeCount = 1, pluginConfig?: unknown) {
+export async function fixture(
+  homeCount = 1,
+  pluginConfig?: unknown,
+  timeouts?: Record<string, number>,
+) {
   const { runtime } = createRuntime();
-  const base = catalogFactory({ getRuntimeConfig: () => config });
+  const runtimeConfig = timeouts ? { ...config, timeouts } : config;
+  const base = catalogFactory({ getRuntimeConfig: () => runtimeConfig });
   const primary = (await base.homesForAgent("main"))[0]!;
   const homes = Array.from({ length: homeCount }, (_, index) => ({
     ...primary,
@@ -66,6 +71,7 @@ export async function fixture(homeCount = 1, pluginConfig?: unknown) {
     },
     runtime,
     startupConfig: config,
+    getRuntimeConfig: () => runtimeConfig,
     bindingStore,
     getPluginConfig: () => pluginConfig,
   });

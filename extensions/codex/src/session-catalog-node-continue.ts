@@ -15,7 +15,6 @@ import {
   CODEX_CLI_SESSION_SOURCE_CAPABILITY,
   CODEX_CLI_SESSION_SOURCE_UPGRADE_MESSAGE,
 } from "./node-cli-sessions.js";
-import { codexCatalogHostResponseTimeoutMs } from "./session-catalog-limits.js";
 import {
   createOrReuseNodeAdoptedSession,
   finalizeNodeAdoptedSession,
@@ -31,7 +30,6 @@ import { lookupNodeCodexCatalogRecord } from "./session-catalog-node-lookup.js";
 import {
   catalogError,
   CatalogParamsError,
-  codexCatalogNodeInvokeTimeoutMs,
   CODEX_APP_SERVER_THREADS_LIST_COMMAND,
   CODEX_APP_SERVER_THREAD_TURNS_LIST_COMMAND,
   MAX_SESSION_ID_LENGTH,
@@ -43,6 +41,10 @@ import {
   parseTranscriptPage,
   unwrapNodeInvokePayload,
 } from "./session-catalog-parsing.js";
+import {
+  codexCatalogHostResponseTimeoutMs,
+  codexCatalogNodeInvokeTimeoutMs,
+} from "./session-catalog-timeouts.js";
 import type {
   CodexSessionCatalogHost,
   CodexSessionCatalogParams,

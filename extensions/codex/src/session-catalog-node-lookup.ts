@@ -4,12 +4,12 @@ import { withTimeout } from "./app-server/timeout.js";
 import { rememberCodexCatalogCursor } from "./session-catalog-limits.js";
 import {
   CatalogParamsError,
-  codexCatalogNodeInvokeTimeoutMs,
   CODEX_APP_SERVER_THREADS_LIST_COMMAND,
   CODEX_SESSION_CATALOG_MAX_PAGE_LIMIT,
   unwrapNodeInvokePayload,
   parseCatalogPage,
 } from "./session-catalog-parsing.js";
+import { codexCatalogNodeInvokeTimeoutMs } from "./session-catalog-timeouts.js";
 import type { CodexSessionCatalogSession } from "./session-catalog-types.js";
 
 export async function lookupNodeCodexCatalogRecord(params: {
