@@ -998,6 +998,35 @@ it("requires an existing approval for repair and retest and never grants from ei
   });
 });
 
+it("reports a failed desktop test when the verified provider cannot start a permitted action", async () => {
+  const config = {
+    ...vision,
+    tools: {
+      gatewayPolicy: { allow: ["computer"], actions: { computer: ["get_window_state", "key"] } },
+    },
+  };
+  await fixture(config, async ({ check, read }) => {
+    check.mockResolvedValue(checked);
+    const onTest = vi.fn();
+    await setupGatewayDesktop({
+      config,
+      configPath: resolveConfigPath(),
+      manage: true,
+      action: "setup",
+      onTest,
+      prompter: createWizardPrompter({}, { selectValues: ["allow"] }),
+    });
+    expect(check).toHaveBeenCalledOnce();
+    expect(onTest).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+      outcome: "failed",
+      step: "policy",
+      atMs: expect.any(Number),
+    });
+    expect(await read()).toEqual(config);
+    expect(await hasStoredComputerConsent(resolveConfigPath())).toBe(false);
+  });
+});
+
 it("returns only the failed permission and safe guidance to a desktop wizard", async () => {
   const config = { agents: { ...vision.agents, entries: { main: {} } } };
   await fixture(config, async ({ read, check }) => {

@@ -451,6 +451,32 @@ describe("Gateway computer service", () => {
     }
   });
 
+  it("offers Windows retesting without probing identity or asking for a second approval", async () => {
+    const { resolveConfigPath } = await import("../../config/paths.js");
+    selectInteractive();
+    const platform = mockProcessPlatform("win32");
+    using capture = vi.spyOn(consent, "captureComputerConsent");
+    try {
+      const status = async () =>
+        (await f.service.status({ probe: false, includeDesktop: true })).desktop;
+      expect(await status()).toMatchObject({
+        selection: "on",
+        approval: "unknown",
+        actions: ["test", "off"],
+      });
+      f.service.desktopTests.record(f.config, resolveConfigPath(), {
+        outcome: "failed",
+        step: "approval",
+        atMs: 42,
+      });
+      expect(await status()).toMatchObject({ approval: "missing", actions: ["setup", "off"] });
+      expect(capture).not.toHaveBeenCalled();
+      expect(startHost).not.toHaveBeenCalled();
+    } finally {
+      platform.mockRestore();
+    }
+  });
+
   it("keeps the Gateway profile in desktop recovery commands", async () => {
     await withEnvAsync(
       { OPENCLAW_PROFILE: "example", OPENCLAW_CONTAINER_HINT: undefined },

@@ -88,13 +88,16 @@ export async function readDesktopSetupStatus(
     signal?.throwIfAborted();
   }
   const lastTest = facts.read(config, path);
+  if (approval === "unknown" && lastTest?.outcome === "failed" && lastTest.step === "approval") {
+    approval = "missing";
+  }
   const ids: DesktopPermissionId[] = ["accessibility", "screenRecording", "eventPosting"];
   const actions: GatewayDesktopStatus["actions"] = [];
   const writable = !resolveIsConfigReadOnly() && !manual && config.gateway?.mode !== "remote";
   if (route !== "managed" && !manual && config.gateway?.mode !== "remote") {
-    if (approval === "valid" && enabled) {
+    if (selection === "on" && approval !== "missing" && enabled) {
       actions.push("test");
-      if (process.platform === "darwin" && writable) {
+      if (process.platform === "darwin" && writable && approval === "valid") {
         actions.push("repair");
       }
     } else if (writable) {
@@ -114,7 +117,11 @@ export async function readDesktopSetupStatus(
     selection,
     approval,
     availability:
-      target === "none" || (target === "interactive" && (!enabled || approval === "missing"))
+      target === "none" ||
+      (target === "interactive" &&
+        (!enabled ||
+          approval === "missing" ||
+          (lastTest?.outcome === "failed" && lastTest.step === "policy")))
         ? "unavailable"
         : ready && target === "interactive" && approval === "valid"
           ? "available"

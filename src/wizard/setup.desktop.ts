@@ -454,6 +454,7 @@ export async function setupGatewayDesktop(params: {
     ]) ||
     !(await gatewayAllowsComputer(current))
   ) {
+    params.onTest?.(current, { outcome: "failed", step: "policy", atMs: Date.now() });
     await prompter.note(policyDenied, title);
     return config;
   }
@@ -484,6 +485,8 @@ export async function setupGatewayDesktop(params: {
     const { captureComputerConsent } = await import("../gateway/desktop/computer-consent.js");
     const read = await captureComputerConsent(selection, params.configPath);
     if (!read || !(await read(effects.signal))) {
+      effects.assertCurrent();
+      params.onTest?.(current, { outcome: "failed", step: "approval", atMs: Date.now() });
       throw new Error("Desktop approval required");
     }
     effects.assertCurrent();
@@ -569,7 +572,7 @@ export async function setupGatewayDesktop(params: {
     effects.assertCurrent();
     if (!failure && binding && checked) {
       if (!(await gatewayAllowsComputer(current, checked))) {
-        params.onTest?.(current, { outcome: "passed", atMs: Date.now() });
+        params.onTest?.(current, { outcome: "failed", step: "policy", atMs: Date.now() });
         await prompter.note(
           params.action
             ? "No permitted action can start desktop control. Review the Gateway tool policy. No new approval was saved."
