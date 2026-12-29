@@ -436,7 +436,7 @@ export function getAdmittedRunOperatorProfileId(
   return readAdmittedRunOperatorAuthority(context)?.profileId;
 }
 
-export class InactiveAdmittedRunError extends Error {
+class InactiveAdmittedRunError extends Error {
   constructor(
     options?: ErrorOptions,
     message = "This agent run is no longer active. Start a new turn to retry.",

@@ -18,7 +18,6 @@ import * as providerRuntime from "../plugins/provider-runtime.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
 import { attachSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { InactiveAdmittedRunError } from "./admitted-run-context.js";
 import { readObservedPromptCacheTtlMs } from "./embedded-agent-runner/cache-ttl.js";
 import { makeResponsesModel } from "./openai-transport-stream.test-harness.js";
 import { readsForeignIdleSummary } from "./prompt-cache-idle-compaction.js";
@@ -1243,15 +1242,14 @@ describe("keep-warm eligibility", () => {
   });
 
   // A prewarm refused before sending contacted no provider, so it pauses nobody else.
-  const inactiveRun = new InactiveAdmittedRunError();
+  const inactiveRun = "This agent run is no longer active. Start a new turn to retry.";
   it.each([
     ["refused before sending", "Cache prewarm is not available with budget thinking.", false, []],
     ["retargeted locally", "Cache prewarm is not available with a changed model route.", false, []],
-    ["failed at the provider", "429 rate limited", true, []],
-    ["rate limited during preparation", "429 rate limited", true, ["runner_entered"]],
-    ["retired locally", inactiveRun, false, ["runner_entered", "attempt_dispatch"]],
-    ["matching provider text", inactiveRun.message, true, ["runner_entered", "attempt_dispatch"]],
-    ["without progress information", inactiveRun, true, []],
+    ["failed at the provider", "429 rate limited", true, ["model_call_started"]],
+    ["rate limited during preparation", "429 rate limited", false, ["runner_entered"]],
+    ["failed before a model call", inactiveRun, false, ["runner_entered", "attempt_dispatch"]],
+    ["failed before the runner started", inactiveRun, false, []],
     [
       "after a model call",
       inactiveRun,
@@ -1268,13 +1266,70 @@ describe("keep-warm eligibility", () => {
           for (const phase of phases) {
             params.onExecutionPhase?.({ phase });
           }
-          const error = typeof failure === "string" ? new Error(failure) : failure;
-          return settle({ ok: false, error, cancelled: false });
+          return settle({ ok: false, error: new Error(failure), cancelled: false });
         });
 
         await runPromptCacheKeepWarm(new AbortController().signal);
         expect(promptCacheKeepWarmState.providerBackoffUntil.has("openai")).toBe(backsOff);
       });
+    },
+  );
+
+  it.each(["without a pinned prompt", "reset while its ping is prepared"] as const)(
+    "keeps pinging other chats after a chat %s fails before sending",
+    async (label) => {
+      await withWarmSession(
+        "keep-warm-local-failure",
+        async ({ seed, storePath, workspaceDir }) => {
+          const failing = `failing-${++sharedCase}`;
+          const healthy = `healthy-${sharedCase}`;
+          const failingKey = `agent:main:dashboard:${failing}`;
+          await seed(failing);
+          await seed(healthy);
+          await mockWorker(workspaceDir);
+          const real = sessionForkRun.runSessionFork;
+          const failures: string[] = [];
+          const pinged: string[] = [];
+          const phases: string[] = [];
+          vi.spyOn(sessionForkRun, "runSessionFork").mockImplementation(async (params, settle) => {
+            if (params.source.sessionKey !== failingKey) {
+              pinged.push(params.source.sessionKey);
+              return settle(forkSuccess());
+            }
+            if (label.startsWith("reset")) {
+              await upsertSessionEntryCore(
+                { agentId: "main", sessionKey: failingKey, storePath },
+                { sessionId: `${failing}-after-reset` },
+              );
+            }
+            return real(
+              {
+                ...params,
+                onExecutionPhase: (info) => {
+                  phases.push(info.phase);
+                  params.onExecutionPhase?.(info);
+                },
+              },
+              async (outcome) => {
+                if (!outcome.ok) {
+                  failures.push(String(outcome.error));
+                }
+                return settle(outcome);
+              },
+            );
+          });
+
+          await runPromptCacheKeepWarm(new AbortController().signal);
+          expect(phases).toEqual([]);
+          expect(failures).toEqual([
+            expect.stringMatching(
+              label.startsWith("reset") ? /deleted or replaced/u : /pinned prompt/u,
+            ),
+          ]);
+          expect(promptCacheKeepWarmState.providerBackoffUntil.has("openai")).toBe(false);
+          expect(pinged).toEqual([`agent:main:dashboard:${healthy}`]);
+        },
+      );
     },
   );
 

@@ -54,7 +54,6 @@ import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { isSteeredTurnInput } from "../sessions/user-turn-transcript.metadata.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
-import { InactiveAdmittedRunError } from "./admitted-run-context.js";
 import { buildCoreCompactionInstructions } from "./agent-hooks/compaction-instructions.js";
 import { createPreparedEmbeddedAgentSettingsManager } from "./agent-project-settings.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "./agent-scope-config.js";
@@ -740,12 +739,10 @@ function guardWarmRequest(
   kind: "keep-warm" | "idle summary",
   onRequest?: () => void,
 ) {
-  let entered = false;
   let started = false;
   let expired = false;
   return {
     onExecutionPhase: ({ phase, firstModelCallStarted }: EmbeddedAgentExecutionPhaseInfo) => {
-      entered ||= phase === "runner_entered";
       if (phase === "model_call_started" || firstModelCallStarted === true) {
         started = true;
         onRequest?.();
@@ -770,11 +767,8 @@ function guardWarmRequest(
       }
     },
     failure(outcome: Extract<SlotOutcome, { ok: false }>) {
-      // A provider can return the same text. Require the local admission error
-      // and positive evidence that the runner entered before the first call.
-      const retired = entered && !started && outcome.error instanceof InactiveAdmittedRunError;
       const sent = started && !(outcome.error instanceof AgentHarnessModelRequestPolicyError);
-      return { ...outcome, cancelled: outcome.cancelled || expired || retired, sent };
+      return { ...outcome, cancelled: outcome.cancelled || expired, sent };
     },
   };
 }
@@ -1321,11 +1315,7 @@ async function processCandidate(
       return undefined;
     }
     if (!outcome.cancelled) {
-      if (outcome.stalled) {
-        state.earlyPausedUntil.set(earlyPauseKey(session), Date.now() + PROVIDER_BACKOFF_MS);
-      } else {
-        state.providerBackoffUntil.set(series.route.provider, Date.now() + PROVIDER_BACKOFF_MS);
-      }
+      pauseAfterFailure(outcome, session, series.route.provider);
       log.warn(
         `Prompt cache keep-warm failed for ${candidate.sessionKey}: ${formatErrorMessage(outcome.error)}`,
       );
@@ -1461,6 +1451,22 @@ async function recordCacheTouch(
 const earlyPauseKey = (session: NonNullable<Awaited<ReturnType<typeof readCandidateSession>>>) =>
   `${session.key}\0${session.entry.lifecycleRevision ?? ""}`;
 
+function pauseAfterFailure(
+  outcome: Extract<SlotOutcome, { ok: false }>,
+  session: Parameters<typeof earlyPauseKey>[0],
+  provider: string,
+) {
+  const retryAt = Date.now() + PROVIDER_BACKOFF_MS;
+  if (
+    outcome.stalled ||
+    (outcome.sent && isLikelyContextOverflowError(formatErrorMessage(outcome.error)))
+  ) {
+    state.earlyPausedUntil.set(earlyPauseKey(session), retryAt);
+  } else if (outcome.sent) {
+    state.providerBackoffUntil.set(provider, retryAt);
+  }
+}
+
 function trackIdleSummary(key: string) {
   const { promise: done, resolve } = Promise.withResolvers<void>();
   const cancelled = new AbortController();
@@ -1545,15 +1551,7 @@ async function writeEarlySummary(
   });
   if (!outcome.ok) {
     if (!outcome.cancelled) {
-      const retryAt = Date.now() + PROVIDER_BACKOFF_MS;
-      if (
-        outcome.stalled ||
-        (outcome.sent && isLikelyContextOverflowError(formatErrorMessage(outcome.error)))
-      ) {
-        state.earlyPausedUntil.set(earlyPauseKey(session), retryAt);
-      } else if (outcome.sent) {
-        state.providerBackoffUntil.set(series.route.provider, retryAt);
-      }
+      pauseAfterFailure(outcome, session, series.route.provider);
       log.warn(
         `Early compaction summary failed for ${redactIdentifier(candidate.sessionKey)}: ${formatErrorMessage(outcome.error)}`,
       );
