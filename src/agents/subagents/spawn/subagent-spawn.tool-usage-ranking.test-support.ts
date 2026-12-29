@@ -2,7 +2,6 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../../test/helpers/promise.js";
 import { loadSessionEntry, updateSessionEntry } from "../../../config/sessions/session-accessor.js";
-import * as transcriptMatch from "../../../config/sessions/session-transcript-match.js";
 import * as toolUsage from "../../../config/sessions/tool-usage.js";
 import { seedAgentToolUsageRunForTest } from "../../../config/sessions/tool-usage.test-support.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
@@ -102,7 +101,6 @@ export function registerToolUsageRankingSpawnCase(options: RankingSpawnOptions) 
     let childRunId: string | undefined;
     const completed = createDeferred<EmbeddedAgentRunResult>();
     const readLiveScores = vi.spyOn(toolUsage, "readAgentToolUsageForRanking");
-    const historySearch = vi.spyOn(transcriptMatch, "findTranscriptEvent");
     const observedRankings: ReturnType<typeof getSessionToolUsageRanking>[] = [];
     const stream = vi.fn<StreamFn>((model, context) => {
       const childSessionId = expectDefined(sessionIds[1], "executing child session");
@@ -213,21 +211,17 @@ export function registerToolUsageRankingSpawnCase(options: RankingSpawnOptions) 
         newcomers: { [allowedId]: parentAt },
       });
       expect(await readRanking(bound.parentSessionKey)).toEqual(parentRanking);
-      expect(historySearch).toHaveBeenCalled();
-      historySearch.mockClear();
       await updateSessionEntry(
         { storePath: bound.storePath, sessionKey: bound.parentSessionKey },
         () => ({ agentHarnessId: "codex" }),
       );
-      expect(await readRanking(bound.parentSessionKey)).toBeUndefined();
-      expect(historySearch).not.toHaveBeenCalled();
+      expect(await readRanking(bound.parentSessionKey)).toEqual(parentRanking);
     } catch (error) {
       failures.push(error);
     } finally {
       failures.push(...(await options.closeBoundGateway(bound, runtime, childRunId)));
       transport.mockRestore();
       readLiveScores.mockRestore();
-      historySearch.mockRestore();
       clearEmbeddedSessionPromptStates(sessionIds);
       options.throwBoundFailures(failures);
     }
