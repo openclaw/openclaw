@@ -265,7 +265,6 @@ class ReconnectLaunch:
             return self.page.replace(b"__PAGE__", str(self.page_number).encode())
 
     def verify_page(self, payload, connected):
-        # A reload must earn its own pass, but cannot clear a failed launch.
         outcome = self.result
         if outcome is None or outcome["passed"]:
             outcome = verify_reconnect(self, payload, connected)
@@ -446,6 +445,7 @@ def drive(binary, source, credential, label, artifacts):
         "passed": False,
         "phases": [],
     }
+    latest = None
     try:
         for phase in ("initial", "rotated"):
             # Keep HOME, config and WebKit data across launches. Only the
@@ -506,21 +506,32 @@ def drive(binary, source, credential, label, artifacts):
             if final is None:
                 raise SmokeFailure("Cannot read saved config after native shutdown")
             captured["config_after_shutdown"] = final
-            if not latest["passed"]:
-                raise SmokeFailure(latest["code"])
             if not all(final.values()):
                 raise SmokeFailure("Saved config changed during native shutdown")
+            if not latest["passed"]:
+                raise SmokeFailure(latest["code"])
         report["passed"] = True
-        print("PASS: native saved reconnect retains SecretRef and follows rotation", flush=True)
     except SmokeFailure as error:
-        report["failure"] = str(error)
+        primary = latest["code"] if latest and not latest["passed"] else str(error)
+        report["failure"] = primary
+        if primary != str(error):
+            report["secondary_failure"] = str(error)
+            raise SmokeFailure(primary) from error
         raise
     finally:
-        (artifacts / f"{stem}.json").write_text(json.dumps(report, indent=2) + "\n")
-        fixture.shutdown()
-        fixture.server_close()
-        server.join(timeout=5)
-        Atspi.exit()
+        try:
+            (artifacts / f"{stem}.json").write_text(json.dumps(report, indent=2) + "\n")
+        except OSError as error:
+            message = "Cannot save the reconnect report. Check the artifact directory."
+            if "failure" not in report:
+                raise SmokeFailure(message) from error
+            print(message, file=sys.stderr)
+        finally:
+            fixture.shutdown()
+            fixture.server_close()
+            server.join(timeout=5)
+            Atspi.exit()
+    print("PASS: native saved reconnect retains SecretRef and follows rotation", flush=True)
 
 
 def interrupted(signum, _frame):
@@ -596,6 +607,8 @@ def main():
                 code = worker.wait(timeout=150)
             except subprocess.TimeoutExpired as error:
                 raise SmokeFailure("Native reconnect driver exceeded 150 seconds") from error
+            if code == 1:
+                sys.exit(code)
             if code:
                 raise SmokeFailure(f"Native reconnect driver exited with {code}")
         finally:
