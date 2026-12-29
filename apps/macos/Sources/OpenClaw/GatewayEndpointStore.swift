@@ -103,7 +103,12 @@ actor GatewayEndpointStore {
         let remoteRouteIfRunning: @Sendable () async -> RemoteTunnelManager.Route?
         let remoteRouteIsCurrent: @Sendable (RemoteTunnelManager.Route) async -> Bool
         let canStartRemoteTunnel: @Sendable () -> Bool
-        let ensureRemoteTunnel: @Sendable () async throws -> RemoteTunnelManager.Route
+        let ensureRemoteTunnel: @Sendable (@escaping @Sendable () async -> Bool) async throws -> RemoteTunnelManager
+            .Route
+        var stopRemoteTunnel: @Sendable (@escaping @Sendable () async -> Bool) async -> Void = {
+            await RemoteTunnelManager.shared.stopAll(ifCurrent: $0)
+        }
+
         let liveSourceIsCurrent: @Sendable (SourceSnapshot) async -> Bool
         let sourceSnapshot: @Sendable () async throws -> SourceSnapshot
 
@@ -115,7 +120,7 @@ actor GatewayEndpointStore {
             remoteRouteIfRunning: { await RemoteTunnelManager.shared.controlTunnelRouteIfRunning() },
             remoteRouteIsCurrent: { await RemoteTunnelManager.shared.isCurrentRoute($0) },
             canStartRemoteTunnel: { GatewayEndpointStore.primaryAppLaunchAdmitted.withValue { $0 } },
-            ensureRemoteTunnel: { try await RemoteTunnelManager.shared.ensureControlTunnelRoute() },
+            ensureRemoteTunnel: { try await RemoteTunnelManager.shared.ensureControlTunnelRoute(ifCurrent: $0) },
             liveSourceIsCurrent: { source in
                 await MainActor.run {
                     let currentTailnetIP: String? = if source.mode == .local,
@@ -595,6 +600,22 @@ actor GatewayEndpointStore {
         }
     }
 
+    func recoverRemoteControlTunnel(expectedSource: SourceSnapshot) async throws {
+        let source = try await self.currentSourceSnapshot()
+        guard source.mode == .remote, expectedSource.hasSameConnectionIdentity(as: source) else {
+            throw CancellationError()
+        }
+        let generation = self.adoptSource(source)
+        guard await self.sourceIsCurrent(source, generation: generation) else { throw CancellationError() }
+        guard source.remoteTransport == .ssh else { return }
+        let admittedRevision = self.routeRevision
+        await self.deps.stopRemoteTunnel {
+            await self.sourceIsCurrent(source, generation: generation) && self.routeRevision == admittedRevision
+        }
+        guard await self.sourceIsCurrent(source, generation: generation) else { throw CancellationError() }
+        _ = try await self.ensureRemoteEndpoint(source: source, generation: generation)
+    }
+
     /// Explicit action: ensure the remote control tunnel is established and publish the resolved endpoint.
     func ensureRemoteControlTunnel() async throws -> UInt16 {
         guard let context = await refreshIfCurrent() else { throw CancellationError() }
@@ -752,7 +773,9 @@ actor GatewayEndpointStore {
                 guard self.remoteEnsure?.token == token,
                       await self.sourceIsCurrent(source, generation: generation)
                 else { throw CancellationError() }
-                let route = try await self.deps.ensureRemoteTunnel()
+                let route = try await self.deps.ensureRemoteTunnel {
+                    await self.sourceIsCurrent(source, generation: generation)
+                }
                 try Task.checkCancellation()
                 let routeIsCurrent = await self.deps.remoteRouteIsCurrent(route)
                 guard await self.sourceIsCurrent(source, generation: generation),

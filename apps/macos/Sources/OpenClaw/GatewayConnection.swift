@@ -172,6 +172,11 @@ actor GatewayConnection: Observable {
         }
     }
 
+    struct ReadOnlyPreflight: Sendable {
+        let route: Route
+        let source: GatewayEndpointStore.SourceSnapshot?
+    }
+
     /// One connected Gateway server, not merely an endpoint configuration.
     /// A reconnect at the same URL creates a different lease.
     struct ServerLease: Sendable, Hashable {
@@ -289,8 +294,7 @@ actor GatewayConnection: Observable {
         var mode: @Sendable () async -> AppState.ConnectionMode
         var activateLocal: @Sendable () async -> Void
         var fallbackToTailnet: @Sendable (URL) async -> EndpointSnapshot?
-        var stopRemoteTunnels: @Sendable () async -> Void
-        var ensureRemoteTunnel: @Sendable () async throws -> Void
+        var recoverRemoteTunnel: @Sendable (GatewayEndpointStore.SourceSnapshot?) async throws -> Void
 
         static let live = Self(
             mode: { await MainActor.run { AppStateStore.shared.connectionMode } },
@@ -298,8 +302,10 @@ actor GatewayConnection: Observable {
                 GatewayProcessManager.shared.setActive(true, source: .recovery)
             } },
             fallbackToTailnet: { await GatewayEndpointStore.shared.maybeFallbackToTailnet(from: $0) },
-            stopRemoteTunnels: { await RemoteTunnelManager.shared.stopAll() },
-            ensureRemoteTunnel: { _ = try await GatewayEndpointStore.shared.ensureRemoteControlTunnel() })
+            recoverRemoteTunnel: { source in
+                guard let source else { throw CancellationError() }
+                try await GatewayEndpointStore.shared.recoverRemoteControlTunnel(expectedSource: source)
+            })
     }
 
     private let sharedEndpointRecovery: SharedEndpointRecovery
@@ -516,7 +522,9 @@ actor GatewayConnection: Observable {
             timeoutMs: timeoutMs,
             retryTransportFailures: retryTransportFailures,
             retryRejectedConnection: retryRejectedConnection,
-            preflightRoute: preflightRoute,
+            preflight: preflightRoute.map {
+                ReadOnlyPreflight(route: $0, source: self.configuredConnection?.endpoint.sourceSelection)
+            },
             recoveredRoute: nil)
     }
 
@@ -557,14 +565,17 @@ actor GatewayConnection: Observable {
         timeoutMs: Double?,
         retryTransportFailures: Bool,
         retryRejectedConnection: Bool,
-        preflightRoute: Route?,
+        preflight: ReadOnlyPreflight?,
         recoveredRoute: ((Route) -> Void)?) async throws -> Data
     {
         let shutdownGeneration = shutdownGeneration
         let endpoint = try await currentEndpoint()
-        if let preflightRoute {
+        if let preflight {
             try self.requireCurrentPreflightRoute(
-                preflightRoute, endpoint: endpoint, shutdownGeneration: shutdownGeneration)
+                preflight.route,
+                endpoint: endpoint,
+                shutdownGeneration: shutdownGeneration,
+                admittedSource: preflight.source)
         }
         let cfg = endpoint.config
         let capturesLease = recoveredRoute != nil
@@ -595,7 +606,10 @@ actor GatewayConnection: Observable {
             if await client.rejectedCredentialsAreFinal { throw error }
             if let tlsError = error as? GatewayTLSValidationError,
                let replacement = try await self.renewLearnedPin(
-                   after: tlsError.failure, route: route, shutdownGeneration: shutdownGeneration)
+                   after: tlsError.failure,
+                   route: route,
+                   shutdownGeneration: shutdownGeneration,
+                   admittedSource: endpoint.sourceSelection)
             {
                 // The typed handshake failure precedes dispatch. Retry it once;
                 // never recursively discover a different endpoint or repair again.
@@ -668,13 +682,12 @@ actor GatewayConnection: Observable {
                 guard nsError.domain == URLError.errorDomain else { throw error }
 
                 var lastError: Error = error
-                await self.sharedEndpointRecovery.stopRemoteTunnels()
-                try requireCurrentShutdownGeneration(shutdownGeneration)
                 do {
-                    try await self.sharedEndpointRecovery.ensureRemoteTunnel()
+                    try await self.sharedEndpointRecovery.recoverRemoteTunnel(endpoint.sourceSelection)
                     try requireCurrentShutdownGeneration(shutdownGeneration)
                 } catch {
                     try requireCurrentShutdownGeneration(shutdownGeneration)
+                    if error is CancellationError { throw error }
                     lastError = error
                 }
 
@@ -706,14 +719,23 @@ actor GatewayConnection: Observable {
     private func renewLearnedPin(
         after failure: GatewayTLSValidationFailure,
         route: Route,
-        shutdownGeneration: UInt64) async throws -> GatewayChannelActor?
+        shutdownGeneration: UInt64,
+        admittedSource: GatewayEndpointStore.SourceSnapshot?) async throws -> GatewayChannelActor?
     {
         let current = try await self.currentEndpoint()
-        try self.requireCurrentPreflightRoute(route, endpoint: current, shutdownGeneration: shutdownGeneration)
+        try self.requireCurrentPreflightRoute(
+            route,
+            endpoint: current,
+            shutdownGeneration: shutdownGeneration,
+            admittedSource: admittedSource)
         guard GatewayTLSRepairCoordinator.repairOnCurrentExecutor(route: route.tls, url: route.url, failure: failure)
         else { return nil }
         let refreshed = try await self.currentEndpoint()
-        try self.requireCurrentPreflightRoute(route, endpoint: refreshed, shutdownGeneration: shutdownGeneration)
+        try self.requireCurrentPreflightRoute(
+            route,
+            endpoint: refreshed,
+            shutdownGeneration: shutdownGeneration,
+            admittedSource: admittedSource)
         return try await self.configure(endpoint: refreshed, shutdownGeneration: shutdownGeneration)
     }
 
@@ -729,31 +751,41 @@ actor GatewayConnection: Observable {
             generation: routeGeneration,
             activationBindingKey: connection.activationBindingKey)
         guard let replacement = try? await self.renewLearnedPin(
-            after: error.failure, route: route, shutdownGeneration: connection.shutdownGeneration)
+            after: error.failure,
+            route: route,
+            shutdownGeneration: connection.shutdownGeneration,
+            admittedSource: connection.endpoint.sourceSelection)
         else { return }
         // Retiring the old channel cancels the task that reported this failure.
         Task { try? await replacement.connect() }
     }
 
-    /// Learned-pin renewal can be shared with another connection. Only that TLS
-    /// metadata may change; the configured client, credentials and route owner stay fixed.
+    /// Read-only preflight retains the admitted source across transport retirement.
+    /// Connected routes and mutations remain bound to their physical route.
     private func requireCurrentPreflightRoute(
         _ route: Route,
         endpoint: EndpointSnapshot,
-        shutdownGeneration: UInt64) throws
+        shutdownGeneration: UInt64,
+        admittedSource: GatewayEndpointStore.SourceSnapshot?) throws
     {
         try self.requireCurrentShutdownGeneration(shutdownGeneration)
         try Task.checkCancellation()
-        guard let configuredConnection,
-              route.matches(configuredConnection.endpoint),
-              configuredConnection.endpoint.hasSameSourceSelection(as: endpoint),
-              route.generation == self.routeGeneration,
-              route.matches(config: endpoint.config),
-              route.authority == endpoint.routeAuthority,
+        guard route.token == endpoint.config.token,
+              route.password == endpoint.config.password,
               route.deviceAuthGatewayID == endpoint.deviceAuthGatewayID,
               route.browserSession == endpoint.browserSession,
               GatewayTLSRoute.hasSameTrustPolicy(route.tls, endpoint.tls)
         else { throw CancellationError() }
+        if let admittedSource, let source = endpoint.sourceSelection {
+            guard admittedSource.hasSameConnectionIdentity(as: source) else { throw CancellationError() }
+            return
+        }
+        guard let configuredConnection,
+              route.matches(config: endpoint.config),
+              route.authority == endpoint.routeAuthority,
+              route.matches(configuredConnection.endpoint),
+              configuredConnection.endpoint.hasSameSourceSelection(as: endpoint),
+              route.generation == self.routeGeneration else { throw CancellationError() }
     }
 
     private func retryRequest<T: Sendable>(
@@ -966,15 +998,21 @@ extension GatewayConnection {
     }
 
     func captureRequiredRoute() async throws -> Route {
+        try await self.captureReadOnlyPreflight().route
+    }
+
+    func captureReadOnlyPreflight() async throws -> ReadOnlyPreflight {
         let shutdownGeneration = shutdownGeneration
         let endpoint = try await currentEndpoint()
         _ = try await self.configure(
             endpoint: endpoint,
             shutdownGeneration: shutdownGeneration)
-        return Route(
-            endpoint: endpoint,
-            generation: self.routeGeneration,
-            activationBindingKey: self.configuredConnection?.activationBindingKey)
+        return ReadOnlyPreflight(
+            route: Route(
+                endpoint: endpoint,
+                generation: self.routeGeneration,
+                activationBindingKey: self.configuredConnection?.activationBindingKey),
+            source: endpoint.sourceSelection)
     }
 
     /// Connect and bind subsequent work to the hello snapshot's physical
@@ -1027,21 +1065,22 @@ extension GatewayConnection {
         timeoutMs: Double,
         retryTransportFailures: Bool,
         retryRejectedConnection: Bool = false,
-        preflightRoute: Route? = nil) async throws -> ServerLease
+        preflight: ReadOnlyPreflight? = nil) async throws -> ServerLease
     {
         let shutdownGeneration = self.shutdownGeneration
-        var expectedRoute: Route = if let preflightRoute {
-            preflightRoute
+        let admitted: ReadOnlyPreflight = if let preflight {
+            preflight
         } else {
-            try await self.captureRequiredRoute()
+            try await self.captureReadOnlyPreflight()
         }
+        var expectedRoute = admitted.route
         _ = try await self.request(
             method: Method.health.rawValue,
             params: nil,
             timeoutMs: timeoutMs,
             retryTransportFailures: retryTransportFailures,
             retryRejectedConnection: retryRejectedConnection,
-            preflightRoute: expectedRoute,
+            preflight: admitted,
             recoveredRoute: { route in
                 guard route.token == expectedRoute.token,
                       route.password == expectedRoute.password,

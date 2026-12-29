@@ -34,7 +34,7 @@ struct GatewayLocalMutationRoutingTests {
                 remoteRouteIfRunning: { nil },
                 remoteRouteIsCurrent: { _ in true },
                 canStartRemoteTunnel: { false },
-                ensureRemoteTunnel: { throw CancellationError() },
+                ensureRemoteTunnel: { _ in throw CancellationError() },
                 liveSourceIsCurrent: { source in
                     await MainActor.run { state.gatewayRoutingGeneration == source.routingGeneration }
                 },

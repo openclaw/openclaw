@@ -24,13 +24,14 @@ extension GatewayConnection {
     private func currentDashboardHello(config: Config) async throws -> HelloOk? {
         var capturedLease = await self.captureServerLease()
         if capturedLease == nil {
-            let route = try await self.captureRequiredRoute()
+            let preflight = try await self.captureReadOnlyPreflight()
+            let route = preflight.route
             guard route.matches(config: config) else { throw CancellationError() }
             // Discover on a fresh connection before binding browser authentication
             // to a route. This read-only preflight owns ordinary TLS renewal; route-
             // and socket-bound mutations must never gain recovery or retargeting.
             let lease = try await self.acquireServerLease(
-                timeoutMs: 15000, retryTransportFailures: false, preflightRoute: route)
+                timeoutMs: 15000, retryTransportFailures: false, preflight: preflight)
             guard lease.route.matches(config: config),
                   lease.route.authority == route.authority,
                   lease.route.deviceAuthGatewayID == route.deviceAuthGatewayID,

@@ -100,6 +100,7 @@ enum RemoteTunnelManagerFixture {
         await self.failedSandboxForwardNeverTouchesTheGatewayTunnel()
         await self.sandboxForwardRunsBesideTheGatewayTunnel()
         await self.quitDuringSandboxStartupEndsBothTunnelsPromptly()
+        await self.sourceAdmissionCannotStopASuccessor()
         if self.failures > 0 { exit(1) }
         print("PASS: RemoteTunnelManager headless reuse regressions")
     }
@@ -125,6 +126,44 @@ enum RemoteTunnelManagerFixture {
         controlTunnels = []
         sandboxForwards = []
         sandboxForwardAttempts = 0
+    }
+
+    private static func sourceAdmissionCannotStopASuccessor() async {
+        self.reset()
+        let manager = RemoteTunnelManager()
+        do {
+            _ = try await manager.ensureControlTunnelRoute(ifCurrent: { false })
+            self.expect(false, "refused source created a tunnel")
+        } catch {
+            self.expect(controlTunnels.isEmpty, "refused source started a control process")
+        }
+        let original = try? await manager.ensureControlTunnelRoute()
+        await manager.stopAll(ifCurrent: { false })
+        self.expect(controlTunnels.first?.isRunning == true, "refused source stopped the selected tunnel")
+        let entered = AsyncStream<Void>.makeStream()
+        let release = AsyncStream<Void>.makeStream()
+        let queuedStop = Task {
+            await manager.stopAll(ifCurrent: {
+                entered.continuation.yield(())
+                for await _ in release.stream {
+                    return true
+                }
+                return false
+            })
+        }
+        for await _ in entered.stream {
+            break
+        }
+        await manager.stopAll()
+        let successor = try? await manager.ensureControlTunnelRoute()
+        release.continuation.yield(())
+        release.continuation.finish()
+        await queuedStop.value
+        self.expect(original != nil && successor != nil && original != successor, "successor was not installed")
+        self.expect(controlTunnels.last?.isRunning == true, "queued admission stopped the successor tunnel")
+        let current = await manager.controlTunnelRouteIfRunning()
+        self.expect(current == successor, "queued admission changed the successor route")
+        await manager.shutdown()
     }
 
     private static func failedSandboxForwardNeverTouchesTheGatewayTunnel() async {

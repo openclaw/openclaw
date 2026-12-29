@@ -113,6 +113,50 @@ private final class RenewalConnectionFixture: @unchecked Sendable {
             })
     }
 
+    func endpointStore() -> GatewayEndpointStore {
+        GatewayEndpointStore(deps: .init(
+            token: { self.token.value },
+            password: { nil },
+            localPort: { 18789 },
+            localUnavailableReason: { nil },
+            remoteRouteIfRunning: { nil },
+            remoteRouteIsCurrent: { _ in false },
+            canStartRemoteTunnel: { false },
+            ensureRemoteTunnel: { _ in throw CancellationError() },
+            liveSourceIsCurrent: { _ in true },
+            sourceSnapshot: {
+                .init(
+                    routingGeneration: nil,
+                    mode: .remote,
+                    token: self.token.value,
+                    password: nil,
+                    deviceAuthGatewayID: nil,
+                    localPort: 18789,
+                    localHost: "127.0.0.1",
+                    scheme: "wss",
+                    bindMode: nil,
+                    remoteTransport: .direct,
+                    directRemoteURL: self.url,
+                    remoteTLSFingerprint: self.configuredFingerprint,
+                    sshRouteIdentity: nil)
+            }))
+    }
+
+    func connection(
+        endpointStore: GatewayEndpointStore,
+        beforeEndpoint: @escaping @Sendable () async -> Void = {}) -> GatewayConnection
+    {
+        GatewayConnection(
+            endpointProvider: {
+                await beforeEndpoint()
+                return try await endpointStore.requireEndpoint()
+            },
+            currentEndpointRevision: { endpointStore.routeRevision },
+            supportsSharedEndpointRecovery: false,
+            activationBindingKeyProvider: { nil },
+            sessionProvider: { route in route.map { self.sessionBox(route: $0) } })
+    }
+
     func sessionBox(route: GatewayTLSRoute) -> WebSocketSessionBox {
         let pinning = GatewayTLSPinningSession(params: route.params)
         let session = GatewayTestWebSocketSession(taskFactory: {
@@ -195,7 +239,7 @@ struct GatewayCertificateRenewalTests {
                 .init(
                     routingGeneration: nil,
                     mode: recovery == "ssh" ? .remote : .local,
-                    token: "synthetic-token",
+                    token: policy == "retired-credentials" ? "retired-token" : "synthetic-token",
                     password: nil,
                     deviceAuthGatewayID: nil,
                     localPort: 18789,
@@ -208,7 +252,7 @@ struct GatewayCertificateRenewalTests {
                     sshRouteIdentity: .init(
                         target: "operator@gateway.example",
                         identity: "",
-                        hostKeyPolicy: policy == "retired-ssh-policy" ? "accept-new" : "strict",
+                        hostKeyPolicy: policy == "retired-ssh-policy" ? "openssh" : "strict",
                         configuredRemotePort: nil,
                         configuredRemoteURL: nil))
             }
@@ -266,8 +310,14 @@ struct GatewayCertificateRenewalTests {
                         replaceTransport()
                         return endpoint.value
                     },
-                    stopRemoteTunnels: { actions.withValue { $0.append("stop-ssh") } },
-                    ensureRemoteTunnel: {
+                    recoverRemoteTunnel: { capturedSource in
+                        let currentSource = source(selection)
+                        guard let capturedSource,
+                              capturedSource.hasSameConnectionIdentity(as: currentSource)
+                        else {
+                            throw CancellationError()
+                        }
+                        actions.withValue { $0.append("stop-ssh") }
                         actions.withValue { $0.append("ensure-ssh") }
                         replaceTransport()
                     }),
@@ -285,7 +335,9 @@ struct GatewayCertificateRenewalTests {
                 }
                 #expect(methods.value == (selection.hasPrefix("retired-") ? [] : ["health"]))
                 #expect(actions.value == (recovery == "tailnet"
-                        ? ["activate-local", "tailnet"] : ["stop-ssh", "ensure-ssh"]))
+                        ? ["activate-local", "tailnet"]
+                        : (selection.hasPrefix("retired-")
+                            ? [] : ["stop-ssh", "ensure-ssh"])))
                 await connection.shutdown()
             } catch {
                 await connection.shutdown()
@@ -296,34 +348,41 @@ struct GatewayCertificateRenewalTests {
 
     @Test func `cold dashboard accepts a learned pin renewed before its health request`() async throws {
         try await withRenewalIdentity {
-            let fixture = try RenewalConnectionFixture(url: #require(URL(string: "wss://gateway.example.com")))
-            try fixture.learnOriginalCertificate()
-            let reads = LockIsolated(0)
-            let connection = fixture.connection(beforeEndpoint: {
-                if reads.withValue({ $0 += 1
-                    return $0 }) == 3
-                {
-                    let renewingConnection = fixture.connection()
-                    do {
-                        _ = try await renewingConnection.request(method: "health", params: nil)
-                        await renewingConnection.shutdown()
-                    } catch {
-                        Issue.record(error)
-                        await renewingConnection.shutdown()
+            try await TestIsolation.withUserDefaultsValues([connectionModeKey: "unconfigured"]) {
+                let fixture = try RenewalConnectionFixture(
+                    url: #require(URL(string: "wss://gateway.example.com")),
+                    primaryRevision: 1)
+                try fixture.learnOriginalCertificate()
+                let endpointStore = fixture.endpointStore()
+                let reads = LockIsolated(0)
+                let connection = fixture.connection(endpointStore: endpointStore, beforeEndpoint: {
+                    if reads.withValue({ $0 += 1
+                        return $0 }) == 3
+                    {
+                        let renewingConnection = fixture.connection(endpointStore: endpointStore)
+                        do {
+                            _ = try await renewingConnection.request(method: "health", params: nil)
+                            await renewingConnection.shutdown()
+                        } catch {
+                            Issue.record(error)
+                            await renewingConnection.shutdown()
+                        }
                     }
+                })
+                do {
+                    #expect(try await connection.controlUiBrowserIdentityURL(config: fixture.endpoint().config) == nil)
+                    let lease = try #require(await connection.captureServerLease())
+                    #expect(lease.route.tls?.params.expectedFingerprint == RenewalCertificates
+                        .fingerprint(fixture.certificate))
+                    #expect(await connection.isCurrentServerLease(lease))
+                    #expect(endpointStore.routeRevision > 1)
+                    #expect(lease.endpointRevision == endpointStore.routeRevision)
+                    #expect(fixture.requests.value == ["health", "health"])
+                    await connection.shutdown()
+                } catch {
+                    await connection.shutdown()
+                    throw error
                 }
-            })
-            do {
-                #expect(try await connection.controlUiBrowserIdentityURL(config: fixture.endpoint().config) == nil)
-                let lease = try #require(await connection.captureServerLease())
-                #expect(lease.route.tls?.params.expectedFingerprint == RenewalCertificates
-                    .fingerprint(fixture.certificate))
-                #expect(await connection.isCurrentServerLease(lease))
-                #expect(fixture.requests.value == ["health", "health"])
-                await connection.shutdown()
-            } catch {
-                await connection.shutdown()
-                throw error
             }
         }
     }
@@ -333,24 +392,31 @@ struct GatewayCertificateRenewalTests {
         host: String, legacy: Bool) async throws
     {
         try await withRenewalIdentity {
-            let fixture = try RenewalConnectionFixture(url: #require(URL(string: "wss://\(host)")))
-            try fixture.learnOriginalCertificate(legacy: legacy)
-            let connection = fixture.connection()
-            let result: Result<Void, Error>
-            do {
-                #expect(try await connection.controlUiBrowserIdentityURL(config: fixture.endpoint().config) == nil)
-                let lease = try #require(await connection.captureServerLease())
-                #expect(lease.route.tls?.params.expectedFingerprint == RenewalCertificates
-                    .fingerprint(fixture.certificate))
-                #expect(GatewayTLSStore.loadFingerprint(stableID: fixture.storeKey) ==
-                    RenewalCertificates.fingerprint(fixture.certificate))
-                #expect(fixture.failures.value.count == 1)
-                #expect(fixture.failures.value.first?.systemTrustOk == true)
-                #expect(fixture.requests.value == ["health"])
-                result = .success(())
-            } catch { result = .failure(error) }
-            await connection.shutdown()
-            try result.get()
+            try await TestIsolation.withUserDefaultsValues([connectionModeKey: "unconfigured"]) {
+                let fixture = try RenewalConnectionFixture(
+                    url: #require(URL(string: "wss://\(host)")),
+                    primaryRevision: 1)
+                try fixture.learnOriginalCertificate(legacy: legacy)
+                let endpointStore = fixture.endpointStore()
+                let connection = fixture.connection(endpointStore: endpointStore)
+                let result: Result<Void, Error>
+                do {
+                    #expect(try await connection.controlUiBrowserIdentityURL(config: fixture.endpoint().config) == nil)
+                    let lease = try #require(await connection.captureServerLease())
+                    #expect(endpointStore.routeRevision > 1)
+                    #expect(lease.endpointRevision == endpointStore.routeRevision)
+                    #expect(lease.route.tls?.params.expectedFingerprint == RenewalCertificates
+                        .fingerprint(fixture.certificate))
+                    #expect(GatewayTLSStore.loadFingerprint(stableID: fixture.storeKey) ==
+                        RenewalCertificates.fingerprint(fixture.certificate))
+                    #expect(fixture.failures.value.count == 1)
+                    #expect(fixture.failures.value.first?.systemTrustOk == true)
+                    #expect(fixture.requests.value == ["health"])
+                    result = .success(())
+                } catch { result = .failure(error) }
+                await connection.shutdown()
+                try result.get()
+            }
         }
     }
 

@@ -264,6 +264,9 @@ struct GatewayEndpointStoreTests {
         ensureRemoteTunnel: @escaping @Sendable () async throws -> RemoteTunnelManager.Route = {
             throw CancellationError()
         },
+        stopRemoteTunnel: @escaping @Sendable (@escaping @Sendable () async -> Bool) async -> Void = { _ in
+            Issue.record("Unexpected tunnel stop")
+        },
         liveSourceIsCurrent: @escaping @Sendable (GatewayEndpointStore.SourceSnapshot) async -> Bool = { _ in true })
         -> GatewayEndpointStore
     {
@@ -275,7 +278,11 @@ struct GatewayEndpointStoreTests {
             remoteRouteIfRunning: remoteRouteIfRunning,
             remoteRouteIsCurrent: remoteRouteIsCurrent,
             canStartRemoteTunnel: canStartRemoteTunnel,
-            ensureRemoteTunnel: ensureRemoteTunnel,
+            ensureRemoteTunnel: { admitted in
+                guard await admitted() else { throw CancellationError() }
+                return try await ensureRemoteTunnel()
+            },
+            stopRemoteTunnel: stopRemoteTunnel,
             liveSourceIsCurrent: liveSourceIsCurrent,
             sourceSnapshot: sourceSnapshot))
     }
@@ -1191,6 +1198,62 @@ extension GatewayEndpointStoreTests {
         }
     }
 
+    @Test(arguments: ["current", "tls", "ssh", "queued-ssh"])
+    func `remote recovery admits source before any tunnel effect`(selection: String) async throws {
+        try await TestIsolation.withUserDefaultsValues([connectionModeKey: "unconfigured"]) {
+            let originalSource = self.source(mode: .remote, token: "same-token", transport: .ssh)
+            let sourceGate = GatewayEndpointSourceGate(originalSource)
+            let running = LockIsolated<RemoteTunnelManager.Route?>(.init(localPort: 49218, generation: 7))
+            let effects = LockIsolated<[String]>([])
+            let storeBox = LockIsolated<GatewayEndpointStore?>(nil)
+            let store = self.makeStore(
+                sourceSnapshot: { await sourceGate.snapshot() },
+                remoteRouteIfRunning: { running.value },
+                ensureRemoteTunnel: {
+                    effects.withValue { $0.append("ensure") }
+                    let route = RemoteTunnelManager.Route(localPort: 49219, generation: 8)
+                    running.setValue(route)
+                    return route
+                },
+                stopRemoteTunnel: { admitted in
+                    if selection == "queued-ssh" {
+                        await sourceGate.update(self.source(
+                            mode: .remote,
+                            token: "same-token",
+                            transport: .ssh,
+                            sshHostKeyPolicy: "openssh"))
+                        _ = try? await storeBox.value?.requireEndpoint()
+                    }
+                    guard await admitted() else { return }
+                    effects.withValue { $0.append("stop") }
+                    running.setValue(nil)
+                })
+            storeBox.setValue(store)
+            let original = try await store.requireEndpoint()
+            let captured = try #require(original.sourceSelection)
+            if selection != "current" {
+                if selection != "queued-ssh" {
+                    await sourceGate.update(self.source(
+                        mode: .remote,
+                        token: "same-token",
+                        transport: .ssh,
+                        tlsFingerprint: selection == "tls" ? String(repeating: "a", count: 64) : nil,
+                        sshHostKeyPolicy: selection == "ssh" ? "openssh" : "strict"))
+                }
+                await #expect(throws: CancellationError.self) {
+                    try await store.recoverRemoteControlTunnel(expectedSource: captured)
+                }
+                #expect(effects.value.isEmpty)
+                #expect(running.value?.generation == 7)
+            } else {
+                try await store.recoverRemoteControlTunnel(expectedSource: captured)
+                #expect(effects.value == ["stop", "ensure"])
+                let recovered = try await store.requireEndpoint()
+                #expect(recovered.routeAuthority == 8)
+            }
+        }
+    }
+
     @Test(arguments: ["tls", "ssh"])
     func `published selection survives tunnel recreation but not policy replacement`(policy: String) async throws {
         try await TestIsolation.withUserDefaultsValues([connectionModeKey: "unconfigured"]) {
@@ -1213,7 +1276,7 @@ extension GatewayEndpointStoreTests {
                 token: "same-token",
                 transport: .ssh,
                 tlsFingerprint: policy == "tls" ? String(repeating: "a", count: 64) : nil,
-                sshHostKeyPolicy: policy == "ssh" ? "accept-new" : "strict")
+                sshHostKeyPolicy: policy == "ssh" ? "openssh" : "strict")
             await sourceGate.update(replacementSource)
             let replaced = try await store.requireEndpoint()
             let replacedSelection = try #require(replaced.sourceSelection)
