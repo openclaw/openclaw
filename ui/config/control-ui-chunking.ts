@@ -452,7 +452,6 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "packages/gateway-protocol/src/capability-consent-error-details.ts":
     case "packages/gateway-protocol/src/install-policy-warning-error-details.ts":
     case "packages/gateway-protocol/src/schema/plugin-declared-surface-groups.ts":
-    case "ui/src/lib/plugins/capability-consent-error.ts":
       return "plugin-contracts-runtime";
     case "ui/src/components/login-gate-solid.tsx":
     case "ui/src/components/login-gate-feedback.ts":

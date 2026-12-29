@@ -1,6 +1,7 @@
+import { readCapabilityConsentErrorDetails } from "../../../../packages/gateway-protocol/src/capability-consent-error-details.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ConfigMutationOwner } from "../../lib/config/config-mutation-runner.ts";
-import { readPluginCapabilityConsentError } from "../../lib/plugins/capability-consent-error.ts";
 import {
   loadPluginCatalog,
   runPluginConfigMutation,
@@ -34,7 +35,10 @@ export async function ensureOnnx(
           }),
     { canDispatch: isCurrent },
   ).catch((error: unknown) => {
-    if (readPluginCapabilityConsentError(error)?.pluginId === "onnx") {
+    if (
+      error instanceof GatewayRequestError &&
+      readCapabilityConsentErrorDetails(error.details)?.pluginId === "onnx"
+    ) {
       return null;
     }
     throw error;
