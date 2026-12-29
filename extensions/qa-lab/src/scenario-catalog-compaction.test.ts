@@ -248,6 +248,10 @@ describe("qa compaction scenario catalog", () => {
     };
     const completed = { outcome: "success", toolOutputCallId: "two", toolOutput: "done" };
     const checkChain = (...rows: object[]) => {
+      const postWriteContinuations = [];
+      for (const [index, row] of rows.entries()) {
+        postWriteContinuations.push({ ...row, cursor: index + 2 });
+      }
       const context = {
         writeRequest: {
           cursor: 1,
@@ -255,7 +259,7 @@ describe("qa compaction scenario catalog", () => {
           plannedToolItemId: "item",
           codeModeExecSurface: "guest",
         },
-        postWriteContinuations: rows.map((row, index) => ({ ...row, cursor: index + 2 })),
+        postWriteContinuations,
       };
       const continuationChain = runInNewContext(setExpr("continuationChain"), context);
       const recorded = { ...context, continuationChain };
