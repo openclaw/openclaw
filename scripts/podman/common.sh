@@ -91,6 +91,14 @@ write_file_atomically() {
   tmp="$(mktemp "$dir/.tmp.XXXXXX")"
   cat >"$tmp"
   chmod "$mode" "$tmp"
+  if [[ ${3:-} == create-only ]]; then
+    if ! ln -n "$tmp" "$file"; then
+      rm -f "$tmp"
+      fail "Could not create $file without replacing an existing file."
+    fi
+    rm -f "$tmp"
+    return
+  fi
   mv -f "$tmp" "$file"
 }
 
