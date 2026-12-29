@@ -177,7 +177,7 @@
     {"surface":"env","key":"OPENCLAW_GH_READ_FETCH_TIMEOUT_MS","unit":"ms","fallback":"set by caller or enclosing policy","locations":["scripts/gh-read.ts:103"]},
     {"surface":"env","key":"OPENCLAW_HANDSHAKE_TIMEOUT_MS","unit":"ms","fallback":"conditional","locations":["packages/gateway-client/src/timeouts.ts:123"]},
     {"surface":"env","key":"OPENCLAW_HANDSHAKE_TIMEOUT_MS","unit":"ms","fallback":"set by caller or enclosing policy","locations":["src/gateway/call-timeout.ts:15"]},
-    {"surface":"env","key":"OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS","unit":"s","fallback":5,"locations":["scripts/install.sh:3088","scripts/install.sh:3779","scripts/install.sh:4471"]},
+    {"surface":"env","key":"OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS","unit":"s","fallback":5,"locations":["scripts/install.sh:3093","scripts/install.sh:3784","scripts/install.sh:4476"]},
     {"surface":"env","key":"OPENCLAW_LIVE_PROVIDER_DISCOVERY_TIMEOUT_MS","unit":"ms","fallback":"set by caller or enclosing policy","locations":["src/agents/models-config.providers.implicit.ts:115"]},
     {"surface":"env","key":"OPENCLAW_MANTIS_CRABBOX_IDLE_TIMEOUT","unit":"duration","fallback":"set by caller or enclosing policy","locations":["extensions/qa-lab/src/mantis/crabbox-runtime.ts:40"]},
     {"surface":"env","key":"OPENCLAW_NPM_READBACK_TIMEOUT_MS","unit":"ms","fallback":3600000,"locations":["scripts/lib/npm-publish-plan.mjs:31"]},
