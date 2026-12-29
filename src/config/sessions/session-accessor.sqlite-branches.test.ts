@@ -670,7 +670,10 @@ describe("SQLite session branches", () => {
     expect(cachedSeq(90_000)).toBe(90_000);
   });
 
-  it("goes on with a scan whose progress is too large to keep", async () => {
+  it.each([
+    ["a complete list", undefined, "generation"],
+    ["the scan of a rewritten chat", [new Uint8Array(1)], "old"],
+  ])("goes on with a scan too large to keep after %s", async (_, keptScan, generation) => {
     const { scope } = await createSession();
     const databasePath = openOpenClawAgentDatabase(scope).path;
     const writeToken = readSqliteDatabaseWriteTokenForPath(databasePath);
@@ -679,8 +682,12 @@ describe("SQLite session branches", () => {
       source: { sessionId: scope.sessionId, databaseIdentity: "database" },
       branches: [],
     };
-    const listed = { ...chat, maxSeq: 80_000 };
-    cacheSessionBranchSummaries(databasePath, scope.sessionKey, writeToken, listed);
+    const listed = { ...chat, generation, scan: keptScan, maxSeq: 80_000 };
+    if (keptScan) {
+      advanceSessionBranchScan(databasePath, scope.sessionKey, undefined, listed);
+    } else {
+      cacheSessionBranchSummaries(databasePath, scope.sessionKey, writeToken, listed);
+    }
     const scan = [new Uint8Array(9 * 1024 * 1024)];
     const advance = (previous: SessionBranchSummarySnapshot, maxSeq: number) =>
       advanceSessionBranchScan(databasePath, scope.sessionKey, previous, { ...chat, scan, maxSeq });

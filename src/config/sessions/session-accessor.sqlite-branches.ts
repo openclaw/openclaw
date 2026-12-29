@@ -256,7 +256,7 @@ export function advanceSessionBranchScan(
   const entry = chargedEntry(key, { ...progress, writeToken: undefined }, bytes);
   if (entry.approximateBytes <= SESSION_BRANCH_CACHE_MAX_BYTES) {
     retainBranches(key, entry);
-  } else if (progress.scan && !current?.scan) {
+  } else if (progress.scan && !(current?.scan && isSameTranscript(current, progress))) {
     sessionBranchCache.delete(key);
     trackRetainedPrefixes();
   }
