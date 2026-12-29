@@ -42,6 +42,21 @@ it.each(["The final answer.", "NO_REPLY"])(
   },
 );
 
+it.each(["The final answer.", "NO_REPLY"])(
+  "keeps signed narration out of an unphased split answer: %s",
+  (text) => {
+    const progress = {
+      type: "text",
+      text: "Checking.",
+      textSignature: JSON.stringify({ v: 1, anthropicProgressUpdate: "narration" }),
+    };
+    const message = { ...assistant([progress, { type: "text", text }]), openclawSplitAnswer: true };
+    expect(phaseText(message)).toBe(text);
+    expect(isSilentAssistantTranscriptMessage(message)).toBe(text === "NO_REPLY");
+    expect(extract(message, { phase: "commentary" })).toBe(progress.text);
+  },
+);
+
 it("returns plain string content", () => {
   expect(firstText({ content: "hello" })).toBe("hello");
 });

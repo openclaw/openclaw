@@ -286,6 +286,8 @@ export async function streamAgentResponse(
   };
   const recoveryEnabled =
     Boolean(config.toolRepeatRecoveryAttempts) && config.toolRepeatGuard !== false;
+  const initialRepeatState =
+    recoveryEnabled && config.toolRepeatState ? { ...config.toolRepeatState } : undefined;
   let responseHasDenial = false;
   let repeatDecision: Promise<void> | undefined;
   const enqueueTools = (
@@ -540,13 +542,10 @@ export async function streamAgentResponse(
                   (event.type === "text_start" ||
                     event.type === "text_delta" ||
                     event.type === "text_end");
-                if (textUpdate && repeatDecision) {
-                  await repeatDecision;
-                }
                 const holdForToolSettlement =
                   textUpdate &&
                   (responseHasDenial ||
-                    mayBlockPendingToolCalls(config.toolRepeatState, fragment.content));
+                    mayBlockPendingToolCalls(initialRepeatState, message.content));
                 await emit({
                   type: "message_update",
                   ...(holdForToolSettlement ? { holdForToolSettlement: true as const } : {}),

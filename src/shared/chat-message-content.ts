@@ -25,7 +25,7 @@ export type AssistantPhase = "commentary" | "final_answer";
 type AssistantTextBlock = AssistantTextSignatureBlock &
   Record<string, unknown> & { type: string; text: string };
 
-type AssistantTextSignature = { id?: string; phase?: AssistantPhase } | null;
+type AssistantTextSignature = { id?: string; phase?: AssistantPhase; narration?: true } | null;
 type AssistantTextSignatureBlock = { textSignature?: unknown };
 
 const assistantTextSignatureCache = new WeakMap<
@@ -56,13 +56,22 @@ export function parseAssistantTextSignature(
     result = { id: value };
   } else {
     try {
-      const parsed = JSON.parse(value) as { id?: unknown; phase?: unknown; v?: unknown };
+      const parsed = JSON.parse(value) as {
+        id?: unknown;
+        phase?: unknown;
+        v?: unknown;
+        anthropicProgressUpdate?: unknown;
+      };
       const phase = normalizeAssistantPhase(parsed.phase);
       result =
         parsed.v === 1
           ? {
               ...(typeof parsed.id === "string" ? { id: parsed.id } : {}),
               ...(phase ? { phase } : {}),
+              ...(typeof parsed.anthropicProgressUpdate === "string" &&
+              parsed.anthropicProgressUpdate
+                ? { narration: true as const }
+                : {}),
             }
           : null;
     } catch {
@@ -73,7 +82,10 @@ export function parseAssistantTextSignature(
   return result;
 }
 
-function inferSplitAnswerPhase(message: Record<string, unknown>): boolean {
+export function inferSplitAnswerPhase(message: {
+  openclawSplitAnswer?: unknown;
+  content?: unknown;
+}): boolean {
   return (
     message.openclawSplitAnswer === true &&
     Array.isArray(message.content) &&
@@ -88,14 +100,18 @@ function inferSplitAnswerPhase(message: Record<string, unknown>): boolean {
   );
 }
 
-function assistantBlockPhase(
+export function assistantBlockPhase(
   inferFinal: boolean,
-  block: Record<string, unknown>,
+  block: { text?: unknown; textSignature?: unknown },
 ): AssistantPhase | undefined {
-  return (
-    parseAssistantTextSignature(block)?.phase ??
-    (inferFinal && typeof block.text === "string" && block.text.trim() ? "final_answer" : undefined)
-  );
+  const signature = parseAssistantTextSignature(block);
+  if (!inferFinal || signature?.phase) {
+    return signature?.phase;
+  }
+  if (signature?.narration) {
+    return "commentary";
+  }
+  return typeof block.text === "string" && block.text.trim() ? "final_answer" : undefined;
 }
 
 export function resolveAssistantMessagePhase(message: unknown): AssistantPhase | undefined {

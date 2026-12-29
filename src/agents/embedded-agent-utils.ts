@@ -3,6 +3,8 @@ import { createInlineCodeState } from "../../packages/markdown-core/src/code-spa
 import type { AssistantHistoryMessage, ThinkingContent } from "../llm/types.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
 import {
+  assistantBlockPhase,
+  inferSplitAnswerPhase,
   isAssistantTextContentBlockType,
   normalizeAssistantPhase,
   parseAssistantTextSignature,
@@ -122,6 +124,7 @@ function finalizeAssistantExtraction(errorContext: boolean, extracted: string): 
 
 export type AssistantTextSource = {
   content?: unknown;
+  openclawSplitAnswer?: unknown;
   stopReason?: unknown;
   phase?: unknown;
 };
@@ -158,6 +161,7 @@ function prepareEmbeddedAssistantTextForPhase(
     return () => "";
   }
 
+  const inferFinal = inferSplitAnswerPhase(msg);
   let hasExplicitPhasedTextBlocks = false;
   let hasFinalAnswerText = false;
   for (const block of msg.content) {
@@ -168,7 +172,7 @@ function prepareEmbeddedAssistantTextForPhase(
     if (!isAssistantTextContentBlockType(record.type)) {
       continue;
     }
-    const phase = parseAssistantTextSignature(record)?.phase;
+    const phase = assistantBlockPhase(inferFinal, record);
     hasExplicitPhasedTextBlocks ||= Boolean(phase);
     hasFinalAnswerText ||= phase === "final_answer" && typeof record.text === "string";
     if (hasExplicitPhasedTextBlocks && (requestedPhase === "commentary" || hasFinalAnswerText)) {
@@ -190,15 +194,17 @@ function prepareEmbeddedAssistantTextForPhase(
     if (!isAssistantTextContentBlockType(record.type) || typeof record.text !== "string") {
       continue;
     }
-    const signature = parseAssistantTextSignature(record);
     const resolvedPhase =
-      signature?.phase ?? (hasExplicitPhasedTextBlocks ? undefined : messagePhase);
+      assistantBlockPhase(inferFinal, record) ??
+      (hasExplicitPhasedTextBlocks ? undefined : messagePhase);
     if (resolvedPhase !== selectedPhase) {
       continue;
     }
     const sanitizerPhase =
       resolvedPhase ??
-      (requestedPhase === "final_answer" && signature?.id ? "final_answer" : undefined);
+      (requestedPhase === "final_answer" && parseAssistantTextSignature(record)?.id
+        ? "final_answer"
+        : undefined);
     parts.push({ text: record.text, phase: sanitizerPhase, contentIndex });
   }
   if (prepareText) {

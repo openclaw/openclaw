@@ -319,6 +319,52 @@ it.each(
   },
 );
 
+it("streams text and later calls while a deferred tool is resolving", async () => {
+  const release = createDeferred();
+  const resolving = createDeferred();
+  const preview = createDeferred();
+  const nextCall = createDeferred();
+  const first = call("first");
+  const second = call("second");
+  const text = { type: "text" as const, text: "Checking." };
+  const terminal = async () => ({ content: [], details: {}, terminate: true });
+  const { response, run, persisted } = runFixture({
+    config: {
+      toolRepeatRecoveryAttempts: 1,
+      resolveDeferredTool: async () => {
+        resolving.resolve();
+        await release.promise;
+        return tool("first", terminal);
+      },
+    },
+    tools: [tool("second", terminal)],
+    onEvent: (event) => {
+      if (isTextDelta(event)) {
+        preview.resolve();
+      }
+      if (
+        event.type === "message_update" &&
+        event.assistantMessageEvent.type === "toolcall_end" &&
+        event.assistantMessageEvent.toolCall.id === second.id
+      ) {
+        nextCall.resolve();
+      }
+    },
+  });
+  cleanup(run, [response], release.resolve);
+  startCalls(response, [first]);
+  await wait(resolving.promise);
+  response.push(textDelta(1, text.text, assistant([first, text])));
+  pushCall(response, second, 2, assistant([first, text, second]));
+  fixtures.finishMessageStream(response, assistant([first, text, second]));
+  await wait(preview.promise);
+  await wait(nextCall.promise);
+  expect(results(persisted)).toHaveLength(0);
+  release.resolve();
+  await run;
+  expect(results(persisted)).toHaveLength(2);
+});
+
 it("starts an independent synchronous call before an async sibling settles when recovery is enabled", async () => {
   const started = createDeferred();
   const release = createDeferred();

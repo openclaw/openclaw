@@ -345,6 +345,16 @@ describe("stripDowngradedToolCallText", () => {
 });
 
 describe("extractAssistantVisibleText", () => {
+  it("separates signed narration from a split answer without changing normal display", () => {
+    const progress = {
+      type: "text" as const,
+      text: "Checking.",
+      textSignature: JSON.stringify({ v: 1, anthropicProgressUpdate: "narration" }),
+    };
+    const message = makeAssistantMessage({ content: [progress, { type: "text", text: "Done." }] });
+    expect(extractAssistantVisibleText(message)).toBe("Checking.\nDone.");
+    expect(extractAssistantVisibleText({ ...message, openclawSplitAnswer: true })).toBe("Done.");
+  });
   it.each(["Visible prefix <think>private reasoning tail", ""])(
     "captures legacy string content before it changes: %j",
     (content) => {
