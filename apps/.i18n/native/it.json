@@ -1451,7 +1451,6 @@
     "native.android.b6a850f75a8ff0d7": "Incolla un token Gateway condiviso o un token fornito dall'operatore.",
     "native.android.b6b59c587196816e": "Prima",
     "native.android.b6cbb8ccb07243d6": "${thousands}k",
-    "native.android.b6d478bc81620948": "Ecco l’inizio della risposta. %1$s",
     "native.android.b6d4a2bc10e2a8e9": "Aggiorna la chat",
     "native.android.b6fe88c88e3b6e43": "Il Gateway non ha identificato il provider ${issue.target.title} attivo",
     "native.android.b703bcf5f901c629": "Registra video",

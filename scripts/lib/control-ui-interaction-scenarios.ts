@@ -82,10 +82,6 @@ const progressClocks =
 const initialProgressClocks = new WeakMap<Page, { count: number; labels: string[] }>();
 const graphStreamingRuns = new WeakMap<Page, string>();
 
-const nativeBoardSessions = Array.from(
-  { length: 6 },
-  (_, index) => sessionKeys[index] ?? `agent:main:interaction-${index}`,
-);
 const boardFrameSelector = `${activePane} .board-widget__frame`;
 const canvasFrameSelector = "iframe.chat-tool-card__preview-frame";
 const retainedFrames = new WeakMap<Page, ElementHandle<HTMLElement | SVGElement>>();
@@ -249,29 +245,6 @@ function canvasResourceTranscript() {
     })),
     ...canvasResourceMessages(),
   ];
-}
-
-function nativeBoardResponses(updatedAt: number) {
-  return {
-    cases: [
-      ...nativeBoardSessions.map((sessionKey, index) => ({
-        match: { sessionKey },
-        response: {
-          card: {
-            sessionKey,
-            revision: 1,
-            updatedAt,
-            markdown: `**Verification ${index + 1}**: review the synthetic deployment.`,
-            steps: [
-              { step: "Inspect the change", status: "completed" },
-              { step: "Check the verification record", status: "in_progress" },
-            ],
-          },
-        },
-      })),
-      { response: { card: null } },
-    ],
-  };
 }
 
 function progressClockResponses(updatedAt: number, revision = 1) {
@@ -629,10 +602,9 @@ export function createInteractionFixture(
         version: "interaction-config",
         generatedAt: "2026-10-23T00:00:00.000Z",
       } satisfies ConfigSchemaResponse,
-      "progressCard.get": options.progressCardClocks
-        ? progressClockResponses(Date.now() - 45_000)
-        : options.nativeBoardResources
-          ? nativeBoardResponses(Date.now() - 45_000)
+      "progressCard.get":
+        options.progressCardClocks || options.nativeBoardResources
+          ? progressClockResponses(Date.now() - 45_000)
           : { card: null },
       ...(options.nativeBoardResources || options.progressCardClocks
         ? {
@@ -640,10 +612,7 @@ export function createInteractionFixture(
               sessionKey: sessionKeys[0],
               revision: 1,
               tabs: [{ tabId: "main", title: "Verification", position: 0, chatDock: "right" }],
-              widgets: (options.progressCardClocks
-                ? progressClockSessions
-                : nativeBoardSessions
-              ).map((sessionKey, index) => ({
+              widgets: progressClockSessions.map((sessionKey, index) => ({
                 name: `verification-progress-${index}`,
                 tabId: "main",
                 title: `Verification ${index + 1}`,
@@ -867,7 +836,7 @@ async function prepareNativeBoard(page: Page, gateway: MockGatewayControls) {
           ),
       )
     );
-  }, nativeBoardSessions.length);
+  }, progressClockSessions.length);
   await settleSidebarBackgroundWork(page);
 }
 

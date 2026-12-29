@@ -333,7 +333,7 @@ export async function initializeDurableProcesses(
   try {
     await restoreDurableProcesses(current, options.crashWindows);
   } catch (error) {
-    failRestoringServices(error);
+    failRestoringServices(error, options.observationSignal?.aborted);
     throw error;
   }
 }
@@ -464,7 +464,7 @@ async function restoreDurableProcesses(
         restoredResult.resolve();
       });
     }
-    if (!record.operatorSource) {
+    if (!record.operatorSource || record.operatorSource.kind === "unavailable") {
       session.unitWithoutRequester = record.unitName;
     }
   }

@@ -3,6 +3,7 @@ import { isToolChoiceCacheNeutral, resolveCompactionThreshold } from "@openclaw/
 import { resolveCompletionTokenReservation } from "@openclaw/ai/transports";
 import { hasRuntimeContextMarker, type Context, type Model } from "@openclaw/llm-core";
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
+import { compactionSummaryMaxTokens } from "../../../../packages/agent-core/src/harness/compaction/summary-checkpoint-prompt.js";
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import { captureSessionModelContextView } from "../../../config/sessions/session-model-context-view.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context-store.js";
@@ -16,6 +17,8 @@ import { HISTORY_SUMMARY_FAILED_MESSAGE } from "../../../shared/run-failure-noti
 import {
   deferBoundaryMaintenanceOnce,
   isEngineCompactionDeclined,
+  endHeldSummaryWait,
+  skipsHeldSummary,
 } from "../../context-pressure.js";
 import { classifyFailoverSignal } from "../../failover/classify.js";
 import { isLikelyContextOverflowError } from "../../failover/context-overflow.js";
@@ -41,7 +44,10 @@ import {
   agentSessionRecoverPreparedCompaction,
 } from "../../sessions/agent-session-types.js";
 import type { AgentSession } from "../../sessions/agent-session.js";
-import { CheckpointFitError } from "../../sessions/compaction/checkpoint.js";
+import {
+  CHECKPOINT_BUDGET_TOKENS,
+  CheckpointFitError,
+} from "../../sessions/compaction/checkpoint.js";
 import type { CompactionTransportBudget } from "../../sessions/compaction/preparation.types.js";
 import {
   readCompactionOutputLimit,
@@ -75,6 +81,8 @@ import {
 } from "./preemptive-compaction.js";
 import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
 import { resolveEmbeddedSessionContextLimits } from "./session-context-limits.js";
+
+const MIN_CACHED_SUMMARY_REPLY_TOKENS = 2 * CHECKPOINT_BUDGET_TOKENS;
 
 const ACCOUNT_FAILURES: ReadonlySet<string> = new Set([
   "auth",
@@ -514,7 +522,9 @@ export function createRequestBoundaryCompaction(params: {
         const boundarySafe = params.isToolBoundarySafe?.() === true;
         const covers = coversCompactionTrigger(idle, softTriggerTokens);
         const mayApply =
-          !ineligible && boundarySafe && (active ? covers : Date.now() > idle.expiresAt);
+          !ineligible &&
+          boundarySafe &&
+          (active ? covers : Date.now() > idle.expiresAt && !skipsHeldSummary(params.runId));
         if (mayApply && !idle.applicationAttempted) {
           await readSourceAndCheckRequest();
         } else if (!ineligible) {
@@ -552,19 +562,14 @@ export function createRequestBoundaryCompaction(params: {
             announced,
             ...(active ? { tokensBefore: outgoing.estimatedPromptTokens } : {}),
           });
-          if (unapplied) {
-            log.info(
-              `Prepared summary not applied for ${redactIdentifier(sessionKey)}: ${unapplied.message}`,
-            );
-          }
+          log.info(
+            `Prepared summary not applied for ${redactIdentifier(sessionKey)}: ${unapplied?.message ?? "nothing was committed"}`,
+          );
           if (unapplied instanceof CheckpointFitError) {
             discard();
-            return;
+          } else if (!unapplied || idle.applicationAttempted) {
+            await reconcile();
           }
-          if (unapplied && !idle.applicationAttempted) {
-            return;
-          }
-          await reconcile();
         }
       }
     };
@@ -603,6 +608,16 @@ export function createRequestBoundaryCompaction(params: {
             resolveOutputTokens: params.resolveOutputTokens,
           };
     await applyHeldSummary(false, transportBudget);
+    // The history was left whole for a held summary. Whatever kept it from applying, sending that
+    // history would pay for all of it again, so the request is rebuilt as a bounded view. A summary
+    // that is still valid stays held for a later compaction.
+    if (endHeldSummaryWait(params.runId)) {
+      log.info(
+        `Rebuilding a cold return without its idle summary for ${redactIdentifier(sessionKey)}`,
+      );
+      params.onCompacted();
+      throw new RequestBoundaryCompactedSignal();
+    }
     // Provider usage covers the fixed input, including hosted tools. Only an
     // estimate from local messages still needs their declaration added here.
     const unmeasuredInput =
@@ -665,6 +680,43 @@ export function createRequestBoundaryCompaction(params: {
       : transport.outputClamp
         ? (requiredReplyTokens(window, transport) ?? maxOutputTokens)
         : Math.max(maxOutputTokens, transportOutputTokens ?? 0);
+    const resolveSmallerSummaryReply = async (room: number): Promise<number | undefined> => {
+      if (mutable || options?.thinkingBudgets) {
+        return undefined;
+      }
+      const configuredReply =
+        options?.maxTokens ?? params.maxOutputTokens ?? Number.POSITIVE_INFINITY;
+      const cap = Math.min(
+        configuredReply,
+        compactionSummaryMaxTokens(model, params.reserveTokens, window),
+      );
+      const thinkingTokens = resolveCompletionTokenReservation(model, 0, options?.reasoning);
+      for (const allowance of new Set([room, room - thinkingTokens])) {
+        const maxTokens = Math.min(cap, Math.floor(allowance));
+        if (maxTokens < Math.min(configuredReply, MIN_CACHED_SUMMARY_REPLY_TOKENS)) {
+          return undefined;
+        }
+        const reply = readCompactionOutputLimit(
+          await params.resolveOutputTokens?.(model, {
+            maxTokens,
+            reasoning: options?.reasoning,
+            hasTools: Boolean(context.tools?.length),
+            responseFormat: options?.responseFormat,
+          }),
+        );
+        assertActive();
+        if (reply.replyUnverified) {
+          return undefined;
+        }
+        const wireTokens =
+          requiredReplyTokens(window, reply) ??
+          resolveCompletionTokenReservation(model, maxTokens, options?.reasoning);
+        if (wireTokens <= room) {
+          return maxTokens;
+        }
+      }
+      return undefined;
+    };
     const reportOmission = async () => {
       if (!omissionReported) {
         omissionReported = true;
@@ -749,12 +801,14 @@ export function createRequestBoundaryCompaction(params: {
               timestamp: Date.now(),
               cacheCheckpoint: false,
             } satisfies Context["messages"][number];
-            if (
-              promptTokens +
-                estimateVariableRequestTokens([instruction], "") +
-                summaryOutputTokens >
-              window
-            ) {
+            const replyRoom =
+              window - promptTokens - estimateVariableRequestTokens([instruction], "");
+            const maxTokens =
+              summaryOutputTokens > replyRoom
+                ? await resolveSmallerSummaryReply(replyRoom)
+                : undefined;
+            if (summaryOutputTokens > replyRoom && maxTokens === undefined) {
+              log.info("Cached summary does not fit; summarizing from saved history instead");
               throw new Error("the request, instruction and output exceed the context window");
             }
             const response = await consumeAgentCoreStream(
@@ -766,6 +820,7 @@ export function createRequestBoundaryCompaction(params: {
                 },
                 {
                   ...summaryOptions,
+                  ...(maxTokens === undefined ? {} : { maxTokens }),
                   signal: requestOptions.signal
                     ? AbortSignal.any([signal, requestOptions.signal])
                     : signal,
