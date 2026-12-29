@@ -26,7 +26,7 @@ export function MobileHeaderNotice(props: { notice: MobileHeaderNoticeContent })
             onClick={(event) => notice().onOpenMachine(event.currentTarget)}
           >
             <Icon name="monitor" />
-            <span class="mobile-header__device-name">{notice().deviceName}</span>
+            <span class="text-ellipsis">{notice().deviceName}</span>
             <span>{t("common.offline")}</span>
             <Icon name="chevronRight" />
           </button>

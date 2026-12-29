@@ -285,19 +285,11 @@
 .mobile-update {
   grid-area: update;
   display: flex;
-  margin: 4px 12px;
+  margin: var(--floating-header-clearance, 4px) 12px 4px;
 }
 
-:is(.agent-chat__header--mobile, .topbar):has(.mobile-header__notices) ~ .mobile-update {
-  margin-top: 42px;
-}
-
-.mobile-update > span,
-.mobile-header__device-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+:has(.mobile-header__notices) ~ .mobile-update {
+  margin-top: calc(var(--floating-header-clearance, 0px) + 42px);
 }
 
 .mobile-header__notice-divider {
@@ -484,17 +476,17 @@
       scroll-padding-top: var(--floating-header-clearance);
     }
 
-    & > .mobile-update,
-    & > .shell-config-read-only {
+    & .shell-config-read-only {
       margin-top: var(--floating-header-clearance);
+    }
 
-      & + .shell-config-read-only {
-        margin-top: 0;
-      }
+    & > .mobile-update + .shell-config-read-only {
+      margin-top: 0;
+    }
 
-      & + main.content {
-        padding-top: 8px;
-      }
+    & > .mobile-update + main.content,
+    & .shell-config-read-only + main.content {
+      padding-top: 8px;
     }
   }
 }

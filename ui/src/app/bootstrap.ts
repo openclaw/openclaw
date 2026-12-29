@@ -339,17 +339,21 @@ export function bootstrapApplication(
     connectionBootstrap,
   });
   const stopConfigWriteSuspension = bindUpdateConfigWriteInterlock(overlays, runtimeConfig);
+  let loadingUpdateToast = false;
   async function startUpdateToast() {
     const { bindUpdateToast } = await import("./update-toast.ts");
     startupLifecycle.signal.throwIfAborted();
-    return bindUpdateToast(gateway, overlays);
+    const stop = bindUpdateToast(gateway, overlays, startsApplicationRouter);
+    stopUpdateToast();
+    return stop;
   }
   const stopUpdateToast = overlays.subscribe(({ updateRun }) => {
-    if (updateRun?.origin.noticeSurface === "app") {
-      stopUpdateToast();
-      startupLifecycle.trackDisposer(startUpdateToast(), (error) =>
-        console.error("[openclaw] update notice unavailable", error),
-      );
+    if (!loadingUpdateToast && updateRun?.origin.noticeSurface === "app") {
+      loadingUpdateToast = true;
+      startupLifecycle.trackDisposer(startUpdateToast(), (error) => {
+        loadingUpdateToast = false;
+        console.error("[openclaw] update notice unavailable", error);
+      });
     }
   });
   const navigation = createApplicationNavigationPreferences(theme);

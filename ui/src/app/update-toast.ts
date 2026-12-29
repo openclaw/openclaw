@@ -12,6 +12,7 @@ import { resolveKnownUpdateGuidance } from "./update-guidance.ts";
 export function bindUpdateToast(
   gateway: ApplicationGateway,
   overlays: ApplicationOverlays,
+  hasShell: boolean,
 ): () => void {
   if (isNativeMobileHost()) {
     return () => {};
@@ -32,7 +33,7 @@ export function bindUpdateToast(
     registerEnglishCatalog(registerUpdateToastEnglish);
     const running = run.status === "running";
     const waiting = running && run.phase === "requested";
-    const inline = running && !isNativeEmbedHost() && isMobileNavLayout();
+    const inline = running && hasShell && !isNativeEmbedHost() && isMobileNavLayout();
     const reconnecting = running && !inline && gateway.snapshot.phase !== "connected";
     const key = running ? (waiting ? "preparing" : "processing") : run.status;
     const message = reconnecting ? t("updates.dialog.reconnecting") : t(`updates.run.toast.${key}`);
