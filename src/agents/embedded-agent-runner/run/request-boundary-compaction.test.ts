@@ -37,7 +37,11 @@ import {
 } from "../../../test-utils/plugin-registration.js";
 import { useSessionStoreTempDirs } from "../../../test-utils/session-state-cleanup.js";
 import { applyAgentCompactionSettingsFromConfig } from "../../agent-settings.js";
-import { clearBoundaryMaintenance, declineEngineCompaction } from "../../context-pressure.js";
+import {
+  clearBoundaryMaintenance,
+  declineEngineCompaction,
+  waitForHeldSummary,
+} from "../../context-pressure.js";
 import {
   extractObservedOverflowContextWindow,
   extractObservedOverflowTokenCount,
@@ -3282,6 +3286,28 @@ describe("idle summary held by keep-warm", () => {
     expect(retried.slice(1).join("\n")).not.toContain("remember copper");
     expect(retried.filter((text) => text.includes("what is the codeword?"))).toHaveLength(1);
     expect(heldFor(f.manager)).toBeUndefined();
+  });
+
+  it.each([
+    ["commits nothing", true],
+    ["is refused before it is tried", false],
+  ])("rebuilds a waiting cold return once when its held summary %s", async (_name, toolSafe) => {
+    const f = await idleSession({ toolSafe });
+    const held = heldFor(f.manager);
+    const compact = vi.spyOn(f.session, agentSessionRunWarmCompaction).mockResolvedValue(undefined);
+    expect(waitForHeldSummary("warm-run", true)).toBe(true);
+    await expect(f.prepareRequest(100)).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    expect(f.onCompacted).toHaveBeenCalledOnce();
+    expect(waitForHeldSummary("warm-run", true)).toBe(false);
+    // The rebuilt request leaves the summary, still valid, for a later compaction.
+    await expect(f.prepareRequest(100)).resolves.toBeUndefined();
+    expect(compact).toHaveBeenCalledTimes(toolSafe ? 1 : 0);
+    expect(held).toBeDefined();
+    expect(heldFor(f.manager)).toBe(held);
+    expect(compactionEntries(f.manager)).toHaveLength(0);
+    expect(requests).toHaveLength(0);
   });
 
   it("applies a held summary without the threshold memory checkpoint", async () => {
