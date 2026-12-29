@@ -69,7 +69,7 @@ function bindChatPickerOverlay(
       onOpenChange?.(details);
     }
   });
-  const toggle = (returnFocus = false) => {
+  const toggle = (returnFocus = !details.open && overlay.containsFocus()) => {
     if (details.open === overlay.open) {
       return;
     }
@@ -88,33 +88,11 @@ function bindChatPickerOverlay(
     toggle(returnFocus);
   };
   sync();
-  let holdsFocus = false;
-  const stopFocusIn = listen(details, "focusin", () => (holdsFocus = true));
-  const stopFocusOut = listen(details, "focusout", (event: FocusEvent) => {
-    const next = event.relatedTarget;
-    holdsFocus = next === null || details.contains(next as Node);
-  });
-  const close = () => {
-    if (!details.open) {
-      return;
-    }
-    const focused = details.ownerDocument.activeElement;
-    const lost = !focused || focused === details.ownerDocument.body;
-    const keepPlace = holdsFocus && (lost || details.contains(focused));
-    details.open = false;
-    toggle();
-    if (keepPlace) {
-      trigger.focus();
-    }
-  };
   return {
-    close,
     onClick: activate,
     onToggle: toggle,
     dispose() {
       stop();
-      stopFocusIn();
-      stopFocusOut();
       details.removeAttribute("data-chat-native-picker");
       overlay.dispose();
       anchor.dispose();
@@ -142,7 +120,6 @@ export function createChatPickerOverlay(
     details: (element: HTMLDetailsElement) => (details = element),
     trigger: (element: HTMLElement) => (trigger = element),
     surface: (element: HTMLElement) => (surface = element),
-    close: () => binding?.close(),
     onClick: (event: MouseEvent) => binding?.onClick(event),
     onToggle: () => binding?.onToggle(),
   };

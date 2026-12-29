@@ -7,7 +7,7 @@ import { FAVORITES_GROUP } from "./chat-model-picker-options.tsx";
 
 registerEnglishCatalog(registerModelPickerEnglish);
 
-function modelAuthState(options: ChatModelPickerOption[]) {
+export function modelAuthState(options: ChatModelPickerOption[]) {
   if (
     !options.length ||
     !options.every(

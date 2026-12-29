@@ -20,6 +20,7 @@ import {
 } from "../../../lib/model-runtime-choice.ts";
 import { i18nRevision, registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { ChatEffortPicker, type ChatEffortPickerParams } from "./chat-effort-picker.tsx";
+import { modelAuthState } from "./chat-model-auth-state.tsx";
 import {
   prepareChatModelCatalog,
   resolveChatModelPickerLabel,
@@ -484,6 +485,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       ) &&
       hasNoConnectedChatModel(props.modelCatalog, props.modelAuthStatusResult);
     const modelSettingsPending = props.modelSwitching || props.modelSettingsPending;
+    const authState = props.fixedSlots ? modelAuthState(modelOptions) : undefined;
     const thinking = resolveChatThinkingSelectState({
       catalog: props.modelCatalog,
       defaults: props.thinkingDefaults,
@@ -667,13 +669,21 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
           ? {
               loading:
                 !retired &&
-                (!props.connected ||
-                  Boolean(props.initialDefaultsPending) ||
+                props.connected &&
+                (Boolean(props.initialDefaultsPending) ||
                   (!hasResolvableModel &&
                     (catalogState.status === "loading" ||
                       catalogState.status === "idle" ||
                       Boolean(catalogState.pendingProviders?.length)))),
-              unavailableReason: catalogTriggerStatus ?? t("chat.modelControls.effortUnavailable"),
+              unavailableReason: !props.connected
+                ? t("common.offline")
+                : authState
+                  ? t(
+                      authState.failed
+                        ? "modelSetup.failure.auth"
+                        : "modelSetup.candidates.signInNeeded",
+                    )
+                  : (catalogTriggerStatus ?? t("chat.modelControls.effortUnavailable")),
             }
           : undefined,
       },

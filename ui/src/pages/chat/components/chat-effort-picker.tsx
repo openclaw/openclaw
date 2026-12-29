@@ -1,4 +1,4 @@
-import { Show, createEffect, createMemo, createSignal, createUniqueId, lazy } from "solid-js";
+import { Show, createMemo, createSignal, createUniqueId, lazy } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { StrokeIcon } from "../../../components/solid/stroke-icon.tsx";
 import "../../../components/tooltip.ts";
@@ -125,14 +125,10 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
       {(_visible) => {
         const [open, setOpen] = createSignal(false);
         const pickerOverlay = createChatPickerOverlay((details) => setOpen(details.open));
-        createEffect(inactive, (unavailable) => {
-          if (unavailable) {
-            pickerOverlay.close();
-          }
-        });
         return (
           <details
             ref={pickerOverlay.details}
+            open={inactive() ? false : undefined}
             onClick={pickerOverlay.onClick}
             onToggle={pickerOverlay.onToggle}
             class={[

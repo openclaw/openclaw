@@ -128,7 +128,9 @@ export function renderControl(
     if (openedPickers.has(picker)) {
       continue;
     }
-    openedPickers.add(picker);
+    if (!picker.querySelector('.chat-controls__effort-trigger[aria-disabled="true"]')) {
+      openedPickers.add(picker);
+    }
     picker.open = true;
     picker.dispatchEvent(new Event("toggle"));
     flush();

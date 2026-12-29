@@ -378,6 +378,41 @@ it("closes the open Effort dialog when a refresh removes its choices", async () 
   }
 });
 
+it.each([
+  ["offline", "Disconnected"],
+  ["sign-in", "Sign-in needed"],
+])("does not blame the model when Effort is blocked by %s", async (cause, title) => {
+  const signIn = cause === "sign-in";
+  const state = contextWith([
+    {
+      provider: "openai",
+      id: "gpt-5.5",
+      name: "GPT 5.5",
+      reasoning: true,
+      ...(signIn ? { available: false, unavailableReason: "missing-auth" as const } : {}),
+    },
+  ]);
+  const agent = { id: "main", model: { primary: "openai/gpt-5.5" } };
+  const control = new NewSessionModelControl(() => undefined);
+  const options = { agent, agentId: "main", context: state.context, sending: false };
+  control.load(state.context, "main", true, { agent });
+  if (!signIn) {
+    state.context.gateway.snapshot.phase = "disconnected";
+  }
+  const view = mountSolid(() => <NewSessionModelControlView control={control} options={options} />);
+  const trigger = () => view.container.querySelector(".chat-controls__effort-trigger");
+  try {
+    await waitForSolid(() => {
+      expect(trigger()?.getAttribute("aria-busy")).toBe("false");
+      expect(trigger()?.getAttribute("aria-disabled")).toBe("true");
+      expect(trigger()?.getAttribute("title")).toContain(title);
+    });
+  } finally {
+    view.unmount();
+    control.reset();
+  }
+});
+
 it("retains accepted rows and search through failed refresh, then retires them on a new scope", async () => {
   const initial = { models: [{ provider: "example", id: "current", name: "Current model" }] };
   const state = contextWith(initial.models);
@@ -429,6 +464,10 @@ it("retains accepted rows and search through failed refresh, then retires them o
     const next = deferred<ModelCatalogResult>();
     state.request.mockImplementation(() => next.promise);
     const otherAgent = { id: "other", model: { primary: "example/next" } };
+    const picker = container.querySelector<HTMLDetailsElement>(".chat-controls__model-picker")!;
+    picker.open = false;
+    picker.dispatchEvent(new Event("toggle"));
+    flush();
     control.load(state.context, "other", true, { agent: otherAgent });
     renderControl(control, state.context, "other", otherAgent);
     flush();
