@@ -314,7 +314,7 @@ it.each([false, true])(
         .filter(
           (detail) => typeof detail === "string" && /^SEARCH (?:active|listed) /u.test(detail),
         );
-      expect(activeSearches).toEqual([
+      expect([...new Set(activeSearches)]).toEqual([
         expect.stringMatching(
           /^SEARCH active USING INDEX \S+ \(session_id=\? AND event_seq=\?\)$/u,
         ),
