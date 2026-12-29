@@ -139,25 +139,23 @@ export function readIndexedCustomBranchSequences(
   // unbroken raw parent_id chain (e0 <- e1 <- ... <- leaf) with strictly increasing
   // seq and no labels or off-path entries except plain rewinds. That guarantees exact
   // ancestry parity with SessionEntryNavigation even across opaque links and resets.
+  // Count the whole prefix by sequence and the exceptions by type. Filtering the
+  // whole range by type makes SQLite visit the identity table for every entry.
+  // readIndexedTranscriptHeader already rejected identities without a type.
+  const identities = db
+    .selectFrom("transcript_event_identities")
+    .where("session_id", "=", sessionId)
+    .where("seq", "<=", leaf.seq);
+  const count = identities.select((eb) => eb.fn.countAll<number>().as("n"));
   const prefixCheck = executeSqliteQueryTakeFirstSync(
     database.db,
-    db
-      .selectFrom("transcript_event_identities")
+    identities
+      .select((eb) => eb.fn.countAll<number>().as("total_count"))
       .select((eb) => [
-        eb.fn.countAll<number>().as("identity_count"),
-        eb.fn
-          .countAll<number>()
-          .filterWhere("event_type", "not in", ["label", "reset"])
-          .as("plain_count"),
+        count.where("event_type", "=", "session").as("session_count"),
+        count.where("event_type", "in", ["label", "reset"]).as("label_or_reset_count"),
         eb
-          .exists(
-            db
-              .selectFrom("transcript_event_identities")
-              .select("seq")
-              .where("session_id", "=", sessionId)
-              .where("seq", "<=", leaf.seq)
-              .where("event_type", "in", ["leaf", "label"]),
-          )
+          .exists(identities.select("seq").where("event_type", "in", ["leaf", "label"]))
           .as("has_control_or_label"),
         eb
           .exists(
@@ -203,18 +201,20 @@ export function readIndexedCustomBranchSequences(
               ),
           )
           .as("has_non_linear_parent"),
-      ])
-      .where("session_id", "=", sessionId)
-      .where("seq", "<=", leaf.seq)
-      .where("event_type", "!=", "session"),
+      ]),
   );
-  if (!prefixCheck || prefixCheck.has_non_linear_parent) {
+  if (
+    !prefixCheck ||
+    prefixCheck.has_non_linear_parent ||
+    prefixCheck.session_count === null ||
+    prefixCheck.label_or_reset_count === null
+  ) {
     return undefined;
   }
-  const rewound =
-    prefixCheck.identity_count !== leaf.active_position + 1 || prefixCheck.has_control_or_label;
+  const identityCount = prefixCheck.total_count - prefixCheck.session_count;
+  const rewound = identityCount !== leaf.active_position + 1 || prefixCheck.has_control_or_label;
   if (rewound) {
-    if (prefixCheck.plain_count !== leaf.seq) {
+    if (identityCount - prefixCheck.label_or_reset_count !== leaf.seq) {
       return undefined;
     }
     const returns = iterateSqliteQuerySync(

@@ -3,6 +3,10 @@ import { serialize } from "node:v8";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import {
+  applyTranscriptPlanStatistics,
+  captureTranscriptSql,
+} from "../../../test/helpers/transcript-plan-stats.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { collectCodeModeStoreWrites } from "../../agents/code-mode-session-store-replay.js";
 import {
@@ -558,12 +562,29 @@ it("reads active-branch custom-branch and code-mode-store entries via index with
     const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
     const navigationSpy = vi.spyOn(reportReader, "readTranscriptReportNavigation");
     try {
-      const storeResult = readSessionTranscriptMaintenance(database, scope, {
-        operation: "code-mode-store",
-        leafEntryId: leafId,
+      const native = requireNativeSqliteDatabase(database.db);
+      const { queries } = captureTranscriptSql(native, () => {
+        const storeResult = readSessionTranscriptMaintenance(database, scope, {
+          operation: "code-mode-store",
+          leafEntryId: leafId,
+        });
+        expect(storeResult.store?.writes.get(null)?.get("key")?.value).toBe("second");
       });
-      expect(storeResult.store?.writes.get(null)?.get("key")?.value).toBe("second");
       expect(navigationSpy).not.toHaveBeenCalled();
+      const prefix = queries.find(({ columns }) => columns.includes("has_non_linear_parent"));
+      assert(prefix);
+      for (const stats of ["none", "analyzed", "team"] as const) {
+        applyTranscriptPlanStatistics(native, stats);
+        const counts = native
+          .prepare(`EXPLAIN QUERY PLAN ${prefix.sql}`)
+          .all()
+          .map((row) => String(row.detail))
+          .filter((detail) => /^(?:SCAN|SEARCH) transcript_event_identities /u.test(detail));
+        expect(counts.length).toBeGreaterThan(0);
+        for (const access of counts) {
+          expect(access, stats).toContain("USING COVERING INDEX");
+        }
+      }
 
       const branchResult = readSessionTranscriptMaintenance(database, scope, {
         operation: "custom-branch",
