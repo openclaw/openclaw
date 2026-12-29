@@ -2816,6 +2816,7 @@ packages/ai/src/env-api-keys.ts
 packages/ai/src/host.ts
 packages/ai/src/internal/default-runtime.ts
 packages/ai/src/internal/openai-responses-payload-policy.ts
+packages/ai/src/internal/provider-attempt.ts
 packages/ai/src/internal/retry-after.ts
 packages/ai/src/internal/runtime.ts
 packages/ai/src/internal/shared.ts
