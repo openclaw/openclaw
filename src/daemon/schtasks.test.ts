@@ -131,9 +131,19 @@ describe("readScheduledTaskCommand", () => {
   );
 
   const relativeVbs = buildHiddenLauncherScript({ scriptPath: "g.cmd", taskSupervisor: true });
-  const incompleteVbs = relativeVbs.split("WScript.Quit")[0];
+  const targetHint = "Keep any WScript launcher marker in place. Change only the Run target";
+  const bodyHint =
+    "Keep any WScript launcher marker in place. Restore the generated VBS wrapper structure. Remove extra statements";
+  const incompleteVbs = relativeVbs.slice(0, relativeVbs.indexOf("WScript.Quit"));
   it.each([
     ["C:\\gateway.vbs", "Unrecognized Scheduled Task VBS wrapper"],
+    [
+      "C:\\extra.vbs",
+      "Unrecognized Scheduled Task VBS wrapper",
+      "",
+      buildHiddenLauncherScript({ scriptPath: "C:\\gateway.cmd", taskSupervisor: true }) +
+        'WScript.Echo "extra"\r\n',
+    ],
     ["C:\\relative.vbs", "Scheduled Task VBS target is not absolute and literal", "", relativeVbs],
     ['"C:\\gateway.vbs"', "Scheduled Task launcher path is not absolute and literal"],
     ["C:\\gateway.ps1", "Unsupported Scheduled Task action"],
@@ -149,7 +159,7 @@ describe("readScheduledTaskCommand", () => {
       }),
     ).rejects.toThrow(
       reason.includes("VBS")
-        ? `${reason}. Keep the generated VBS setup, including any WScript launcher marker. Restore or fix only the Run call in place`
+        ? `${reason}. ${body === relativeVbs ? targetHint : bodyHint}`
         : `${inspectionError} The task action was refused: ${reason}. Accepted Scheduled Task action shapes: one executable action: a native .exe; Program (paste the absolute path printed by PowerShell: Join-Path $env:SystemRoot System32\\cmd.exe) with Arguments /d /s /c ""<launcher>.cmd""; wscript.exe with Arguments "<launcher>.vbs".`,
     );
   });
@@ -162,10 +172,9 @@ describe("readScheduledTaskCommand", () => {
       const hint =
         ext === "cmd"
           ? 'Unrecognized Startup launcher. Accepted Startup entry shapes: start "" /min cmd.exe /d /c "<launcher>.cmd".'
-          : (ext === "relative"
-              ? "VBS Startup target is not absolute and literal"
-              : "Unrecognized VBS Startup launcher") +
-            '. Accepted VBS Startup wrapper: WScript.Quit CreateObject("WScript.Shell").Run("""<launcher>.cmd""", 0, True).';
+          : ext === "relative"
+            ? `VBS Startup target is not absolute and literal. ${targetHint}`
+            : `Unrecognized VBS Startup launcher. ${bodyHint}`;
       const body = ext === "relative" ? relativeVbs : "invalid";
       mockLauncherFiles(new Map([[startupEntry, body]]));
       spawnSync.mockReturnValue({ status: 1, stdout: "-2147024894" });

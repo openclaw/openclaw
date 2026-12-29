@@ -296,16 +296,16 @@ const ACCEPTED_TASK_ACTION_SHAPES =
 const ACCEPTED_STARTUP_ENTRY_SHAPES = 'start "" /min cmd.exe /d /c "<launcher>.cmd"';
 
 function launcherRepairHint(reason: string, startup: boolean): string {
-  const example = 'WScript.Quit CreateObject("WScript.Shell").Run("""<launcher>.cmd""", 0, True)';
+  const preserve = "Keep any WScript launcher marker in place.";
   switch (reason) {
     case STARTUP_CONFLICT:
       return "Verify the intended Gateway script and point both the CMD and VBS Startup entries to it.";
     case INVALID_TASK_VBS:
-    case INVALID_TASK_VBS_TARGET:
-      return "Keep the generated VBS setup, including any WScript launcher marker. Restore or fix only the Run call in place using the absolute, literal path to the intended Gateway .cmd file. Wait for the command to finish (0, True).";
     case "Unrecognized VBS Startup launcher":
+      return `${preserve} Restore the generated VBS wrapper structure. Remove extra statements and restore any missing shell setup or Run call. Use the absolute, literal path to the intended Gateway .cmd file and wait for it to finish (0, True).`;
+    case INVALID_TASK_VBS_TARGET:
     case INVALID_VBS_TARGET:
-      return `Accepted VBS Startup wrapper: ${example}.`;
+      return `${preserve} Change only the Run target to the absolute, literal path to the intended Gateway .cmd file.`;
     default:
       return startup
         ? `Accepted Startup entry shapes: ${ACCEPTED_STARTUP_ENTRY_SHAPES}.`
