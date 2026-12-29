@@ -18,6 +18,7 @@ type ModuleValue<T = number> = { value: T };
 function write(root: string, file: string, source: string) {
   fs.writeFileSync(path.join(root, file), source);
 }
+const conditionalManifest = '{"dependencies":{"conditional-dependency":"1.0.0"}}';
 const fileUrl = (root: string, file: string) => pathToFileURL(path.join(root, file)).href;
 const valueModule = (value: number, name = "value") => `export const ${name} = ${value};`;
 async function expectImportedValue<T>(promise: Promise<ModuleValue<T>>, value: T) {
@@ -212,7 +213,7 @@ describe("native plugin generation interop", () => {
       module.exports = { default: { value, read() { return this.value; } },
         required: require('conditional-dependency').value };
     `,
-        "package.json": '{"dependencies":{"conditional-dependency":"1.0.0"}}',
+        "package.json": conditionalManifest,
         "node_modules/conditional-dependency/package.json":
           '{"exports":{"import":"./import.mjs","require":"./require.cjs"}}',
         "node_modules/conditional-dependency/import.mjs": valueModule(42),
@@ -257,7 +258,7 @@ describe("native plugin generation interop", () => {
     const root = fixture({
       "value.ts": valueModule(1),
       "nested/value.ts": valueModule(2),
-      "package.json": '{"dependencies":{"conditional-dependency":"1.0.0"}}',
+      "package.json": conditionalManifest,
       "node_modules/conditional-dependency/package.json":
         '{"exports":{"custom":"./custom.mjs","import":"./import.mjs"}}',
       "node_modules/conditional-dependency/custom.mjs": valueModule(3),
@@ -837,7 +838,7 @@ describe("native plugin generation interop", () => {
 
   it("preserves import and require package conditions in synchronous and lazy modules", async () => {
     const root = fixture({
-      "package.json": JSON.stringify({ dependencies: { "conditional-dependency": "1.0.0" } }),
+      "package.json": conditionalManifest,
       "entry.ts": `import type { module, exports } from "missing-type-only-package";
         import { createRequire } from "node:module";
         import { value, token } from "conditional-dependency";

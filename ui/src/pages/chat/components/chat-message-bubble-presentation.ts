@@ -280,7 +280,7 @@ export function messageMarkdownRenderOptions(
   markdown: string | null,
   opts: Pick<
     GroupedMessageOptions,
-    "onOpenImage" | "fetchLinkFavicon" | "isStreaming" | "skillCommands"
+    "onOpenImage" | "linkFavicons" | "fetchLinkFavicon" | "isStreaming" | "skillCommands"
   >,
 ): MarkdownRenderOptions {
   return {
@@ -297,7 +297,7 @@ export function messageMarkdownRenderOptions(
     interactiveImages: opts.onOpenImage !== undefined,
     sessionLinks: true,
     tableInteractions: "enabled",
-    linkFavicons: Boolean(opts.fetchLinkFavicon) && !opts.isStreaming,
+    linkFavicons: opts.linkFavicons ?? Boolean(opts.fetchLinkFavicon),
   };
 }
 

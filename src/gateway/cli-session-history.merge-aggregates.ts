@@ -17,6 +17,7 @@ type CliAssistantSegment = { text: string };
 type LocalTurn = {
   order: number;
   timestamp?: number;
+  recordTimestamp?: number;
   externalIdentity?: boolean;
 };
 
@@ -24,6 +25,7 @@ type LocalTurnBucket = {
   turns: readonly LocalTurn[];
   cursor: number;
   timestampedByTime: Array<{ index: number; timestamp: number }>;
+  recordedByTime: Array<{ index: number; timestamp: number }>;
   allFrom: number[];
   openFrom: number[];
 };
@@ -40,21 +42,28 @@ function suffixCounts(
   return counts;
 }
 
-function createLocalTurnBucket(turns: readonly LocalTurn[]): LocalTurnBucket {
-  const timestampedByTime = turns
-    .map((turn, index) =>
-      turn.timestamp === undefined ? undefined : { index, timestamp: turn.timestamp },
-    )
-    .filter((entry): entry is { index: number; timestamp: number } => entry !== undefined)
+function sortTurnsByTime(
+  turns: readonly LocalTurn[],
+  read: (turn: LocalTurn) => number | undefined,
+): Array<{ index: number; timestamp: number }> {
+  return turns
+    .flatMap((turn, index) => {
+      const timestamp = read(turn);
+      return timestamp === undefined ? [] : [{ index, timestamp }];
+    })
     .toSorted((left, right) =>
       left.timestamp === right.timestamp
         ? left.index - right.index
         : left.timestamp - right.timestamp,
     );
+}
+
+function createLocalTurnBucket(turns: readonly LocalTurn[]): LocalTurnBucket {
   return {
     turns,
     cursor: 0,
-    timestampedByTime,
+    timestampedByTime: sortTurnsByTime(turns, (turn) => turn.timestamp),
+    recordedByTime: sortTurnsByTime(turns, (turn) => turn.recordTimestamp),
     allFrom: suffixCounts(turns, () => true),
     openFrom: suffixCounts(turns, (turn) => turn.externalIdentity !== true),
   };
@@ -192,21 +201,15 @@ function takeAlignedLocalTurn(
   timestamp: number | undefined,
   acceptedOrder: number,
   excludeExternalIdentity: boolean,
+  byRecordTime: boolean,
 ): number | undefined {
-  if (timestamp !== undefined && bucket.timestampedByTime.length > 0) {
-    const start = firstTimestampIndex(
-      bucket.timestampedByTime,
-      timestamp - DEDUPE_TIMESTAMP_WINDOW_MS,
-      false,
-    );
-    const end = firstTimestampIndex(
-      bucket.timestampedByTime,
-      timestamp + DEDUPE_TIMESTAMP_WINDOW_MS,
-      true,
-    );
+  const byTime = byRecordTime ? bucket.recordedByTime : bucket.timestampedByTime;
+  if (timestamp !== undefined && byTime.length > 0) {
+    const start = firstTimestampIndex(byTime, timestamp - DEDUPE_TIMESTAMP_WINDOW_MS, false);
+    const end = firstTimestampIndex(byTime, timestamp + DEDUPE_TIMESTAMP_WINDOW_MS, true);
     let matched: number | undefined;
     for (let index = start; index < end; index += 1) {
-      const turnIndex = bucket.timestampedByTime[index]?.index;
+      const turnIndex = byTime[index]?.index;
       if (turnIndex === undefined) {
         continue;
       }
@@ -241,6 +244,7 @@ export type LocalCoverageUser = {
   id: number;
   text: string;
   timestamp: number | null;
+  recordTimestamp: number | null;
   externalIdentity: boolean;
 };
 
@@ -252,6 +256,7 @@ type ImportedCoverageNote = {
   matchedLocalTurn?: number;
   matchedLocalText?: string | null;
   matchedByIdentity?: boolean;
+  matchedByRecordTime?: boolean;
   excludeExternalIdentity?: boolean;
   toolResult?: boolean;
   hasText?: boolean;
@@ -316,6 +321,7 @@ export function createCliAssistantCoverage(): {
         const turn: LocalTurn = {
           order: user.id,
           ...(user.timestamp === null ? {} : { timestamp: user.timestamp }),
+          ...(user.recordTimestamp === null ? {} : { recordTimestamp: user.recordTimestamp }),
           ...(user.externalIdentity ? { externalIdentity: true } : {}),
         };
         const existing = grouped.get(user.text);
@@ -351,6 +357,7 @@ export function createCliAssistantCoverage(): {
               entry.timestamp ?? undefined,
               entry.matchedLocalTurn,
               entry.excludeExternalIdentity === true,
+              entry.matchedByRecordTime === true,
             )
           : undefined;
         return {};

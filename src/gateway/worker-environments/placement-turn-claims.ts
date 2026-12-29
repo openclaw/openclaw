@@ -22,6 +22,7 @@ import {
   publishPlacementWorkspaceJournalState,
 } from "./placement-turn-authority.js";
 import { deferWorkerTurnClaimClosed } from "./placement-turn-claim-events.js";
+import type { WorkspaceResultCancellationReason } from "./placement-turn-claims.types.js";
 import {
   assertSessionWorkspaceUnreserved,
   selectActiveSessionWorkspaceReservation,
@@ -342,13 +343,13 @@ export function createPlacementTurnClaimOps(runtime: PlacementStoreRuntime) {
 
     cancelWorkspaceResultAndReleaseTurn(
       claim: WorkerSessionTurnClaim,
-      options?: { reason: "node-disconnect" },
+      options?: { reason: WorkspaceResultCancellationReason },
     ): WorkerSessionPlacementRecord {
       const sessionId = required(claim.sessionId, "session id");
       const claimId = required(claim.claimId, "turn claim id");
       const runId = required(claim.runId, "turn claim run id");
       const nodeDisconnect = options?.reason === "node-disconnect";
-      if (!nodeDisconnect && (claimId !== runId || !claimId.startsWith("reclaim-"))) {
+      if (!options && (claimId !== runId || !claimId.startsWith("reclaim-"))) {
         throw new Error(`Session ${sessionId} workspace result is not owned by reclaim`);
       }
       return write((db) => {
@@ -370,6 +371,7 @@ export function createPlacementTurnClaimOps(runtime: PlacementStoreRuntime) {
           pending.claim_id !== claimId ||
           pending.run_id !== runId ||
           pending.workspace_accepted_at_ms !== null ||
+          (options?.reason === "save-failed" && pending.repository_disk_authority_json !== null) ||
           (nodeDisconnect &&
             (current.state !== "active" ||
               current.executionMode !== "remote-exec" ||

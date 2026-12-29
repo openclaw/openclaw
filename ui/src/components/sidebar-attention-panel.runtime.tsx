@@ -34,6 +34,7 @@ import { CUSTODIAN_PANEL_TOGGLE_EVENT } from "./panel-toggle-contract.ts";
 import type { SidebarAttentionDismissal } from "./sidebar-attention-dismissals.ts";
 import {
   inboxEntryIdentity,
+  sidebarInboxEntryDismissals,
   sidebarInboxEntryMatchesTab,
   sidebarInboxTabCounts,
   type SidebarAttentionItem,
@@ -267,8 +268,7 @@ function SidebarInboxItem(props: {
   isMentionDismissing: (id: string) => boolean;
 }) {
   const dismiss = () => {
-    const dismissal = props.entry.dismissal;
-    if (dismissal) {
+    for (const dismissal of sidebarInboxEntryDismissals(props.entry)) {
       props.panel.onDismiss(dismissal);
     }
   };
@@ -465,9 +465,7 @@ export function SidebarAttentionPanel(
   const visibleEntries = createMemo(() =>
     props.entries.filter((entry) => sidebarInboxEntryMatchesTab(entry, selectedTab())),
   );
-  const visibleDismissals = createMemo(() =>
-    visibleEntries().flatMap((entry) => (entry.dismissal ? [entry.dismissal] : [])),
-  );
+  const visibleDismissals = createMemo(() => visibleEntries().flatMap(sidebarInboxEntryDismissals));
   const visibleMentions = createMemo(() =>
     visibleEntries().flatMap((entry) => (entry.type === "mention" ? [entry.mention.id] : [])),
   );

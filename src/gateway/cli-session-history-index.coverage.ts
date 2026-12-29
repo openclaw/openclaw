@@ -18,6 +18,7 @@ type CoverageTextRow = {
   local_seq: number | null;
   text: string | null;
   timestamp: number | null;
+  record_timestamp: number | null;
   external_key: string | null;
   role: string | null;
   consumed: number;
@@ -89,7 +90,12 @@ function isClaudeCliAssistantImport(role: string | null, metadata: string | null
 export function noteImportedCliCoverage(
   coverage: ReturnType<typeof createCliAssistantCoverage>,
   imported: Pick<HistoryRow, "role" | "text" | "timestamp" | "metadata" | "external_key">,
-  options: { match?: HistoryMatch; byIdentity: boolean; toolResult: boolean },
+  options: {
+    match?: HistoryMatch;
+    byIdentity: boolean;
+    byRecordTime?: boolean;
+    toolResult: boolean;
+  },
 ): number | undefined {
   const matchedUser = options.match?.role === "user" ? options.match : undefined;
   return coverage.noteImported({
@@ -100,6 +106,7 @@ export function noteImportedCliCoverage(
     matchedLocalTurn: matchedUser?.id,
     matchedLocalText: matchedUser ? decodeIndexedHistoryText(matchedUser.text) : undefined,
     matchedByIdentity: options.byIdentity && matchedUser !== undefined,
+    matchedByRecordTime: options.byRecordTime === true,
     excludeExternalIdentity: imported.external_key !== null,
     toolResult: options.toolResult,
     hasText: imported.text !== null,
@@ -107,7 +114,9 @@ export function noteImportedCliCoverage(
 }
 
 export function toLocalCoverageUsers(
-  rows: ReadonlyArray<Pick<HistoryRow, "id" | "text" | "timestamp" | "external_key">>,
+  rows: ReadonlyArray<
+    Pick<HistoryRow, "id" | "text" | "timestamp" | "record_timestamp" | "external_key">
+  >,
 ): LocalCoverageUser[] {
   const users: LocalCoverageUser[] = [];
   for (const row of rows) {
@@ -119,6 +128,7 @@ export function toLocalCoverageUsers(
       id: row.id,
       text,
       timestamp: row.timestamp,
+      recordTimestamp: row.record_timestamp,
       externalIdentity: row.external_key !== null,
     });
   }
@@ -131,7 +141,7 @@ export function readCliHistoryCoverageUsers(database: DatabaseSync): LocalCovera
     database,
     db
       .selectFrom("messages")
-      .select(["id", "text", "timestamp", "external_key"])
+      .select(["id", "text", "timestamp", "record_timestamp", "external_key"])
       .where("local_seq", "is not", null)
       .where("role", "=", "user")
       .where("consumed", "=", 0)

@@ -4,17 +4,18 @@ import {
   createOperatorModelSelectionAssertion,
   type AdmittedRunOperatorAuthority,
 } from "../../agents/admitted-run-context.js";
+import { isStoredCredentialCompatibleWithAuthProvider } from "../../agents/auth-profiles/order.js";
 import {
   ensureAuthProfileStoreAsync,
   findPersistedAuthProfileCredentialAsync,
 } from "../../agents/auth-profiles/store-runtime.js";
-import type { ModelAliasIndex } from "../../agents/model-selection.js";
+import { resolveModelProviderAuthConfig } from "../../agents/model-auth-provider-route.js";
+import type { ModelAliasIndex, ModelRef } from "../../agents/model-selection.js";
 import {
   createModelVisibilityPolicy,
   type ModelVisibilityPolicy,
 } from "../../agents/model-visibility-policy.js";
 import { resolveOperatorModelDefault } from "../../agents/operator-model-policy.js";
-import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import {
   composeSessionSourceAssertion,
   type SessionSourceAssertion,
@@ -36,6 +37,15 @@ function validateOperatorSelection(
   } catch (error) {
     return formatErrorMessage(error);
   }
+}
+
+function acceptsStoredProfile(cfg: OpenClawConfig, selection: ModelRef, profileProvider: string) {
+  const { provider, model } = selection;
+  return isStoredCredentialCompatibleWithAuthProvider({
+    cfg: resolveModelProviderAuthConfig({ config: cfg, provider, modelId: model }),
+    provider,
+    credential: { provider: profileProvider },
+  });
 }
 
 async function resolveStoredNumericProfileModelDirective(
@@ -65,8 +75,9 @@ async function resolveStoredNumericProfileModelDirective(
   return profile ? { modelRaw, profileId, profileProvider: profile.provider } : null;
 }
 
-export async function resolveModelSelectionFromDirective(params: {
+type DirectiveSelectionParams = {
   directives: InlineDirectives;
+  accountModel?: ModelRef;
   cfg: OpenClawConfig;
   agentDir: string;
   defaultProvider: string;
@@ -77,23 +88,30 @@ export async function resolveModelSelectionFromDirective(params: {
   operatorAuthority?: AdmittedRunOperatorAuthority;
   agentId?: string;
   requesterProfileId?: string;
-}): Promise<{
+};
+
+type DirectiveSelectionResult = {
   modelSelection?: ModelDirectiveSelection;
   profileOverride?: string;
   errorText?: string;
   validateAuthProfileSelection?: () => string | undefined;
   validateModelSelection?: () => string | undefined;
   modelSelectionSource?: SessionSourceAssertion;
-}> {
-  if (!params.directives.hasModelDirective || !params.directives.rawModelDirective) {
+};
+
+export async function resolveModelSelectionFromDirective(
+  params: DirectiveSelectionParams,
+): Promise<DirectiveSelectionResult> {
+  const { directives, accountModel } = params;
+  if (!directives.hasModelDirective || (!directives.rawModelDirective && !accountModel)) {
     if (params.directives.rawModelProfile) {
       return { errorText: "Auth profile override requires a model selection." };
     }
     return {};
   }
 
-  const raw = params.directives.rawModelDirective.trim();
-  if (/^default$/i.test(raw)) {
+  const raw = directives.rawModelDirective?.trim() ?? "";
+  if (accountModel || /^default$/i.test(raw)) {
     const policy =
       params.modelPolicy ??
       createModelVisibilityPolicy({
@@ -103,6 +121,16 @@ export async function resolveModelSelectionFromDirective(params: {
         defaultProvider: params.defaultProvider,
         defaultModel: params.defaultModel,
       });
+    if (accountModel) {
+      if (!policy.allows(accountModel)) {
+        return { errorText: "This model is not allowed. Use /models to select an allowed model." };
+      }
+      return validateModelAndProfile(
+        params,
+        { ...accountModel, isDefault: false },
+        directives.rawModelProfile,
+      );
+    }
     const selection = resolveOperatorModelDefault({
       cfg: params.cfg,
       agentId: params.agentId,
@@ -153,14 +181,16 @@ export async function resolveModelSelectionFromDirective(params: {
     ? resolveSelection(storedNumericProfile.modelRaw)
     : null;
   const useStoredNumericProfile =
-    Boolean(storedNumericProfileSelection?.selection) &&
-    resolveProviderIdForAuth(storedNumericProfileSelection?.selection?.provider ?? "", {
-      config: params.cfg,
-    }) ===
-      resolveProviderIdForAuth(storedNumericProfile?.profileProvider ?? "", {
-        config: params.cfg,
-        storedCredential: true,
-      });
+    storedNumericProfile &&
+    storedNumericProfileSelection?.selection &&
+    acceptsStoredProfile(
+      params.cfg,
+      storedNumericProfileSelection.selection,
+      storedNumericProfile.profileProvider,
+    );
+  if (useStoredNumericProfile && directives.numericProfileConflict) {
+    return { errorText: "Use one /model command when selecting an account." };
+  }
   if (/^[0-9]+$/.test(raw)) {
     return {
       errorText: [
@@ -179,7 +209,19 @@ export async function resolveModelSelectionFromDirective(params: {
   if (resolved.error) {
     return { errorText: resolved.error };
   }
-  const modelSelection = resolved.selection;
+  return validateModelAndProfile(
+    params,
+    resolved.selection,
+    directives.rawModelProfile ??
+      (useStoredNumericProfile ? storedNumericProfile?.profileId : undefined),
+  );
+}
+
+async function validateModelAndProfile(
+  params: DirectiveSelectionParams,
+  modelSelection: ModelDirectiveSelection | undefined,
+  rawProfile: string | undefined,
+): Promise<DirectiveSelectionResult> {
   if (modelSelection) {
     const errorText = validateOperatorSelection(params.operatorAuthority, modelSelection);
     if (errorText) {
@@ -189,9 +231,6 @@ export async function resolveModelSelectionFromDirective(params: {
 
   let profileOverride: string | undefined;
   let validateAuthProfileSelection: (() => string | undefined) | undefined;
-  const rawProfile =
-    params.directives.rawModelProfile ??
-    (useStoredNumericProfile ? storedNumericProfile?.profileId : undefined);
   if (modelSelection && rawProfile) {
     const provider = modelSelection.provider;
     const agentDir = params.agentDir;
@@ -199,7 +238,8 @@ export async function resolveModelSelectionFromDirective(params: {
     const profileId = normalizeOptionalString(rawProfile);
     if (profileId) {
       let profileProvider: string;
-      if (isUserModelAuthProfileId(profileId)) {
+      const personal = isUserModelAuthProfileId(profileId);
+      if (personal) {
         const account = requesterProfileId
           ? await prepareUserModelAccountAuthority({
               profileId: requesterProfileId,
@@ -228,7 +268,10 @@ export async function resolveModelSelectionFromDirective(params: {
         }
         profileProvider = profile.provider;
       }
-      if (profileProvider !== provider) {
+      const compatible = personal
+        ? profileProvider === provider
+        : acceptsStoredProfile(params.cfg, modelSelection, profileProvider);
+      if (!compatible) {
         return {
           errorText: `Auth profile "${profileId}" is for ${profileProvider}, not ${provider}.`,
         };

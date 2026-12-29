@@ -21,6 +21,11 @@ import { acquireQaLease } from "../../.agents/skills/telegram-e2e-userbot/script
 import { restoreTelegramTestCredential } from "../../.agents/skills/telegram-e2e-userbot/scripts/telegram-test-credential.mjs";
 import { createTelegramFailureDiagnostic } from "./request-proof.ts";
 import { normalizeTelegramCapture } from "./telegram-capture.ts";
+import {
+  probeTelegramRuntime,
+  spawnTelegramRecorder,
+  telegramProofChild,
+} from "./telegram-proof-child.mts";
 import { startTelegramProofIngress } from "./telegram-proof-ingress.mts";
 import { parseTelegramProofPlan, type TelegramProofPlan } from "./telegram-proof-plan.ts";
 import {
@@ -187,24 +192,14 @@ async function preflight(candidate: string, image: string) {
     await podman(["rm", "--force", "--ignore", validationName]);
     await rm(temp, { recursive: true, force: true });
   }
-  const probe = await execute(
-    "python3",
-    ["scripts/mantis/telegram-driver-preflight.py", path.join(skill, "user-driver.py")],
-    {
-      timeout: 30_000,
-      maxBuffer: 65536,
-      env: {
-        PATH: process.env.PATH,
-        HOME: process.env.HOME,
-        TELEGRAM_USER_DRIVER_TDLIB_CACHE_DIR: process.env.TELEGRAM_USER_DRIVER_TDLIB_CACHE_DIR,
-      },
-    },
-  );
-  const tdlib = probe.stdout.trim();
+  const probe = await probeTelegramRuntime(skill);
+  const { path: tdlib, version: tdlibVersion } = z
+    .object({ path: z.string().min(1), version: z.string().min(1) })
+    .parse(JSON.parse(probe.stdout));
   await access(tdlib);
   const imageTag = proofImageTag(info.Id);
   await podman(["tag", info.Id, imageTag]);
-  return { imageId: info.Id, imageTag, tdlib, storageEnvironment };
+  return { imageId: info.Id, imageTag, tdlib, tdlibVersion, storageEnvironment };
 }
 const args = process.argv.slice(2);
 if (args[0] === "--preflight") {
@@ -441,22 +436,25 @@ async function run() {
       PATH: process.env.PATH,
       HOME: privateRoot,
       TELEGRAM_PROOF_AUTHORITY_FILE: authorityFile,
-      TELEGRAM_PROOF_PARENT_PID: String(process.pid),
       ...credential.driverEnv,
       TELEGRAM_USER_DRIVER_TDLIB_PATH: ready.tdlib,
     };
     stage = "leased-identity-validation";
     const status = await execute(
-      "python3",
-      [path.join(skill, "user-driver.py"), "status", "--json"],
-      { env: driverEnv, timeout: 120_000, maxBuffer: 65536, signal: aborted.signal },
+      ...telegramProofChild("python3", [path.join(skill, "user-driver.py"), "status", "--json"], {
+        env: driverEnv,
+        timeout: 120_000,
+        maxBuffer: 65536,
+        signal: aborted.signal,
+      }),
     );
     const user = z
       .object({
         ok: z.literal(true),
         authorized: z.literal(true),
         testDc: z.literal(true),
-        tdlibVersion: z.literal("1.8.67"),
+        // The workflow's trusted skill owns TDLib. The PR image supplies the Gateway.
+        tdlibVersion: z.literal(ready.tdlibVersion),
         user: z.object({ id: z.number().int().safe().positive() }),
       })
       .parse(JSON.parse(status.stdout));
@@ -659,14 +657,9 @@ async function run() {
     ensureActive();
     ingress.armScenario();
     stage = "selected-test-server-scenario";
-    recorder = spawn(
-      "python3",
+    recorder = spawnTelegramRecorder(
+      skill,
       [
-        path.join(skill, "user-record.py"),
-        "--proof-parent-pid",
-        String(process.pid),
-        "--proof-deadline-unix-ms",
-        String(Date.now() + plan.maxDurationMs + 30_000),
         "--scenario",
         scenario,
         "--ready-file",
@@ -681,7 +674,9 @@ async function run() {
         "--output",
         summary,
       ],
-      { env: driverEnv, stdio: ["ignore", "pipe", "pipe"], signal: aborted.signal },
+      Date.now() + plan.maxDurationMs + 30_000,
+      driverEnv,
+      aborted.signal,
     );
     let logBytes = 0;
     const chunks: Buffer[] = [];

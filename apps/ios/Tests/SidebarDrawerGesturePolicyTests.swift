@@ -46,12 +46,12 @@ struct SidebarDrawerGesturePolicyTests {
         #expect(policy.intent(start: CGPoint(x: 20, y: 30), translation: rightward) == nil)
     }
 
-    @Test func `drawer space measures from the leading screen edge and the safe area top`() {
+    @Test func `drawer space measures from the edge the card leaves and the safe area top`() {
         let point = CGPoint(x: 10, y: 120)
         #expect(SidebarDrawerPanRecognizer.drawerPoint(
-            point, windowWidth: 390, safeAreaTop: 59, isRightToLeft: false) == CGPoint(x: 10, y: 61))
+            point, windowWidth: 390, safeAreaTop: 59, isMirrored: false) == CGPoint(x: 10, y: 61))
         #expect(SidebarDrawerPanRecognizer.drawerPoint(
-            CGPoint(x: 386, y: 120), windowWidth: 390, safeAreaTop: 59, isRightToLeft: true) == CGPoint(x: 4, y: 61))
+            CGPoint(x: 386, y: 120), windowWidth: 390, safeAreaTop: 59, isMirrored: true) == CGPoint(x: 4, y: 61))
     }
 
     @Test func `an edge pan must move mostly toward the trailing edge`() {
@@ -121,6 +121,18 @@ struct SidebarDrawerGesturePolicyTests {
         #expect(!Coordinator.mustWaitForDrawer(UIPanGestureRecognizer()))
     }
 
+    @Test func `beside a leading bar content pans wait for the opening edge swipe`() {
+        let opening = SidebarDrawerPanGesture.Coordinator(intent: .open, policy: Self.policy())
+        let drawer = SidebarDrawerPanRecognizer()
+        let contentPan = UIPanGestureRecognizer()
+        #expect(!opening.gestureRecognizer(drawer, shouldBeRequiredToFailBy: contentPan))
+
+        drawer.opensTowardLeading = true
+        #expect(opening.gestureRecognizer(drawer, shouldBeRequiredToFailBy: contentPan))
+        #expect(!opening.gestureRecognizer(drawer, shouldBeRequiredToFailBy: UITapGestureRecognizer()))
+        #expect(!opening.gestureRecognizer(drawer, shouldBeRequiredToFailBy: SidebarDrawerPanRecognizer()))
+    }
+
     @Test func `drawer toggles leave the chat tab equal`() {
         func header(_ identifier: String) -> OpenClawSidebarHeaderAction {
             OpenClawSidebarHeaderAction(
@@ -148,7 +160,7 @@ struct SidebarDrawerGesturePolicyTests {
             systemName: "line.3.horizontal",
             accessibilityLabel: .localized("Show Sidebar"),
             drawerPresentation: presentation,
-            staysShownBesideDrawer: staysShown,
+            sideRail: staysShown ? presentation : nil,
             action: {})
         #expect(action.isShown)
         #expect(action.currentAccessibilityLabel.text == Text("Show Sidebar"))

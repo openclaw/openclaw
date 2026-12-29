@@ -11,6 +11,7 @@ import {
   isSubagentSpawnDepthAllowed,
 } from "../../../config/agent-limits.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
+import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import {
   isAcpSessionKey,
@@ -49,8 +50,11 @@ type PersistedSubagentToolPolicyEnvelope = {
   inheritedToolAllow: string[];
   inheritedToolDeny: string[];
   inheritedToolPolicySource?: "sender";
+  inheritedToolPolicyScope?: InheritedToolPolicyScope;
   delegatedToolPolicy?: DelegatedToolPolicy;
 };
+
+type InheritedToolPolicyScope = NonNullable<SessionEntry["inheritedToolPolicyScope"]>;
 
 function normalizeSubagentRole(value: unknown): SubagentSessionRole | undefined {
   const trimmed = normalizeOptionalLowercaseString(value);
@@ -385,7 +389,10 @@ export function resolvePersistedSubagentToolPolicyEnvelope(
     delegatedToolPolicy,
     ...(entry.inheritedToolPolicySource === "sender"
       ? { inheritedToolPolicySource: entry.inheritedToolPolicySource }
-      : {}),
+      : entry.inheritedToolPolicyScope === "conversation" ||
+          entry.inheritedToolPolicyScope === "restricted-conversation"
+        ? { inheritedToolPolicyScope: entry.inheritedToolPolicyScope }
+        : {}),
   };
 }
 
