@@ -2035,7 +2035,13 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     let events: StreamEvent[];
     let injectedFailure: QaMockProviderDispatchResult["failure"];
     try {
-      if (completion.conflictingEcho && !replacement) {
+      // Both failed reads and ordinary tool turns can start polls. A cold
+      // replay can supply the call, but once a task starts we need its plan.
+      const unownedWait =
+        codeModeControlJson?.status === "waiting" &&
+        task.started &&
+        completedToolCallId === undefined;
+      if (!replacement && (completion.conflictingEcho || unownedWait)) {
         events = buildAssistantEvents("");
       } else if (failedRead) {
         events = failedRead;
@@ -2086,11 +2092,6 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
             (currentCompactionWrite
               ? task.compactionRetryActive && isCompactionRetryWrite(completion)
               : !task.compactionRetryActive && !isCompactionRetryWrite(completion)) &&
-            // An echoed read can bootstrap a cold session. Once a task has
-            // started, an evicted call no longer proves ownership of its wait.
-            (completion.completedToolName !== "read" ||
-              !task.started ||
-              rootCallId !== undefined) &&
             (completion.completedToolName !== "sessions_yield" || Boolean(currentYield)),
         });
       }

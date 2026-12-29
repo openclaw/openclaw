@@ -637,12 +637,16 @@ export function readScenarioToolCompletion(
   const recovered = !plan && echoedPlan && replay ? readEchoedWaits(input, replay) : undefined;
   const validationPlan = plan ?? (echoedPlan && { ...echoedPlan, ...recovered });
   const completedYields = new Set<string>();
+  const conflictingEcho = Boolean(
+    (wait !== undefined && (plan?.retired || !wait.target)) ||
+    conflictsWithWaitTarget(wait, chain?.args) ||
+    recovered === null ||
+    (waitTarget && plan && rootCallId !== plan.plannedToolCallId) ||
+    (validationPlan && conflictsWithToolPlan(input, validationPlan, !plan, completedYields)),
+  );
   return {
     rawToolOutput,
-    currentTaskReceipt:
-      wire !== undefined &&
-      !plan?.retired &&
-      matchesMockCall(toolOutputCallId, wire.plannedToolCallId, wire.plannedToolItemId),
+    currentTaskReceipt: plan !== undefined && !plan.retired && !conflictingEcho,
     // A poll may arrive after a different user task starts. Date its result by
     // the original exec or the pending receipt if compaction removed that call.
     taskOrigin:
@@ -667,13 +671,7 @@ export function readScenarioToolCompletion(
     echoedPlan,
     echoedWaits: recovered?.waits ?? [],
     completedToolCallId: plan?.plannedToolCallId,
-    conflictingEcho: Boolean(
-      (wait !== undefined && (plan?.retired || !wait.target)) ||
-      conflictsWithWaitTarget(wait, chain?.args) ||
-      recovered === null ||
-      (waitTarget && plan && rootCallId !== plan.plannedToolCallId) ||
-      (validationPlan && conflictsWithToolPlan(input, validationPlan, !plan, completedYields)),
-    ),
+    conflictingEcho,
     wireToolName: completedToolCall?.name ?? recordedPlan?.plannedWireToolName ?? completedToolName,
     completedToolArgs: linkedTarget?.args,
     scenarioToolOutput,

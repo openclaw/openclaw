@@ -1790,6 +1790,41 @@ describe("qa mock openai server", () => {
     );
   });
 
+  it("ignores a mismatched wait run when dating a prompt across a resume", async () => {
+    const server = await startMockServer();
+    const options = { tools: CODE_MODE_TOOLS };
+    const exec = findToolCall(await respondOpenAi(server, compactionPrompt, options), "exec");
+    const receipt = (call: Record<string, unknown>, value: unknown) =>
+      toolResult(callIdOf(call, "call"), JSON.stringify(value));
+    const pending = receipt(exec, { status: "waiting", runId: "first" });
+    const wait = findToolCall(await respondOpenAi(server, [pending], options), "wait");
+    const wrong = receipt(wait, { status: "waiting", runId: "other" });
+    const history = userInputs("Read the file.", "Continue after compaction.", wrong);
+    expectNoTool(await respondOpenAi(server, history, options));
+    expect(await openAiReply(server, [receipt(wait, compactionWriteResult)], options)).toBe(
+      "Protocol note: replay unsafe after write.",
+    );
+  });
+
+  it.each([true, false])(
+    "dates a prompt before a different receipt and a resume (write echoed: %s)",
+    async (echo) => {
+      const server = await startMockServer();
+      const write = findToolCall(await respondOpenAi(server, compactionPrompt), "write");
+      const late = toolResult(callIdOf(write, "write"), JSON.stringify(compactionWriteResult));
+      const history = userInputs(
+        ...(echo ? [write] : []),
+        ferryPrompt,
+        toolResult("other", "old"),
+        "Continue after compaction.",
+        late,
+      );
+      expect(await openAiReply(server, history)).toBe(
+        echo ? "FERRY-OK" : "Protocol note: replay unsafe after write.",
+      );
+    },
+  );
+
   it("honors an authored replacement followed by unrelated and current receipts", async () => {
     const server = await startMockServer();
     const write = findToolCall(await respondOpenAi(server, compactionPrompt), "write");
@@ -2070,26 +2105,32 @@ describe("qa mock openai server", () => {
       expectNoTool(await respondOpenAi(server, [pending], options));
     },
   );
-  it("requires ownership of an echoed read after a new task starts", async () => {
-    const server = await startMockServer();
-    const options = (session_id: string) => ({
-      tools: CODE_MODE_TOOLS,
-      client_metadata: { session_id },
-    });
-    const exec = findToolCall(
-      await respondOpenAi(server, emptyRecoveryPrompt, options("source")),
-      "exec",
-    );
-    const pending = toolResult(
-      callIdOf(exec, "exec"),
-      JSON.stringify({ status: "waiting", runId: "read" }),
-    );
-    const replay = userInputs(emptyRecoveryPrompt, exec, pending);
-    findToolCall(await respondOpenAi(server, replay, options("cold")), "wait");
-    const next = options("active");
-    expect(await openAiReply(server, ferryPrompt, next)).toBe("FERRY-OK");
-    expectNoTool(await respondOpenAi(server, replay, next));
-  });
+  const ordinaryWaitPrompts = [
+    ["read", emptyRecoveryPrompt],
+    ["spawn", explicitSessionsSpawnPrompt("CHILD-OK")],
+    ["missing-file read", "Failed tool terminal recovery QA check: read the missing file."],
+  ] as const;
+  it.each(ordinaryWaitPrompts)(
+    "requires ownership of an echoed %s after a new task starts",
+    async (_name, prompt) => {
+      const server = await startMockServer();
+      const options = (session_id: string) => ({
+        tools: CODE_MODE_TOOLS,
+        client_metadata: { session_id },
+      });
+      const exec = findToolCall(await respondOpenAi(server, prompt, options("source")), "exec");
+      const pending = toolResult(
+        callIdOf(exec, "exec"),
+        JSON.stringify({ status: "waiting", runId: "worker" }),
+      );
+      const replay = userInputs(prompt, exec, pending);
+      findToolCall(await respondOpenAi(server, replay, options("source")), "wait");
+      findToolCall(await respondOpenAi(server, replay, options("cold")), "wait");
+      const next = options("active");
+      expect(await openAiReply(server, ferryPrompt, next)).toBe("FERRY-OK");
+      expectNoTool(await respondOpenAi(server, replay, next));
+    },
+  );
 
   it("binds result-only read retries to the first wait target", async () => {
     const server = await startMockServer();
@@ -3785,16 +3826,20 @@ describe("qa mock openai server", () => {
       findToolCall(await respond(server, prompt, yieldOptions), "sessions_yield");
     const previous = await kickoff();
     const current = await kickoff();
-    const readOptions = { tools: CODE_MODE_TOOLS, client_metadata: { session_id: "rotated-read" } };
-    const read = findToolCall(
-      await respondOpenAi(server, emptyRecoveryPrompt, readOptions),
-      "exec",
-    );
-    const readPending = { ...pending, call_id: callIdOf(read, "read") };
-    const oldRead = userInputs(emptyRecoveryPrompt, read, readPending);
-    findToolCall(await respondOpenAi(server, oldRead, readOptions), "wait");
-    expect(await openAiReply(server, ferryPrompt, readOptions)).toBe("FERRY-OK");
-    for (let start = 9; start < limit; start += 32) {
+    const staleWaits = [];
+    for (const [name, instruction] of ordinaryWaitPrompts) {
+      const opts = { tools: CODE_MODE_TOOLS, client_metadata: { session_id: "rotated-" + name } };
+      const root = findToolCall(await respondOpenAi(server, instruction, opts), "exec");
+      const history = userInputs(instruction, root, {
+        ...pending,
+        call_id: callIdOf(root, "exec"),
+      });
+      findToolCall(await respondOpenAi(server, history, opts), "wait");
+      expect(await openAiReply(server, ferryPrompt, opts)).toBe("FERRY-OK");
+      staleWaits.push({ history, opts });
+    }
+    const issued = await cursor();
+    for (let start = issued; start < limit; start += 32) {
       const batch = await Promise.allSettled(
         Array.from({ length: Math.min(32, limit - start) }, (_, offset) => send(start + offset)),
       );
@@ -3855,7 +3900,13 @@ describe("qa mock openai server", () => {
     findToolCall(await respond(server, stale, yieldOptions), "sessions_yield");
     expectNoTool(await respond(server, userInputs(prompt, done(current)), yieldOptions));
 
-    expectNoTool(await respondOpenAi(server, oldRead, readOptions));
+    // Drop all the ordinary roots, so a retired plan can't hide a replay bug.
+    for (let i = (await cursor()) - limit; i < issued; i++) {
+      await send(limit + i);
+    }
+    for (const { history, opts } of staleWaits) {
+      expectNoTool(await respondOpenAi(server, history, opts));
+    }
     const resumed = toolResult(callIdOf(wait, "wait"), receipt);
     const second = toolResult(callIdOf(duplicate, "wait"), receipt);
     for (const input of [
