@@ -43,12 +43,12 @@ import {
   requireAttachmentIdFromUrl,
   requireManagedOriginalPath,
 } from "./managed-image-attachments.test-support.js";
+import { GatewayStartupCleanupError } from "./server-shutdown.js";
 import {
   createSubagentModelConfig,
   findSubagentSpawnReceipt,
   type SpawnReceipt,
 } from "./server.subagent-stop-settlement.product.test-support.js";
-import { GatewayStartupCleanupError } from "./server-shutdown.js";
 import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
 
 const rootPrompt = "Delegate the long check to a child and report its result.";
