@@ -275,13 +275,19 @@ export function createInitialApplicationLocationResolver(params: {
 export async function resolveInitialApplicationLocation(params: {
   location: RouteLocation;
   basePath: string;
-  sessionKey: string;
+  sessionKey: string | (() => string);
   gateway: Pick<ApplicationGateway, "snapshot" | "subscribe">;
   agentsList: () => AgentsListResult | null;
   ensureAgentsList?: () => Promise<AgentsListResult | null>;
-  selectedAgentId?: string | null;
+  selectedAgentId?: string | null | (() => string | null | undefined);
   signal: AbortSignal;
 }): Promise<RouteLocation> {
+  const readSessionKey = () =>
+    (typeof params.sessionKey === "function" ? params.sessionKey() : params.sessionKey).trim();
+  const readSelectedAgentId = () =>
+    typeof params.selectedAgentId === "function"
+      ? params.selectedAgentId()
+      : params.selectedAgentId;
   const released = releasedSessionQuery(params.location, params.basePath);
   if (released) {
     const { gateway, basePath, location } = params;
@@ -295,7 +301,7 @@ export async function resolveInitialApplicationLocation(params: {
     const defaults = { agentsList: params.agentsList(), hello: gateway.snapshot.hello };
     const mainKey = resolveUiConfiguredMainKey(defaults);
     const fallbackAgent =
-      resolvePersistedAgentId(params.selectedAgentId, defaults.agentsList) ??
+      resolvePersistedAgentId(readSelectedAgentId(), defaults.agentsList) ??
       resolveUiDefaultAgentId(defaults);
     return {
       ...location,
@@ -316,13 +322,14 @@ export async function resolveInitialApplicationLocation(params: {
   const defaults = { agentsList, hello };
   const mainKey = resolveUiConfiguredMainKey(defaults);
   const defaultAgentId = resolveUiDefaultAgentId(defaults);
-  let sessionKey = params.sessionKey.trim() || params.gateway.snapshot.sessionKey;
+  let sessionKey = readSessionKey() || params.gateway.snapshot.sessionKey;
+  const selectedAgentId = readSelectedAgentId();
   let agentId =
     parseAgentSessionKey(sessionKey)?.agentId ??
-    resolvePersistedAgentId(params.selectedAgentId, agentsList) ??
+    resolvePersistedAgentId(selectedAgentId, agentsList) ??
     defaultAgentId;
   if (agentsList && !resolvePersistedAgentId(agentId, agentsList)) {
-    agentId = resolvePersistedAgentId(params.selectedAgentId, agentsList) ?? defaultAgentId;
+    agentId = resolvePersistedAgentId(selectedAgentId, agentsList) ?? defaultAgentId;
     sessionKey = buildAgentMainSessionKey({ agentId, mainKey });
   }
 

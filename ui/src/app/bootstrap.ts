@@ -206,11 +206,15 @@ export function bootstrapApplication(
         : resolveInitialApplicationLocation({
             location: applicationLocation,
             basePath,
-            sessionKey: deferredNativeStart ? "" : settings.sessionKey,
+            sessionKey: deferredNativeStart
+              ? () => loadGatewaySessionSelection(gateway.connection.gatewayUrl).sessionKey
+              : settings.sessionKey,
             gateway,
             agentsList: () => agents.state.agentsList,
             ensureAgentsList: () => agents.ensureList(),
-            selectedAgentId: deferredNativeStart ? undefined : settings.selectedAgentId,
+            selectedAgentId: deferredNativeStart
+              ? () => loadGatewaySessionSelection(gateway.connection.gatewayUrl).selectedAgentId
+              : settings.selectedAgentId,
             signal: startupLifecycle.signal,
           }),
   });
@@ -866,7 +870,10 @@ export function bootstrapApplication(
               shouldInstallLocation: () =>
                 parsedInitialSession
                   ? sameRouteLocation(history.location(), initialRoutingLocation)
-                  : isDefaultChatLanding(history.location(), basePath),
+                  : deferredNativeStart
+                    ? isPersistedSessionLanding(applicationLocation, basePath) &&
+                      isPersistedSessionLanding(history.location(), basePath)
+                    : isDefaultChatLanding(history.location(), basePath),
             }),
             (error) => {
               console.error("[openclaw] initial session location failed", error);
