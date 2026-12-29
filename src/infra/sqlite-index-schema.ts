@@ -293,13 +293,6 @@ export function inspectSqliteIndexCorruption(
       options.rebuildAllIndexes === true &&
       !ftsTables &&
       findings.some((finding) => finding !== "ok");
-    if (rebuildAll) {
-      for (const object of readSqliteSchemaObjects(database)) {
-        if (object.type === "index") {
-          names.add(String(object.name));
-        }
-      }
-    }
     for (const finding of ftsTables || rebuildAll ? [] : findings) {
       if (finding === "ok") {
         continue;
@@ -317,6 +310,13 @@ export function inspectSqliteIndexCorruption(
       names.add(name);
     }
     const tables = new Set<string>();
+    if (rebuildAll) {
+      for (const object of readSqliteSchemaObjects(database)) {
+        if (object.type === "index") {
+          tables.add(String(object.tbl_name));
+        }
+      }
+    }
     for (const name of names) {
       const index = database
         .prepare("SELECT tbl_name FROM main.sqlite_schema WHERE type = 'index' AND name = ?")

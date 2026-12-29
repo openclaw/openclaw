@@ -54,13 +54,6 @@ export function assertOpenClawAgentDatabaseOwner(
   return metadata;
 }
 
-export function isMaintainableAgentSchemaVersion(
-  userVersion: number,
-  metadataVersion: number | null,
-): boolean {
-  return userVersion >= 1 && metadataVersion === userVersion;
-}
-
 export function assertOpenClawAgentDatabaseForMaintenance(
   database: DatabaseSync,
   options: { agentId: string; pathname: string; allowStartupIndexRepair?: boolean },
@@ -124,7 +117,14 @@ export async function migrateOpenClawAgentDatabaseForMaintenance(
     }
     assertExistingAgentSchemaOwner(metadata, agentId, pathname);
     const userVersion = assertSupportedAgentSchemaVersion(database, pathname);
-    if (!isMaintainableAgentSchemaVersion(userVersion, metadata.schemaVersion)) {
+    const metadataVersion = metadata.schemaVersion;
+    const hasCurrentVersion =
+      userVersion >= OPENCLAW_AGENT_SCHEMA_VERSION && metadataVersion === userVersion;
+    const hasSupportedOlderVersion =
+      userVersion >= 1 &&
+      userVersion < OPENCLAW_AGENT_SCHEMA_VERSION &&
+      metadataVersion === userVersion;
+    if (!hasCurrentVersion && !hasSupportedOlderVersion) {
       if (options.register) {
         assertOpenClawAgentDatabaseForMaintenance(database, { agentId, pathname });
       }

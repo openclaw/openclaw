@@ -11,6 +11,7 @@ import {
   readOnlySqliteValidationSnapshot,
   resolveTargetSqlitePath,
 } from "../infra/session-sqlite-migration-readers.js";
+import { installSqliteFtsTokenizerMismatch } from "../infra/sqlite-index-corruption.test-support.js";
 import { readAgentDatabaseDeletionSnapshot } from "../state/agent-deletion-journal.read.js";
 import {
   AGENT_DATABASE_MAINTENANCE_LEASE,
@@ -23,6 +24,8 @@ import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   resolveOpenClawAgentSqlitePath as resolveAgentPath,
 } from "../state/openclaw-agent-db.js";
+import { withoutAgentMemberAccess } from "../state/openclaw-agent-member-access-schema.js";
+import { getOpenClawAgentMigrationSchema } from "../state/openclaw-agent-schema-history.js";
 import {
   readPersistedQuarantineRow as readQuarantine,
   seedOpenClawDatabaseQuarantine as seedQuarantine,
@@ -32,6 +35,7 @@ import {
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import { seedVersion } from "../state/schema-migration.test-support.js";
 import { recoverDoctorSessionSqliteTargets } from "./doctor-session-sqlite-recover-report.js";
 import { createDoctorSessionSqliteTargetReport } from "./doctor-session-sqlite-types.js";
 import { runDoctorSessionSqlite } from "./doctor-session-sqlite.js";
@@ -343,26 +347,13 @@ it.each(["newer schema", "mismatched older schema", "orphaned row"] as const)(
 );
 
 it.each([
-  { page: "cache_entries", damage: loseLastCell, finding: "wrong # of entries in", moved: true },
-  {
-    page: "idx_agent_cache_updated",
-    damage: loseLastCell,
-    finding: "wrong # of entries in",
-    moved: false,
-  },
-  {
-    page: "idx_agent_cache_updated",
-    damage: shortenLastCell,
-    finding: "rowid not at end-of-record for row 2 of",
-    moved: false,
-  },
-])("recovers a damaged $page page ($finding index)", async ({ page, damage, finding, moved }) => {
+  ["wrong # of entries in", loseLastCell],
+  ["rowid not at end-of-record for row 2 of", shortenLastCell],
+] as const)("rebuilds a damaged index page in place (%s index)", async (finding, damage) => {
   const { sqlitePath, store } = await createImportedStoreForCompaction();
-  const query = "SELECT key, value_json FROM cache_entries NOT INDEXED ORDER BY key";
   seedCacheEntries(sqlitePath);
-  damagePage(sqlitePath, page, damage);
+  damagePage(sqlitePath, "idx_agent_cache_updated", damage);
   quarantine(store, sqlitePath, "damaged page");
-  const damaged = fs.readFileSync(sqlitePath);
   {
     using database = openSqlite(sqlitePath, true);
     const findings = JSON.stringify(database.prepare("PRAGMA integrity_check").all());
@@ -373,62 +364,55 @@ it.each([
   const report = await runStore(store, "recover");
 
   expect(report.targets[0]?.issues).toEqual([]);
-  if (moved) {
-    const files = expectDefined(report.targets[0]?.corruptRecovery, "moved files").movedFiles;
-    const aside = files.find((file) => file.startsWith(`${sqlitePath}.corrupt-`));
-    expect(fs.readFileSync(expectDefined(aside, "moved database"))).toEqual(damaged);
-    expect(fs.existsSync(sqlitePath)).toBe(false);
-  } else {
-    expect(report.targets[0]?.corruptRecovery).toBeUndefined();
-    expect(readQuarantine(sqlitePath, { env: store.env })).toBeUndefined();
-    expectDatabase(sqlitePath, {
-      "PRAGMA integrity_check": [{ integrity_check: "ok" }],
-      [query]: [
-        { key: "a", value_json: "1" },
-        { key: "b", value_json: "2" },
-      ],
-    });
-  }
+  expect(report.targets[0]?.corruptRecovery).toBeUndefined();
+  expect(readQuarantine(sqlitePath, { env: store.env })).toBeUndefined();
+  expectDatabase(sqlitePath, {
+    "PRAGMA integrity_check": [{ integrity_check: "ok" }],
+    "SELECT key, value_json FROM cache_entries NOT INDEXED ORDER BY key": [
+      { key: "a", value_json: "1" },
+      { key: "b", value_json: "2" },
+    ],
+  });
 });
 
-it.each([
-  ["newer schema", "cache_entries"],
-  ["mismatched older schema", "cache_entries"],
-  ["schema version zero", "cache_entries"],
-  ["another owner", "cache_entries"],
-  ["an orphaned row", "idx_agent_cache_updated"],
-] as const)("keeps a database with %s in place when a %s page is damaged", async (state, page) => {
+const newerVersion = OPENCLAW_AGENT_SCHEMA_VERSION + 1;
+it.each<[string, (file: string) => void, RegExp]>([
+  ["a stale search index", staleTranscriptSearchIndex, /malformed inverted index/u],
+  ["an orphaned row", insertOrphanedSnapshot, /foreign_key_check failed/u],
+  [
+    "another owner",
+    (file) => updateSchemaMeta(file, "agent_id = 'other'"),
+    /belongs to agent other/u,
+  ],
+  [
+    "a newer schema",
+    (file) => setSchemaVersions(file, newerVersion, newerVersion),
+    /newer schema version/iu,
+  ],
+  ["disagreeing schema versions", (file) => setSchemaVersions(file, 1, 2), /Fragmentation of /u],
+  ["schema version zero", (file) => setSchemaVersions(file, 0, 0), /Fragmentation of /u],
+  [
+    "a preview schema",
+    createPreviewArchiveMarkerDatabase,
+    /preview archive-marker schema 44 is unsupported/u,
+  ],
+])("leaves a damaged index page in place with %s", async (_state, change, message) => {
+  const { sqlitePath, store } = await createImportedStoreForCompaction();
+  change(sqlitePath);
+  seedCacheEntries(sqlitePath);
+  damagePage(sqlitePath, "idx_agent_cache_updated", loseLastCell);
+  await expectRecoveryRefusedInPlace(sqlitePath, store, message);
+});
+
+it("leaves a damaged table page in place when it also leaves an index short", async () => {
   const { sqlitePath, store } = await createImportedStoreForCompaction();
   seedCacheEntries(sqlitePath);
-  if (state === "newer schema") {
-    const newer = OPENCLAW_AGENT_SCHEMA_VERSION + 1;
-    setSchemaVersions(sqlitePath, newer, newer);
-  } else if (state === "mismatched older schema") {
-    setSchemaVersions(sqlitePath, 1, 2);
-  } else if (state === "schema version zero") {
-    setSchemaVersions(sqlitePath, 0, 0);
-  } else if (state === "another owner") {
-    using database = openSqlite(sqlitePath);
-    database.exec("UPDATE schema_meta SET agent_id = 'other' WHERE meta_key = 'primary'");
-  } else {
-    insertOrphanedSnapshot(sqlitePath);
-  }
-  damagePage(sqlitePath, page, loseLastCell);
-  await expectRecoveryRefusedInPlace(
-    sqlitePath,
-    store,
-    {
-      "newer schema": /newer schema version/iu,
-      "mismatched older schema": /unsupported schema version 1 with metadata version 2/u,
-      "schema version zero": /unsupported schema version 0 with metadata version 0/u,
-      "another owner": /belongs to agent other/u,
-      "an orphaned row": /foreign_key_check failed/u,
-    }[state],
-  );
+  damagePage(sqlitePath, "cache_entries", loseLastCell);
+  await expectRecoveryRefusedInPlace(sqlitePath, store, /Fragmentation of /u);
 });
 
 it.each(["REINDEX", "PRAGMA integrity_check"])(
-  "leaves the database alone when %s on the trial copy hits a full disk",
+  "skips live repair when %s on the trial copy hits a full disk",
   async (failing) => {
     const { sqlitePath, store } = await createImportedStoreForCompaction();
     seedCacheEntries(sqlitePath);
@@ -462,7 +446,10 @@ it.each(["REINDEX", "PRAGMA integrity_check"])(
       };
       return database;
     });
+    const agentMaintenance = await import("../state/openclaw-agent-db-maintenance.js");
+    using repair = vi.spyOn(agentMaintenance, "migrateOpenClawAgentDatabaseForMaintenance");
     await expectRecoveryRefusedInPlace(sqlitePath, store, /database or disk is full/u);
+    expect(repair).not.toHaveBeenCalled();
   },
 );
 
@@ -533,6 +520,26 @@ function seedCacheEntries(sqlitePath: string): void {
     PRAGMA wal_checkpoint(TRUNCATE);`);
 }
 
+function updateSchemaMeta(sqlitePath: string, assignment: string): void {
+  using database = openSqlite(sqlitePath);
+  database.exec(`UPDATE schema_meta SET ${assignment} WHERE meta_key = 'primary'`);
+}
+
+function staleTranscriptSearchIndex(sqlitePath: string): void {
+  {
+    using database = openSqlite(sqlitePath);
+    database.exec("INSERT INTO session_transcript_fts(text) VALUES ('ab'||char(65534)||'cd')");
+  }
+  installSqliteFtsTokenizerMismatch(sqlitePath, "session_transcript_fts");
+}
+
+function createPreviewArchiveMarkerDatabase(sqlitePath: string): void {
+  fs.rmSync(sqlitePath);
+  using database = openSqlite(sqlitePath);
+  database.exec(withoutAgentMemberAccess(getOpenClawAgentMigrationSchema(45)));
+  seedVersion(database, 44);
+}
+
 function insertOrphanedSnapshot(sqlitePath: string): void {
   using database = openSqlite(sqlitePath);
   database.exec(`PRAGMA foreign_keys = OFF;
@@ -546,12 +553,9 @@ async function expectRecoveryRefusedInPlace(
   message: RegExp,
 ) {
   const before = fs.readFileSync(sqlitePath);
-  const agentMaintenance = await import("../state/openclaw-agent-db-maintenance.js");
-  using repair = vi.spyOn(agentMaintenance, "migrateOpenClawAgentDatabaseForMaintenance");
   const report = await runStore(store, "recover");
   expectIssue(report, message, "sqlite_recovery_inspect_failed");
   expect(report.targets[0]?.corruptRecovery).toBeUndefined();
-  expect(repair).not.toHaveBeenCalled();
   expect(fs.readFileSync(sqlitePath)).toEqual(before);
   expect(
     fs.readdirSync(path.dirname(sqlitePath)).some((entry) => entry.includes(".corrupt-")),
