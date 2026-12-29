@@ -6,6 +6,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
+import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { onAgentEvent, type AgentEventPayload } from "../infra/agent-events.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
@@ -587,10 +588,13 @@ describe("operator approval session events", () => {
     const readOnly = aliceDevice("read-only", ["operator.read"]);
     const readOnlyTablet = aliceDevice("read-only-tablet", ["operator.read"], "tablet");
     const unrelated = createReviewer();
-    const { runtime } = createRuntime({
+    const { runtime, subscribers, broadcastToConnIds } = createRuntime({
       clients: [phone, readOnly, readOnlyTablet, unrelated],
       now: () => 5_000,
     });
+    for (const { connId } of [phone, readOnly, readOnlyTablet, unrelated]) {
+      subscribers.subscribe(connId!, SOURCE_SESSION_KEY, { includeApprovals: true });
+    }
     const phoneReplay = await runtime.replay(SOURCE_SESSION_KEY, phone);
     const readOnlyReplay = await runtime.replay(SOURCE_SESSION_KEY, readOnly);
     const tabletReplay = await runtime.replay(SOURCE_SESSION_KEY, readOnlyTablet);
@@ -611,7 +615,14 @@ describe("operator approval session events", () => {
       openclawIdDeviceId: "removed-laptop",
     });
     acceptRemoteApprovalRequester(raised);
-    runtime.publish({ phase: "pending", record });
+    await withGatewayToolCallerIdentity({ agentId: "main", sessionKey: SOURCE_SESSION_KEY }, () =>
+      runtime.publish({ phase: "pending", record }),
+    );
+    expect(broadcastToConnIds).toHaveBeenCalledExactlyOnceWith(
+      "session.approval",
+      expect.objectContaining({ phase: "pending" }),
+      new Set(["phone"]),
+    );
     expect(phoneReplay.isCurrent()).toBe(false);
     expect(unrelatedReplay.isCurrent()).toBe(true);
     expect(readOnlyReplay.isCurrent()).toBe(true);

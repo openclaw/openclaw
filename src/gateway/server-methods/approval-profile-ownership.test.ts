@@ -15,7 +15,10 @@ import {
 } from "../openclaw-id/tunnel-principal.js";
 import { canAccessOperatorApproval } from "../operator-approval-authorization.js";
 import { listRemoteApprovalsOf } from "../operator-approval-requester-access.js";
-import { acceptRemoteApprovalRequester } from "../operator-approval-requester.js";
+import {
+  acceptRemoteApprovalRequester,
+  bindRemoteApprovalRequester,
+} from "../operator-approval-requester.js";
 import { createOperatorApprovalSessionEventRuntime } from "../operator-approval-session-events.js";
 import {
   createPendingRecord,
@@ -274,6 +277,26 @@ describe("approval profile ownership", () => {
     ])("keeps an approval addressed to %s where it is", (_name, reviewers) => {
       const record = raise("addressed-elsewhere", grant, { reviewers });
       expect(listRemoteApprovalsOf(phone())).not.toContain(record.id);
+    });
+
+    it("never matches a missing grant or profile, even when both sides lack it", () => {
+      const withoutGrant = raise("no-grant");
+      expect(canAnswer(withoutGrant, phone({ authority: null }))).toBe(false);
+      const nobody = phone();
+      delete nobody.authenticatedUserProfile;
+      const nobodyByPush = phone({ push: true });
+      delete nobodyByPush.authenticatedUserProfile;
+      const record = raise("no-profile", grant, { accepted: false });
+      bindRemoteApprovalRequester(record, {
+        // @ts-expect-error A run always has a profile; this checks that a missing one can't match.
+        profileId: undefined,
+        openclawIdPrincipal: principalOf(grant),
+        openclawIdDeviceId: "old-laptop",
+      });
+      acceptRemoteApprovalRequester(record);
+      for (const reviewer of [nobody, nobodyByPush, phone()]) {
+        expect(listRemoteApprovalsOf(reviewer)).not.toContain(record.id);
+      }
     });
 
     it("lets a request that isn't accepted change nothing", () => {

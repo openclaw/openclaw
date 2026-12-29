@@ -6,7 +6,7 @@ import {
   listRemoteApprovalIds,
   readRemoteApprovalRequester,
 } from "./operator-approval-requester.js";
-import { resolveAuthenticatedGatewayOperatorProfileId } from "./server-methods/gateway-personal-caller.js";
+import { resolveAuthenticatedConnectionProfileId } from "./server-methods/gateway-personal-caller.js";
 import type { GatewayClient } from "./server-methods/types.js";
 
 export function isRemoteApprovalRequester(
@@ -26,8 +26,8 @@ export function isRemoteApprovalRequester(
   }
   const profileId = client?.internal?.verifiedPushRecipient
     ? client.authenticatedUserProfile?.profileId
-    : resolveAuthenticatedGatewayOperatorProfileId(client);
-  return profileId === requester.profileId;
+    : resolveAuthenticatedConnectionProfileId(client);
+  return Boolean(profileId) && profileId === requester.profileId;
 }
 
 export function listRemoteApprovalsOf(client: GatewayClient | null): string[] {
