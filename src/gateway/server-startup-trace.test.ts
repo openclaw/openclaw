@@ -1,7 +1,10 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { performance } from "node:perf_hooks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createMainThreadStallMonitor, getMainThreadTaskName } from "../infra/main-thread-stall.js";
 import { captureWorkerStartObserver } from "../infra/worker-request-diagnostics.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { createDeferredCore } from "../shared/deferred.js";
 
 const eventLoopDelay = vi.hoisted(() => ({
   instances: [] as Array<{
@@ -154,6 +157,49 @@ describe("gateway startup trace", () => {
             ]
           : [],
       );
+    },
+  );
+
+  it.skipIf(Boolean(process.versions.bun))(
+    "labels a startup step only while it runs, without dropping other async context",
+    async () => {
+      vi.useFakeTimers();
+      let now = 0;
+      const monitor = createMainThreadStallMonitor(() => now);
+      monitor.setEventLoopSampling(true);
+      const trace = createGatewayStartupTrace({ info: vi.fn() } as never);
+      const admission = new AsyncLocalStorage<string>();
+      const nestedGate = createDeferredCore();
+      const recurringGate = createDeferredCore();
+      const observe = () => {
+        now += 300;
+        return [getMainThreadTaskName(), admission.getStore()];
+      };
+      let nested: Promise<unknown> | undefined;
+      let nestedAfterItsStep: unknown;
+      let recurring: Promise<unknown> | undefined;
+      try {
+        await admission.run("admitted", () =>
+          trace.measure("runtime.post-attach", async () => {
+            await trace.measure("sidecars.channels", () => {
+              nested = nestedGate.promise.then(observe);
+            });
+            nestedGate.resolve();
+            nestedAfterItsStep = await nested;
+            recurring = recurringGate.promise.then(observe);
+          }),
+        );
+        const duringStartup = monitor.drain().stalls;
+        recurringGate.resolve();
+        expect(await recurring).toEqual([undefined, "admitted"]);
+        expect(monitor.drain().stalls).toEqual([]);
+        expect(nestedAfterItsStep).toEqual(["gateway.ready", "admitted"]);
+        expect(duringStartup).toMatchObject([{ task: "gateway.ready", elapsedMs: 300 }]);
+      } finally {
+        monitor.stop();
+        trace.close();
+        vi.useRealTimers();
+      }
     },
   );
 

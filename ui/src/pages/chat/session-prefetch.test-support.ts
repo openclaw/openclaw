@@ -136,7 +136,7 @@ export function createSessionPrefetchFixture() {
   let unmountPrefetch: () => void;
   function mountPrefetch(): void {
     unmountPrefetch = createRoot((dispose) => {
-      syncPrefetch = createSessionPrefetch(host, cache, store, () => context);
+      syncPrefetch = createSessionPrefetch(host, cache, store, () => context).sync;
       return dispose;
     });
   }

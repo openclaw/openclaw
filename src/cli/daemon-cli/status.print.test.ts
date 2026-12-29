@@ -5,6 +5,7 @@ import type { ExtraGatewayService } from "../../daemon/inspect.js";
 import { createServiceRuntimeInspectionFailure } from "../../daemon/service-runtime.js";
 import type { GatewayServiceCommandConfig } from "../../daemon/service-types.js";
 import type { GatewayCrashRecord } from "../../infra/gateway-crash.js";
+import { classifyPortListener } from "../../infra/ports-format.js";
 import { withTestDir } from "../../test-helpers/temp-dir.js";
 import { withEnv } from "../../test-utils/env.js";
 import { withMockedPlatform } from "../../test-utils/vitest-spies.js";
@@ -328,6 +329,27 @@ describe("printDaemonStatus", () => {
     },
   ];
 
+  it.each([
+    { platform: "linux", args: ["node", "Build Box", ""], expected: "node 'Build Box' ''" },
+    {
+      platform: "win32",
+      args: ["C:\\tools\\node.exe", "gateway"],
+      expected: "C:\\tools\\node.exe gateway",
+    },
+    ...[
+      ["C:\\Program Files\\node.exe", "O'Brien"],
+      ["node", "", "tail"],
+      ["node", "a,b"],
+      ["node", "a b\\"],
+      ["node", 'a"b'],
+    ].map((args) => ({ platform: "win32" as const, args, expected: JSON.stringify(args) })),
+  ] as const)("shows $args on $platform", ({ platform, args, expected }) => {
+    withMockedPlatform(platform, () =>
+      printDaemonStatus({ service: { command: { programArguments: [...args] } } }),
+    );
+    expect(output()).toContain(`Command: ${expected}`);
+  });
+
   it.each(snapshotCases)("keeps rendered bytes for $name", ({ platform, status, options }) => {
     const transcript: Array<[string, string]> = [];
     runtime.log.mockImplementation((text) => {
@@ -380,6 +402,36 @@ describe("printDaemonStatus", () => {
       ).toEqual(["Listening: 127.0.0.1:18789, [::1]:18789"]);
     },
   );
+
+  it("masks secret arguments in JSON without changing the raw listeners", () => {
+    const listener = {
+      pid: 4242,
+      command: "node",
+      commandLine: "openclaw gateway run --token fixture-value",
+    };
+    const plain = { pid: 4243, command: "node", commandLine: "node server.js --port 18789" };
+    const port = { ...emptyPort("busy"), listeners: [listener, plain] };
+    const status = {
+      port,
+      portCli: { ...port, port: 18790 },
+      connections: { port: 18789, established: [{ ...listener, direction: "client" as const }] },
+    };
+    const original = structuredClone(status);
+
+    printDaemonStatus(status, { json: true, deep: true });
+
+    const payload = runtime.writeJson.mock.calls[0]?.[0];
+    const commandLine = expect.stringMatching(/^openclaw gateway run --token \*\*\*/u);
+    const masked = { ...listener, commandLine };
+    expect(payload).toMatchObject({
+      port: { listeners: [masked, plain] },
+      portCli: { port: 18790, listeners: [masked, plain] },
+      connections: { established: [{ ...masked, direction: "client" }] },
+    });
+    expect(JSON.stringify(payload)).not.toContain("fixture-value");
+    expect(status).toEqual(original);
+    expect(classifyPortListener(listener)).toBe("gateway");
+  });
 
   it("preserves Gateway metadata and input while redacting private definitions in JSON", () => {
     const server = { version: "2026.5.6", buildId: "build-2026.5.6", connId: "conn-1" };
@@ -728,6 +780,35 @@ describe("printDaemonStatus", () => {
     expect(output(runtime.error)).not.toContain("doctor --fix");
   });
 
+  it("reports clipped config diagnostics without implying a full list", () => {
+    const issues = Array.from({ length: 6 }, (_, i) => ({ path: "field", message: `issue ${i}` }));
+    const warnings = Array.from({ length: 7 }, (_, i) => ({
+      path: "field",
+      message: `warning ${i}`,
+    }));
+    printDaemonStatus({
+      config: {
+        cli: { path: "cli.json", exists: true, valid: false, issues },
+        daemon: { path: "service.json", exists: true, valid: true, warnings },
+      },
+    });
+    const text = output(runtime.error);
+    expect(text).toContain("issue 4");
+    expect(text).not.toContain("issue 5");
+    expect(text).toContain("Showing 5 of 6 config issues");
+    expect(text).toContain("warning 4");
+    expect(text).not.toContain("warning 5");
+    expect(text).toContain("Showing 5 of 7 config warnings");
+  });
+
+  it("does not mark a complete list at the display limit as clipped", () => {
+    const warnings = Array.from({ length: 5 }, () => ({ path: "field", message: "check value" }));
+    printDaemonStatus({
+      config: { cli: { path: "cli.json", exists: true, valid: true, warnings } },
+    });
+    expect(output(runtime.error)).not.toContain("Showing 5");
+  });
+
   it("passes daemon TLS state to dashboard link rendering", () => {
     printDaemonStatus({
       service: runningService,
@@ -873,7 +954,7 @@ describe("printDaemonStatus", () => {
     expect(output()).not.toContain("expected 2026.9.4");
     expectMockLineContains(
       runtime.log,
-      `Fix: ${formatCliCommand("openclaw gateway stop")} && ${formatCliCommand("openclaw plugins update whatsapp")} && ${formatCliCommand("openclaw gateway start")}.`,
+      `Fix: Stop the Gateway, run \`${formatCliCommand("openclaw plugins update whatsapp")}\`, then start the Gateway again, even if the update fails.`,
     );
   });
 
@@ -991,7 +1072,7 @@ describe("printDaemonStatus", () => {
     expect(logs).not.toContain("not a warm-up delay");
   });
   it("does not recommend reinstalling an overridden launcher for a reachable newer Gateway", () => {
-    printDaemonStatus({
+    const status = {
       cli: { version: "2026.11.1" },
       gateway: { ...gateway, version: "2026.11.2" },
       service: {
@@ -1000,10 +1081,21 @@ describe("printDaemonStatus", () => {
           managedOverrides: { launcher: "command" },
         },
       },
-    });
-    expect(output(runtime.error)).toContain("running Gateway is version 2026.11.2");
-    expect(output(runtime.error)).not.toContain("or reinstall the Gateway service");
-    expect(output(runtime.error)).toContain("CLI matching the running Gateway");
+    } satisfies StatusFixture;
+    for (const [platform, lookupCommand] of [
+      ["linux", "which openclaw"],
+      ["win32", "where.exe openclaw"],
+    ] as const) {
+      runtime.error.mockClear();
+      withMockedPlatform(platform, () => printDaemonStatus(status));
+      const errors = output(runtime.error);
+      expect(errors).toContain("running Gateway is version 2026.11.2");
+      expect(errors).not.toContain("or reinstall the Gateway service");
+      expect(errors).toContain("CLI matching the running Gateway");
+      expect(errors).toContain(
+        `Check \`openclaw --version\`, \`${lookupCommand}\`, and \`openclaw gateway status --deep\`; use the CLI matching the running Gateway before repairing shared config or plugins.`,
+      );
+    }
   });
   it("does not warn about the service install when it matches the CLI version", () => {
     printDaemonStatus({

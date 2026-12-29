@@ -26,6 +26,7 @@ import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import { resetLogger, setLoggerOverride } from "../logging/logger.js";
 import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagnostic-log-capture.js";
+import { PluginStateStoreError } from "../plugin-state/plugin-state-error.js";
 import { runWithAsyncWorkResources } from "../shared/async-work-resources.js";
 import { AsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
@@ -769,6 +770,42 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
     }
   });
 
+  const busyRegistration = () =>
+    new PluginStateStoreError("Failed to register plugin state entry.", {
+      code: "PLUGIN_STATE_WRITE_FAILED",
+      operation: "register",
+      cause: Object.assign(new Error("database is locked"), {
+        code: "ERR_SQLITE_ERROR",
+        errcode: 5,
+      }),
+    });
+
+  it("retries a busy plugin registration before the recap call without pausing other sessions", async () => {
+    const time = await restartWithClock(() => {});
+    const target = await addSession(1);
+    const other = await addSession(2);
+    fakeTime();
+    prepare.mockRejectedValueOnce(busyRegistration());
+    const refresh = async (session: ActivitySummaryTarget) => {
+      const work = new AsyncWorkScope();
+      await work.track(() => ensureRecap(session));
+      await work.drain();
+    };
+    await refresh(target);
+    expect(view(target)?.state).toBe("updating");
+    expect(complete).not.toHaveBeenCalled();
+    await refresh(other);
+    expect(view(other)?.state).toBe("current");
+    await time.advanceBy(119_999);
+    expect(prepare).toHaveBeenCalledTimes(2);
+    await time.advanceBy(1);
+    expect(view(target)?.state).toBe("current");
+    expect(complete.mock.calls.map(([request]) => request.sessionKey)).toEqual([
+      other.key,
+      target.key,
+    ]);
+  });
+
   it.for([
     {
       name: "overload",
@@ -935,6 +972,7 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
   });
 
   it.each([
+    busyRegistration(),
     Object.assign(new Error("Invalid API key"), { status: 401 }),
     Object.assign(new Error("Insufficient quota; check your billing plan"), { status: 429 }),
     new Error("Isolated completion failed with stop reason error.", {

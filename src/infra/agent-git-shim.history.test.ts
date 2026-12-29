@@ -487,6 +487,10 @@ it.skipIf(skipHistoryLock)("paces filtered fetches and date sorts without holdin
       { args: [...sorted, "refs/heads/"], paced: false },
       { args: [...sorted, "--stdin"], input: "refs/heads/\n", paced: false },
       { args: ["for-each-ref", "--sort=refname"], paced: false },
+      { args: ["fetch", "origin", remoteHead, "--negotiation-tip=" + tip], paced: true },
+      { args: ["fetch", "--", "origin", "+" + remoteHead + ":"], paced: true },
+      { args: ["fetch", "--negotiation-tip", tip, "origin", "main"], paced: false },
+      { args: ["fetch", "--stdin", "origin"], input: remoteHead + "\n", paced: false },
       { args: ["fetch", "--no-tags", "origin", update], paced: true },
       { args: ["fetch", "origin", "tag", "probe-tag"], paced: true },
       { args: ["fetch", "--", "origin", "-topic:refs/remotes/probe/dash"], paced: true },
@@ -515,6 +519,9 @@ it.skipIf(skipHistoryLock)("paces filtered fetches and date sorts without holdin
       });
       expect(result.status, result.stderr).toBe(0);
       expect((await fs.readFile(trace, "utf8")).includes("OPENCLAW_GIT_LOG_ACTIVE")).toBe(paced);
+      if (args.includes(remoteHead)) {
+        expect(git(linked, ["rev-parse", "FETCH_HEAD"]).trim()).toBe(remoteHead);
+      }
       const destination = args.includes("tag")
         ? "refs/tags/probe-tag"
         : args.find((arg) => arg.includes(":refs/remotes/probe/"))?.split(":")[1];
@@ -711,11 +718,14 @@ printf %s ${quoteCliArg(after)} > other.txt && git add -- other.txt\n`,
     }),
 );
 
-it.skipIf(process.platform === "win32")(
-  "skips the promisor walk when a hook stages a newly installed pack",
-  () =>
+it.skipIf(process.platform === "win32").each([false, true])(
+  "keeps a newly installed pack local during commit (missing upstream file: %s)",
+  (remoteFile) =>
     withHistoryFixture(async ({ root, origin, git, reader }) => {
       const { base, linked, invoke, requests } = await reader();
+      const missing = remoteFile
+        ? git(origin, ["rev-parse", "HEAD~2:other.txt"]).trim()
+        : undefined;
       const content = "packed during commit\n";
       const blob = git(origin, ["hash-object", "-w", "--stdin"], content).trim();
       const prefix = path.join(root, "pending");
@@ -728,6 +738,7 @@ it.skipIf(process.platform === "win32")(
 set -e
 git index-pack --stdin < ${quoteCliArg(`${prefix}-${pack}.pack`)} >/dev/null
 git update-index --cacheinfo 100644,${blob},other.txt
+${missing ? `git update-index --add --cacheinfo 100644,${missing},cold.txt` : ""}
 `,
         { mode: 0o700 },
       );
@@ -742,8 +753,14 @@ git update-index --cacheinfo 100644,${blob},other.txt
       );
       expect(result.code, result.stderr).toBe(0);
       expect(git(linked, ["show", "HEAD:other.txt"])).toBe(content);
-      expect(await requests()).toEqual([]);
-      expect(await fs.readFile(trace, "utf8")).not.toContain("--exclude-promisor-objects");
+      expect(await requests()).toEqual(missing ? [missing] : []);
+      if (missing) {
+        expect(git(linked, ["rev-parse", "HEAD:cold.txt"]).trim()).toBe(missing);
+      }
+      const events = await fs.readFile(trace, "utf8");
+      expect(events).not.toContain("--exclude-promisor-objects");
+      // Even with --no-walk, rev-list expands an explicit tree before type checking.
+      expect(events).not.toMatch(/"rev-list",[^\n]*"--objects"[^\n]*"--no-walk"/u);
     }),
 );
 
@@ -802,7 +819,14 @@ it.skipIf(process.platform === "win32")(
         expect(show).toBeDefined();
         return {
           settings: show?.filter((arg) => arg.startsWith("core.packedGit")),
-          probes: commands.filter((argv) => argv.includes("--get-regexp")).length,
+          // Fetch helpers can also read config. Count the shim's partial-clone
+          // lookup without charging unrelated queries to the show command.
+          probes: commands.filter((argv) =>
+            argv.some(
+              (arg, index) =>
+                arg === "--get-regexp" && argv[index + 1]?.includes("partialclonefilter"),
+            ),
+          ).length,
         };
       };
       const bounded = {

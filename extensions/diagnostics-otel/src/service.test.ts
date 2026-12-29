@@ -38,9 +38,11 @@ const telemetryState = vi.hoisted(() => {
     startSpan: vi.fn((name: string, _opts?: TestSpanOptions, _ctx?: TestParentContext) => {
       const spanNumber = spans.length + 1;
       const spanId = spanNumber.toString(16).padStart(16, "0");
+      const end = vi.fn();
       const span = {
         addEvent: vi.fn(),
-        end: vi.fn(),
+        end,
+        isRecording: () => end.mock.calls.length === 0,
         setAttributes: vi.fn(),
         setStatus: vi.fn(),
         spanContext: vi.fn<() => TestSpanContext>(() => ({
@@ -80,12 +82,7 @@ const meterProviderCtor = vi.hoisted(() => vi.fn());
 const meterProviderShutdown = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
 const diagWarn = vi.hoisted(() => vi.fn());
 const detectResourcesMock = vi.hoisted(() =>
-  vi.fn((_options: { detectors?: unknown[] }) => ({
-    attributes: { "openclaw.test.detected": "1" },
-    merge: vi.fn((configured: { attributes?: Record<string, unknown> }) => ({
-      attributes: { "openclaw.test.detected": "1", ...configured.attributes },
-    })),
-  })),
+  vi.fn<typeof import("@opentelemetry/resources").detectResources>(),
 );
 const logEmit = vi.hoisted(() => vi.fn<(record: LogRecord) => void>());
 const logShutdown = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
@@ -208,17 +205,19 @@ vi.mock("@opentelemetry/sdk-trace", () => ({
   TraceIdRatioBasedSampler: function TraceIdRatioBasedSampler() {},
 }));
 
-vi.mock("@opentelemetry/resources", () => ({
-  detectResources: detectResourcesMock,
-  envDetector: { detector: "env" },
-  hostDetector: { detector: "host" },
-  osDetector: { detector: "os" },
-  processDetector: { detector: "process" },
-  serviceInstanceIdDetector: { detector: "serviceinstance" },
-  resourceFromAttributes: vi.fn((attrs: Record<string, unknown>) => ({ attributes: attrs })),
-}));
-
-vi.mock("@opentelemetry/semantic-conventions", () => ({ ATTR_SERVICE_NAME: "service.name" }));
+vi.mock("@opentelemetry/resources", async (importOriginal) => {
+  const { resourceFromAttributes } =
+    await importOriginal<typeof import("@opentelemetry/resources")>();
+  return {
+    detectResources: detectResourcesMock.mockReturnValue(resourceFromAttributes({})),
+    envDetector: { detector: "env" },
+    hostDetector: { detector: "host" },
+    osDetector: { detector: "os" },
+    processDetector: { detector: "process" },
+    serviceInstanceIdDetector: { detector: "serviceinstance" },
+    resourceFromAttributes,
+  };
+});
 
 import {
   createDiagnosticTraceContext,
@@ -671,7 +670,6 @@ afterAll(() => {
   vi.doUnmock("@opentelemetry/sdk-trace");
   vi.doUnmock("openclaw/plugin-sdk/fetch-runtime");
   vi.doUnmock("@opentelemetry/resources");
-  vi.doUnmock("@opentelemetry/semantic-conventions");
   vi.resetModules();
 });
 
@@ -1583,6 +1581,37 @@ describe("diagnostics-otel service", () => {
       }
     },
   );
+
+  test("does not send the logs exporter's own failure and recovery back to OTLP", async () => {
+    const { ctx } = await startServiceFixture(["logs"]);
+    const exporter = mockCallArg(logProcessorCtor, 0)?.exporter;
+    if (!exporter) {
+      throw new Error("expected log exporter");
+    }
+    exporters.logs.send
+      .mockImplementationOnce((_items: unknown, done: (result: ExportResult) => void) => {
+        done({ code: ExportResultCode.FAILED, error: new Error("collector unavailable") });
+      })
+      .mockImplementationOnce((_items: unknown, done: (result: ExportResult) => void) => {
+        done({ code: ExportResultCode.SUCCESS });
+      });
+    exporter.export([], vi.fn());
+    exporter.export([], vi.fn());
+    const failure = mockCallArg(vi.mocked(ctx.logger.warn), 0, -1);
+    const recovery = mockCallArg(vi.mocked(ctx.logger.info), 0, -1);
+    expect(failure).toContain("failed");
+    expect(recovery).toContain("recovered");
+    for (const message of [failure, recovery]) {
+      await emitEventAndFlush("log.record", { message, attributes: { subsystem: "plugins" } });
+    }
+    expect(logEmit).not.toHaveBeenCalled();
+    await emitEventAndFlush("log.record", { message: failure, attributes: { subsystem: "other" } });
+    await emitEventAndFlush("log.record", {
+      message: "loaded",
+      attributes: { subsystem: "plugins" },
+    });
+    expect(logEmit).toHaveBeenCalledTimes(2);
+  });
 
   test("does not recover log OTLP health while an export failure remains active", async () => {
     const { events, unsubscribe } = captureExporterEvents();
@@ -2680,8 +2709,29 @@ describe("diagnostics-otel service", () => {
     },
   );
 
-  test("bounds retained run contexts by evicting the oldest completed runs", async () => {
-    await startServiceFixture(["traces", "metrics"]);
+  test("evicts completed runs without orphaning polls of a still-followed MCP task", async () => {
+    const { ctx } = await startServiceFixture(["traces", "metrics"], (serviceContext) => {
+      vi.spyOn(serviceContext.internalDiagnostics!, "registerTracePropagationBridge");
+    });
+    const bridge = vi.mocked(ctx.internalDiagnostics!.registerTracePropagationBridge!).mock
+      .calls[0]![0];
+    const owner = createTestTrace(TOOL_SPAN_ID);
+    const request = { serverName: "docs", transport: "stdio" as const };
+    emitTrustedEvent("tool.execution.started", { trace: owner, toolSource: "mcp" });
+    const toolParent = spanByName("openclaw.tool.execution").spanContext();
+    const start = bridge.startMcpRequest!;
+    const call = start(
+      createTestTrace(CHILD_SPAN_ID, TOOL_SPAN_ID),
+      { ...request, method: "tools/call", toolName: "ping" },
+      owner,
+    );
+    expect(call).toBeDefined();
+    call?.();
+    await emitTrustedEventAndFlush("tool.execution.completed", { trace: owner, toolSource: "mcp" });
+    expect(bridge.resolveTraceContext(owner)).toMatchObject({
+      spanId: toolParent.spanId,
+      exportEligible: false,
+    });
 
     for (let index = 0; index < MAX_RETAINED_TRUSTED_SPAN_CONTEXTS; index += 1) {
       const runId = `run-${index}`;
@@ -2703,6 +2753,14 @@ describe("diagnostics-otel service", () => {
     const usageParents = startedSpanParentContexts("openclaw.model.usage");
     expect(usageParents[0]?.spanId).toBe(newestRunSpan?.spanContext().spanId);
     expect(usageParents[1]).toBeUndefined();
+    expect(bridge.resolveTraceContext(owner)).toBeUndefined();
+    const poll = start(
+      createTestTrace(GRANDCHILD_SPAN_ID, TOOL_SPAN_ID),
+      { ...request, method: "tasks/get" },
+      owner,
+    );
+    expect(startedSpanParentContexts("tasks/get")[0]?.spanId).toBe(toolParent.spanId);
+    poll?.();
   });
 
   test("does not create live started spans for untrusted lifecycle diagnostics", async () => {
@@ -2993,6 +3051,26 @@ describe("diagnostics-otel service", () => {
     });
   });
 
+  test("exports tool-call turns with the GenAI tool_call finish reason", async () => {
+    const attrs = await captureModelContent({
+      outputMessages: [
+        {
+          role: "assistant",
+          content: [{ type: "toolCall", id: "call-1", name: "lookup", arguments: { q: "trace" } }],
+          stopReason: "toolUse",
+        },
+      ],
+    });
+
+    expect(JSON.parse(stringAttribute(attrs, "gen_ai.output.messages"))).toEqual([
+      {
+        role: "assistant",
+        parts: [{ type: "tool_call", id: "call-1", name: "lookup", arguments: { q: "trace" } }],
+        finish_reason: "tool_call",
+      },
+    ]);
+  });
+
   test("never exports provider-internal thinking payloads in model message attributes", async () => {
     const canary = "provider-internal-canary";
     const attrs = await captureModelContent(
@@ -3121,7 +3199,6 @@ describe("diagnostics-otel service", () => {
     const toolDefinitions = stringAttribute(attrs, "gen_ai.tool.definitions");
     expect(genAiInput.length).toBeLessThanOrEqual(MAX_TEST_OTEL_CONTENT_ATTRIBUTE_CHARS);
     expect(toolDefinitions.length).toBeLessThanOrEqual(MAX_TEST_OTEL_CONTENT_ATTRIBUTE_CHARS);
-    expect(genAiInput).not.toContain("\\ud83d");
     expect(JSON.parse(genAiInput)).toEqual([
       {
         role: "user",

@@ -239,6 +239,9 @@ export function selectMatchingSessionRows<T extends SessionRowScopeTarget>(
   if (!candidates) {
     return [];
   }
+  if (candidates === rows) {
+    return Array.from(rows.values());
+  }
   const selected: T[] = [];
   for (const id of candidates.keys()) {
     const row = rows.get(id);
@@ -387,6 +390,9 @@ export function prepareSessionRowScopes(
   };
   return {
     select,
+    selectedStore(locator: string, agentId: string) {
+      return preparedPaths.get(locator)?.byAgent.get(agentId)?.[0];
+    },
     singleAgentStore(agentId: string) {
       const store = sharingStores.get(agentId);
       const scope = agents.get(agentId);

@@ -1,15 +1,30 @@
-import { createSignal, latest, onSettled, Show } from "solid-js";
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { createMemo, createSignal, latest, onSettled, Show } from "solid-js";
 import {
   fingerprint,
   type IrohEndpointKey,
   type MemberRole,
   type PublicKeyText,
 } from "../../../../packages/openclaw-id-protocol/src/index.ts";
+import { SettingsLoadingSkeleton } from "../../components/solid/settings-ui.tsx";
+import { accessPageView, type RequestView } from "../../lib/openclaw-id/access-page-view.ts";
+import {
+  readMembership,
+  usesMembership,
+  type Membership,
+} from "../../lib/openclaw-id/membership.ts";
+import { createLayoutMeasurement } from "../../lib/reactive/layout-measurement.ts";
+import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
+import { accessPageBack } from "../../lib/settings-navigation.ts";
+import { sessionTitleFrom } from "./access-format.ts";
 import type { AccessHost, AccessRequest } from "./access-host.ts";
+import { AddressStatus, WaitingRows, waitingDeviceRow } from "./access-list.tsx";
 import type { AccessParams } from "./access-location.ts";
+import { accessParent } from "./access-params.ts";
 import { roleText } from "./access-text.ts";
 import type { QuickjsSwitch } from "./code-mode-role-notice.tsx";
 import { quickjsExecutorPatch } from "./code-mode-switch.ts";
+import { createDeviceReview, readPendingDevice, type PendingDevice } from "./device-request.ts";
 import { InviteForm } from "./invite-form.tsx";
 import {
   createInvite,
@@ -17,6 +32,7 @@ import {
   removeMember,
   RoleClassificationChangedError,
 } from "./invites.ts";
+import { MembershipPanel } from "./membership-panel.tsx";
 import { NodeSection } from "./node-section.tsx";
 import { createNodeInvite, decideNodeInvite, removeNode } from "./nodes.ts";
 import { signMembershipChange, thisOwnerDevice } from "./owner-signing.ts";
@@ -60,22 +76,32 @@ async function pendingFingerprints(invites: Invite[]): Promise<ReadonlyMap<strin
   return new Map(entries.filter((entry) => entry !== undefined));
 }
 
-function sessionTitleFrom(host: AccessHost) {
-  return (sessionKey: string): string | undefined => {
-    const key = host.sessions.normalizeKey(sessionKey);
-    const row = host.sessions.rows.find((candidate) => candidate.key === key);
-    return row?.derivedTitle || row?.displayName || row?.label || undefined;
-  };
-}
-
 function memberRole(status: StatusResult): string {
   return status.connection?.kind === "member" ? status.connection.role : "";
 }
 
+function viewerOf(status: StatusResult): "owner" | "member" {
+  return status.connection?.kind === "member" ? "member" : "owner";
+}
+
+function isReachable(status: StatusResult): boolean {
+  return (
+    status.channel === "tunnel" ||
+    !status.status.tunnel ||
+    (status.status.tunnel.state === "running" && status.status.tunnel.relayOnline !== false)
+  );
+}
+
+const MEMBER_REFRESH_MS = 10_000;
+const PENDING_RETRY_MS = 5_000;
+
 export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
-  const host = props.host;
+  const host = () => props.host;
   const motion = createPeopleMotion();
-  const [state, setState] = createSignal<StatusResult | null>(null);
+  const [state, setState] = createSignal<
+    (StatusResult & { inventory?: Membership; read?: number }) | null
+  >(null);
+  const [pendingDevice, setPendingDevice] = createSignal<PendingDevice | null>(null);
   const [ownDevicePub, setOwnDevicePub] = createSignal<string | null>(null);
   const [fingerprints, setFingerprints] = createSignal<ReadonlyMap<string, string>>(new Map());
   const [nowMs, setNowMs] = createSignal(Date.now());
@@ -86,20 +112,169 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   const [readError, setReadError] = createSignal<PeopleError | null>(null);
   let observer: ReturnType<typeof observePeople> | undefined;
   let disposed = false;
+  let reads = 0;
+  let pendingLookups = 0;
+  let pendingShown = 0;
+  let pendingFailure = 0;
+  let checksDevices = false;
+  let page: HTMLElement | undefined;
+  let pendingRow: HTMLElement | undefined;
+  let requestList: HTMLElement | undefined;
+  const [pendingFailed, setPendingFailed] = createSignal(false);
+  const [v2Status, setV2Status] = createSignal<StatusResult | null>(null);
+  const viewer = () => v2Status() && viewerOf(v2Status()!);
   const actionsInFlight = new Set<"invite" | "update">();
   let refreshedError: PeopleOperationError | null = null;
 
+  const waitingDevice = createMemo<{ device: PendingDevice; listed: boolean } | null>(
+    (previous) => {
+      const device = viewer() ? pendingDevice() : null;
+      const next = device ? { device, listed: Boolean(state()?.inventory) } : null;
+      if (next?.listed !== previous?.listed && pendingRow?.contains(document.activeElement)) {
+        page?.focus({ preventScroll: true });
+      }
+      return next;
+    },
+  );
+
+  // Separate from the inventory, so neither waits for the other. Later answers win.
+  const checkPendingDevice = async () => {
+    const lookup = ++pendingLookups;
+    try {
+      const device = await readPendingDevice(host().bindRequest());
+      if (!disposed && lookup > pendingShown) {
+        pendingShown = lookup;
+        setPendingDevice(device);
+        if (lookup > pendingFailure) {
+          setPendingFailed(false);
+        }
+      }
+    } catch {
+      // A failed check says nothing about the request, so what is shown stays until one succeeds.
+      if (!disposed && lookup > pendingShown) {
+        pendingFailure = Math.max(pendingFailure, lookup);
+        setPendingFailed(true);
+      }
+    }
+  };
+  const requestView = (search: string): RequestView => {
+    const current = latest(state);
+    if (!current) {
+      return latest(readError) ? "hidden" : "loading";
+    }
+    const wanted = new URLSearchParams(search).get("request");
+    const { member, device, request: opened } = props.params ?? {};
+    const inventory = current.inventory;
+    if (
+      inventory?.role !== "owner" ||
+      !(requestList?.checkVisibility() || (!member && !device && opened === wanted))
+    ) {
+      return "hidden";
+    }
+    const listed = inventory.invites.some(
+      (invite) =>
+        invite.pending &&
+        invite.expiresAtMs > Date.now() &&
+        `${invite.kind}:${invite.inviteId}` === wanted,
+    );
+    if (listed) {
+      return "shown";
+    }
+    return observer?.refreshing && !latest(readError) ? "loading" : "hidden";
+  };
+  onSettled(() => {
+    const go = () => host().navigate(accessParent(props.params ?? {}) ?? {}, { replace: true });
+    accessPageBack.go = go;
+    const leave = accessPageView.publish({ requestView });
+    return () => {
+      leave();
+      if (accessPageBack.go === go) {
+        accessPageBack.go = undefined;
+      }
+    };
+  });
+  createLayoutMeasurement(
+    () => [state(), readError(), props.params],
+    () => accessPageView.changed(),
+    { targets: () => [page, requestList].filter((element) => element !== undefined) },
+  );
+
+  const refreshMembership = () => {
+    void checkPendingDevice();
+    return observer?.refresh();
+  };
+
+  const review = createDeviceReview({
+    open: (operationId) => host().reviewDevice(operationId),
+    refresh: () => void refreshMembership(),
+    home: () => page,
+  });
+
+  const clearPage = () => {
+    if (page?.contains(document.activeElement)) {
+      page.focus({ preventScroll: true });
+    }
+    setState(null);
+  };
+
+  const stopV2 = () => {
+    setV2Status(null);
+    setPendingDevice(null);
+    setPendingFailed(false);
+    pendingShown = pendingLookups;
+    checksDevices = false;
+  };
+
+  const retry = () => {
+    setReadError(null);
+    page?.focus({ preventScroll: true });
+    void (checksDevices ? refreshMembership() : observer?.refresh());
+  };
+
   const read = async (isCurrent: () => boolean) => {
     try {
-      const summary = await host.request<StatusResult>("openclawId.status", {});
+      const gateway = host().bindRequest();
+      const summary = await gateway<StatusResult>("openclawId.status", {});
       if (!isCurrent()) {
         return;
       }
+      if (
+        summary.status.state === "on" &&
+        usesMembership(summary.link) &&
+        (summary.owner ||
+          summary.channel === "local_operator" ||
+          summary.connection?.kind === "member" ||
+          summary.connection?.kind === "owner")
+      ) {
+        setV2Status(summary);
+        if (state() && !state()?.inventory) {
+          clearPage();
+        }
+        if (!checksDevices) {
+          checksDevices = true;
+          void checkPendingDevice();
+        }
+        const started = ++reads;
+        const inventory = await readMembership(
+          gateway,
+          summary.link,
+          summary.connection?.kind === "member" ? (summary.connection.accountId ?? "") : undefined,
+        );
+        if (isCurrent()) {
+          setState({ ...summary, inventory, read: started });
+          setReadError(null);
+        }
+        return;
+      }
+      if (checksDevices) {
+        stopV2();
+        clearPage();
+      }
       const next =
-        summary.owner && summary.link.linked
+        summary.owner && summary.link.linked && !usesMembership(summary.link)
           ? {
               ...summary,
-              link: (await host.request<{ link: Link }>("openclawId.people", {})).link,
+              link: (await gateway<{ link: Link }>("openclawId.people", {})).link,
             }
           : summary;
       const [own, nextFingerprints] = await Promise.all([
@@ -109,7 +284,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
       if (!isCurrent()) {
         return;
       }
-      host.agents.loadIdentities(
+      host().agents.loadIdentities(
         guestCodeModeAgents(next.link.roles ?? []).map((agent) => agent.agentId),
       );
       await motion.leaveRequests(
@@ -136,17 +311,47 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
       });
     } catch (failure) {
       if (isCurrent()) {
-        motion.update(() => setReadError(peopleError(failure, "load", host.redact)));
+        const failureView = peopleError(failure, "load", host().redact);
+        motion.update(() => setReadError(failureView));
       }
     }
   };
 
   onSettled(() => {
-    observer = observePeople(host, read);
+    observer = observePeople(
+      host(),
+      read,
+      () => {
+        setState(null);
+        stopV2();
+        setError(null);
+        setNotice(null);
+        setReadError(null);
+      },
+      accessPageView.changed,
+    );
+    const stopRequests = host().onEvent("openclawId.people.changed", (payload) => {
+      if (checksDevices && asNullableRecord(payload)?.activityOnly !== true) {
+        void checkPendingDevice();
+      }
+    });
     return () => {
       disposed = true;
+      stopRequests();
       observer?.dispose();
     };
+  });
+
+  // The Gateway tells only owners when people or requests change.
+  useVisiblePoll(MEMBER_REFRESH_MS, () => void refreshMembership(), {
+    enabled: () => {
+      const status = latest(v2Status);
+      return status !== null && viewerOf(status) === "member";
+    },
+  });
+
+  useVisiblePoll(PENDING_RETRY_MS, () => void checkPendingDevice(), {
+    enabled: () => latest(pendingFailed),
   });
 
   const run = async <T,>(
@@ -160,7 +365,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
       disposed ||
       !state()?.link ||
       actionsInFlight.has(operation) ||
-      !host.connection.connected
+      !host().connection.connected
     ) {
       return undefined;
     }
@@ -171,15 +376,16 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
       setNotice(null);
     });
     try {
-      const gateway = host.bindRequest();
+      const gateway = host().bindRequest();
       const { link } = await gateway<{ link: Link }>("openclawId.people", {});
-      if (disposed || !host.connection.connected || !host.connection.canAdmin) {
+      if (disposed || !host().connection.connected || !host().connection.canAdmin) {
         return undefined;
       }
       return await action(link, gateway);
     } catch (failure) {
       if (!disposed) {
-        motion.update(() => setError({ target, ...peopleError(failure, kind, host.redact) }));
+        const failureView = peopleError(failure, kind, host().redact);
+        motion.update(() => setError({ target, ...failureView }));
       }
       if (failure instanceof RoleClassificationChangedError) {
         throw failure;
@@ -246,7 +452,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
         return;
       }
       setSandboxStatus("asking");
-      askAgentToSetUpSandbox(host, roles).then(
+      askAgentToSetUpSandbox(host(), roles).then(
         () => !disposed && setSandboxStatus("asked"),
         () => !disposed && setSandboxStatus("failed"),
       );
@@ -260,7 +466,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   const switchToQuickjs: QuickjsSwitch = async (agentIds) => {
     let roles: Role[];
     try {
-      roles = (await host.request<{ link: Link }>("openclawId.people", {})).link.roles ?? [];
+      roles = (await host().request<{ link: Link }>("openclawId.people", {})).link.roles ?? [];
     } catch {
       return { saved: false, error: roleText("codeModeSwitchCheckFailed") };
     }
@@ -274,7 +480,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
         ? { saved: false, error: roleText("codeModeSwitchQuickjsUnavailable"), unavailable: true }
         : { saved: false, error: roleText("codeModeSwitchAgentsChanged") };
     }
-    const result = await host.config.patch((base) => {
+    const result = await host().config.patch((base) => {
       const raw = quickjsExecutorPatch(base, agentIds);
       return raw ? { raw } : { error: roleText("codeModeSwitchAgentsChanged") };
     }, "Use QuickJS so invited guests get Code Mode");
@@ -285,7 +491,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   };
 
   const canManage = () =>
-    Boolean(latest(ownDevicePub)) && host.connection.canAdmin && !latest(busy);
+    Boolean(latest(ownDevicePub)) && host().connection.canAdmin && !latest(busy);
 
   const request = () => (props.params?.member ? undefined : props.params?.request);
   const pendingMembers = () =>
@@ -301,16 +507,77 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
       : undefined;
 
   return (
-    <section class="ocid-access">
-      <header class="ocid-access__header">
-        <h1 class="plugin-page-title">Remote access</h1>
-        <p class="ocid-access__hint">
-          Who can reach this claw from other devices through OpenClaw ID. Devices paired with this
-          Gateway are in Settings → Devices.
-        </p>
-      </header>
-      <OperationError error={latest(readError)} page />
-      <Show when={latest(state)}>
+    <section
+      class={["ocid-access", { "ocid-access--split": Boolean(latest(v2Status)) }]}
+      tabindex={-1}
+      ref={(element) => (page = element)}
+    >
+      <Show when={!latest(v2Status)}>
+        <header class="ocid-access__header">
+          <h1 class="plugin-page-title">Remote access</h1>
+          <Show when={latest(state)}>
+            <p class="ocid-access__hint">
+              Who can reach this claw from other devices through OpenClaw ID. Devices paired with
+              this Gateway are in Settings → Devices.
+            </p>
+          </Show>
+        </header>
+      </Show>
+      <Show
+        when={!latest(state)?.inventory && latest(v2Status)}
+        fallback={
+          <>
+            <OperationError error={latest(readError)} page onRetry={retry} />
+            <Show when={!latest(state) && !latest(readError)}>
+              <SettingsLoadingSkeleton label={roleText("loading")} rows={5} />
+            </Show>
+          </>
+        }
+      >
+        {(status) => (
+          <div class="access-page">
+            <header class="access-page__header">
+              <h1 class="plugin-page-title">{roleText("title")}</h1>
+              <AddressStatus
+                hostname={status().link.hostname}
+                reachable={isReachable(status())}
+                role={viewer() === "member" ? memberRole(status()) : undefined}
+              />
+            </header>
+            <div class="access-page__list">
+              <Show when={waitingDevice()}>
+                {(waiting) => (
+                  <WaitingRows
+                    rows={[
+                      waitingDeviceRow(waiting().device, {
+                        own: viewer() === "member" || waiting().device.role === "owner",
+                        review,
+                        mounted: (row) => (pendingRow = row),
+                      }),
+                    ]}
+                  />
+                )}
+              </Show>
+              <Show when={review.failed()}>
+                <p role="alert" class="ocid-access__hint">
+                  {roleText("deviceRequestFailed")}
+                </p>
+              </Show>
+              <Show
+                when={latest(readError)}
+                fallback={
+                  <div class="settings-group">
+                    <SettingsLoadingSkeleton label={roleText("loading")} rows={5} />
+                  </div>
+                }
+              >
+                <OperationError error={latest(readError)} page onRetry={retry} />
+              </Show>
+            </div>
+          </div>
+        )}
+      </Show>
+      <Show when={latest(state)?.inventory ? null : latest(state)}>
         {(current) => (
           <Show
             when={current().status.state !== "off"}
@@ -354,7 +621,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
                   </h2>
                   <Show when={request()}>
                     <div class="ocid-access__section">
-                      <a href={host.pageHref()}>All remote access</a>
+                      <a href={host().pageHref()}>All remote access</a>
                       <Show when={!pendingMembers().length && !requestedNode()}>
                         <p class="ocid-access__empty" role="status">
                           This join request is no longer available here.
@@ -365,7 +632,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
                   <Show when={latest(ownDevicePub) && !props.params?.member && !request()}>
                     <InviteForm
                       sandboxSetup={canManage() ? sandboxSetup : undefined}
-                      switchToQuickjs={host.config.canPatch ? switchToQuickjs : undefined}
+                      switchToQuickjs={host().config.canPatch ? switchToQuickjs : undefined}
                       motion={motion}
                       roles={current().link.roles ?? []}
                       disabled={!canManage() || latest(creatingInvite)}
@@ -412,7 +679,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
                     <Members
                       selectedMember={props.params?.member}
                       selectedDevice={props.params?.device}
-                      pageHref={host.pageHref}
+                      pageHref={host().pageHref}
                       motion={motion}
                       members={current().link.members ?? []}
                       error={latest(error)}
@@ -422,7 +689,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
                       ownerDevices={current().link.ownerDevices ?? []}
                       disabled={!canManage()}
                       nowMs={latest(nowMs)}
-                      sessionTitle={sessionTitleFrom(host)}
+                      sessionTitle={sessionTitleFrom(host())}
                       onRemove={remove}
                       onRemoveDevice={removeDevice}
                     />
@@ -431,7 +698,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
                         (use) => !props.params?.member || use.accountId === props.params.member,
                       )}
                       members={current().link.members ?? []}
-                      pageHref={host.pageHref}
+                      pageHref={host().pageHref}
                     />
                   </Show>
                 </section>
@@ -476,6 +743,36 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
                 </Show>
               </Show>
             </Show>
+          </Show>
+        )}
+      </Show>
+      <Show when={latest(state)?.inventory}>
+        {(inventory) => (
+          <Show
+            keyed
+            when={JSON.stringify([
+              inventory().clawId,
+              inventory().generation,
+              inventory().role,
+              inventory().accountId,
+            ])}
+          >
+            <MembershipPanel
+              inventory={inventory()}
+              read={latest(state)?.read ?? 0}
+              readsStarted={() => reads}
+              params={props.params}
+              host={host()}
+              motion={motion}
+              local={latest(state)?.channel === "local_operator"}
+              reachable={isReachable(latest(v2Status) ?? latest(state)!)}
+              sandboxSetup={sandboxSetup}
+              waitingDevice={waitingDevice()?.listed ? waitingDevice()?.device : undefined}
+              deviceReview={review}
+              waitingRow={(row) => (pendingRow = row)}
+              listRef={(element) => (requestList = element)}
+              refresh={refreshMembership}
+            />
           </Show>
         )}
       </Show>

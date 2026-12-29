@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
+import { withinTest } from "../../../test/helpers/promise.js";
 import {
   readAdmittedRunOperatorAuthority,
   readPreparedRunOperatorAuthority,
@@ -8,6 +8,7 @@ import {
   type AdmittedRunOperatorAuthority,
 } from "../../agents/admitted-run-context.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { resolveRequesterToolPolicies } from "../../agents/requester-tool-policy.js";
 import { DEFAULT_TOOL_DENY } from "../../agents/sandbox/constants.js";
 import * as sandboxRuntime from "../../agents/sandbox/runtime-status.js";
@@ -610,7 +611,7 @@ describe("followup queue authority", () => {
       const { sources, firstStore, secondStore, policySessionKey } =
         await prepareCollectPolicyRuns(state);
       const q = createQueueCase({ debounceMs: 0 }, 2);
-      const entered = createDeferredCore();
+      const entered = createTestCheckpoint();
       const resume = createDeferredCore();
       const firstDelivery = createDeferredCore();
       const failed = createDeferredCore<never>();
@@ -643,11 +644,7 @@ describe("followup queue authority", () => {
           firstDelivery.resolve();
         });
         await awaitProgress(
-          awaitGateBeforeSettlement(
-            entered.promise,
-            firstDelivery.promise,
-            "Second policy store was not admitted",
-          ),
+          entered.waitBefore(firstDelivery.promise, "Second policy store was not admitted"),
         );
         calls.expectIdle();
         const foreign = new DatabaseSync(firstStore);

@@ -22,6 +22,7 @@ import { prepareCoreToolPolicy } from "../../../agents/prepared-tool-surface.js"
 import { collectToolAuditEvents } from "../../../agents/tool-attempt-events.test-support.js";
 import { createToolSurfacePresentationForTest } from "../../../agents/tool-surface-plan.test-support.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
+import { expectRpcFailure, expectRpcSuccess } from "../../rpc-frame.test-support.js";
 import {
   CREDENTIAL,
   HANDSHAKE,
@@ -284,10 +285,7 @@ describe("dedicated worker websocket protocol", () => {
       expect(harness.close).toHaveBeenCalledWith(1013, "gateway-unavailable"),
     );
     expect(harness.service.admitWorker).not.toHaveBeenCalled();
-    expect(harness.responses[0]).toMatchObject({
-      ok: false,
-      error: { code: "UNAVAILABLE", retryable: true },
-    });
+    expectRpcFailure(harness.responses[0], { code: "UNAVAILABLE", retryable: true });
   });
 
   it("fails closed when public ingress context is missing", async () => {
@@ -317,10 +315,7 @@ describe("dedicated worker websocket protocol", () => {
       await waitForWorkerProtocol(() =>
         expect(harness.close).toHaveBeenCalledWith(1008, "invalid-handshake"),
       );
-      expect(harness.responses[0]).toMatchObject({
-        ok: false,
-        error: { details: { reason: "invalid-handshake" } },
-      });
+      expectRpcFailure(harness.responses[0], { details: { reason: "invalid-handshake" } });
       expect(harness.logWsControl.warn).toHaveBeenCalledWith(
         `worker admission rejected reason=${internalReason}`,
       );
@@ -360,11 +355,8 @@ describe("dedicated worker websocket protocol", () => {
     await waitForWorkerProtocol(() =>
       expect(harness.close).toHaveBeenCalledWith(1008, "invalid-handshake"),
     );
-    expect(harness.responses[0]).toMatchObject({
-      ok: false,
-      error: {
-        details: { reason: "invalid-handshake" },
-      },
+    expectRpcFailure(harness.responses[0], {
+      details: { reason: "invalid-handshake" },
     });
     expect(harness.service.admitWorker).not.toHaveBeenCalled();
     expect(harness.setCloseCause).toHaveBeenCalledWith("rate-limited");
@@ -453,10 +445,7 @@ describe("dedicated worker websocket protocol", () => {
       harness.sendRequest(WORKER_TURN_ADMISSION_METHOD, request);
       await vi.advanceTimersByTimeAsync(0);
       if (supported) {
-        expect(harness.responses[1]).toMatchObject({
-          ok: true,
-          payload: { outcome: "allow", baseLeafId: "entry-1" },
-        });
+        expectRpcSuccess(harness.responses[1], { outcome: "allow", baseLeafId: "entry-1" });
         expect(admitTurn).toHaveBeenCalledWith(identity, request);
         expect(harness.close).not.toHaveBeenCalled();
       } else {
@@ -475,19 +464,13 @@ describe("dedicated worker websocket protocol", () => {
     harness.sendRequest("worker.inference.start", INFERENCE_START);
 
     await waitForWorkerProtocol(() => expect(harness.responses).toHaveLength(3));
-    expect(harness.responses[1]).toMatchObject({
-      ok: true,
-      payload: { status: "accepted" },
-    });
+    expectRpcSuccess(harness.responses[1], { status: "accepted" });
     expect(harness.responses[2]).toEqual(INFERENCE_EVENT);
     expect(harness.service.startInference).toHaveBeenCalledOnce();
 
     harness.sendRequest("worker.inference.cancel", INFERENCE_IDS, "cancel-1");
     await waitForWorkerProtocol(() => expect(harness.responses).toHaveLength(4));
-    expect(harness.responses[3]).toMatchObject({
-      ok: true,
-      payload: { status: "cancelled" },
-    });
+    expectRpcSuccess(harness.responses[3], { status: "cancelled" });
     expect(harness.service.cancelInference).toHaveBeenCalledWith(ATTACHED_IDENTITY, INFERENCE_IDS);
   });
 
@@ -595,10 +578,7 @@ describe("dedicated worker websocket protocol", () => {
     harness.sendRequest("worker.inference.start", INFERENCE_START, "dependent-inference");
 
     await waitForWorkerProtocol(() => expect(harness.responses).toHaveLength(3));
-    expect(harness.responses[1]).toMatchObject({
-      ok: false,
-      error: { details: { reason: "stale-base-leaf" } },
-    });
+    expectRpcFailure(harness.responses[1], { details: { reason: "stale-base-leaf" } });
     expect(harness.responses[2]).toMatchObject({
       id: "dependent-inference",
       ok: false,
@@ -617,10 +597,7 @@ describe("dedicated worker websocket protocol", () => {
     });
 
     await waitForWorkerProtocol(() => expect(harness.responses).toHaveLength(2));
-    expect(harness.responses[1]).toMatchObject({
-      ok: false,
-      error: { details: { reason: "invalid-batch" } },
-    });
+    expectRpcFailure(harness.responses[1], { details: { reason: "invalid-batch" } });
     expect(harness.service.commitTranscript).not.toHaveBeenCalled();
     expect(harness.close).not.toHaveBeenCalled();
   });
@@ -635,10 +612,7 @@ describe("dedicated worker websocket protocol", () => {
     });
 
     await waitForWorkerProtocol(() => expect(harness.responses).toHaveLength(2));
-    expect(harness.responses[1]).toMatchObject({
-      ok: false,
-      error: { details: { reason: "credential-replaced" } },
-    });
+    expectRpcFailure(harness.responses[1], { details: { reason: "credential-replaced" } });
     await waitForWorkerProtocol(() =>
       expect(harness.close).toHaveBeenCalledWith(1008, "credential-replaced"),
     );

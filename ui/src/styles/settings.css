@@ -571,6 +571,9 @@ openclaw-appearance-background .settings-background-preview .session-background_
 
 .settings-section__help-panel p {
   margin: 0;
+}
+
+.settings-section__help-default {
   color: var(--muted-strong);
 }
 
@@ -1177,6 +1180,23 @@ textarea.settings-input {
   background: var(--status-running);
 }
 
+openclaw-device-permissions-page .settings-page {
+  container: device-permissions / inline-size;
+}
+
+@container device-permissions (max-width: 30rem) {
+  .settings-row--stacked-on-narrow {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--space-2);
+  }
+
+  .settings-row--stacked-on-narrow .settings-row__control {
+    max-width: none;
+    justify-content: flex-start;
+  }
+}
+
 .settings-permission-control {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 11rem;
@@ -1616,11 +1636,7 @@ textarea.settings-input {
 openclaw-approvals-page .data-table-pagination {
   border-top: 0;
   padding-inline: calc(var(--space-1) + var(--space-2));
-}
-
-openclaw-approvals-page .data-table-pagination__info {
-  margin-inline-end: auto;
-  text-align: start;
+  justify-content: flex-end;
 }
 
 .approval-log {

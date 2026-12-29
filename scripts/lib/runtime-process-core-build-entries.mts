@@ -56,18 +56,20 @@ const taskWorkerBuildEntries = createRuntimeProcessBuildEntries([
 const storageWorkerBuildEntries = createRuntimeProcessBuildEntries([
   runtimeProcessEntrypoints.cronReadOnly,
   runtimeProcessEntrypoints.sessionTranscriptReconcile,
+  runtimeProcessEntrypoints.pluginModelCatalogRead,
+  runtimeProcessEntrypoints.gitOperations,
 ]);
 
+// One group for all of these would save more but make most of them load extra code at startup.
 const bundledFileWorkerBuildEntries = createRuntimeProcessBuildEntries([
   runtimeProcessEntrypoints.sessionDiskBudget,
   runtimeProcessEntrypoints.fsSafeCopy,
+  runtimeProcessEntrypoints.serviceChildGroupAnchor,
 ]);
 
 const privateChunkRuntimeProcessEntrypoints = [
   runtimeProcessEntrypoints.stateLeaseHeartbeat,
-  runtimeProcessEntrypoints.pluginModelCatalogRead,
-  runtimeProcessEntrypoints.serviceChildGroupAnchor,
-  runtimeProcessEntrypoints.gitOperations,
+  runtimeProcessEntrypoints.sqliteReadOnly,
   runtimeProcessEntrypoints.spawnBroker,
   {
     ...pluginRuntimeProcessManifest.codexCatalogPage,
@@ -83,8 +85,8 @@ const individualRuntimeProcessBuildEntries = createRuntimeProcessBuildEntries([
   ...Object.values(runtimeProcessScriptEntrypoints).flatMap((entry) =>
     "runtimeEntrypoint" in entry ? [runtimeProcessEntrypoints[entry.runtimeEntrypoint]] : [],
   ),
+  runtimeProcessEntrypoints.pluginBrowserCompiler,
   runtimeProcessEntrypoints.pluginGenerationPreparation,
-  runtimeProcessEntrypoints.sqliteReadOnly,
   runtimeProcessEntrypoints.sqliteSourceRevision,
   ...privateChunkRuntimeProcessEntrypoints,
   runtimeProcessEntrypoints.shellSnapshotEnvironment,
@@ -187,15 +189,8 @@ export function getStandaloneRuntimeProcessOutputOptions(name: string) {
   }
   const pluginPreparationEntry =
     runtimeProcessEntrypoints.pluginGenerationPreparation.distWorkerPath.replace(/\.js$/u, "");
-  const sqliteReadEntry = runtimeProcessEntrypoints.sqliteReadOnly.distWorkerPath.replace(
-    /\.js$/u,
-    "",
-  );
   if (name === pluginPreparationEntry) {
     return { codeSplitting: true, chunkFileNames: "plugins/plugin-preparation-[name]-[hash].mjs" };
-  }
-  if (name === sqliteReadEntry) {
-    return { codeSplitting: true, chunkFileNames: "infra/sqlite-readonly-[name]-[hash].mjs" };
   }
   const shared = sharedBuildGroup(name);
   if (shared) {

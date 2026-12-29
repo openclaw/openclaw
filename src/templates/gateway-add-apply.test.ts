@@ -26,8 +26,6 @@ const mocks = vi.hoisted(() => ({
   plansMatch: vi.fn(),
   consent: vi.fn(),
   apply: vi.fn(),
-  retain: vi.fn(),
-  fail: vi.fn(),
   persist: vi.fn(),
   owned: vi.fn(),
   configuredAccess: vi.fn(),

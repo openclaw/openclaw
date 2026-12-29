@@ -258,41 +258,42 @@ release is needed to activate it.
 
 ## Nightly Full Release Validation
 
-`Full Release Validation Nightly` (`full-release-validation-nightly.yml`) runs
-every 3 hours at minute 7 UTC (`7 */3 * * *`) so release readiness stays current
-as commits land, with the `stable` profile, soak and blocking performance,
-`reuse_evidence=true`, `rerun_group=all`, and `main-qualification` purpose.
-It checks out the scheduler's exact main SHA and runs the SHA-pinned helper
-(`pnpm ci:full-release --sha <sha> --workflow-sha <sha> --trusted-workflow-ref main`),
-explicitly retaining the scheduled, non-publishing main-qualification route. It
-uses that SHA as both Validation and Tooling SHA and dispatches from an immutable
-`release-ci/<sha12>-<id>` transport ref. A raw dispatch from `main` fails once
-`main` moves, because the parent refuses to dispatch children from a moved
-workflow ref. A still-active parent for the same SHA shares the SHA-specific
-Full Release Validation concurrency group and queues this dispatch; a completed
-one is validated again and adopts its own exact-target evidence through reuse.
-The parent automatically uses `OPENCLAW_RELEASE_RUNNER_GROUP` when configured.
-The scheduled job runs on the same runner selection and 720-minute budget as the
-parent's `release_decision` waiter, matching the helper's 720-minute watch.
+`Full Release Validation Nightly` (`full-release-validation-nightly.yml`) qualifies
+`main` at 06:07 and 18:07 UTC when `OPENCLAW_CI_RUNNER_BACKEND=boat`. The six
+other daily triggers skip provisioning and validation in a separate concurrency
+group so they cannot displace a pending run. Other backends still qualify
+`main` every three hours at minute 7 UTC. You can dispatch a full run or a
+runner canary manually at any time.
 
-The job watches the parent through its Release Decision and evidence
-verification, so its conclusion is the validation result. One concurrency group
-covers scheduled and manual runs without cancellation: while a job still watches
-its parent, the next trigger waits, and GitHub keeps only the newest pending run,
-so runs never overlap and the latest waiting trigger's SHA runs next.
-Child reuse is exact-target: when `main` has not moved since the previous run,
-`reuse_evidence=true` lets each child adopt that run's receipt instead of running
-again, while a new SHA dispatches fresh children. The job log prints the
-parent run URL; the uploaded `full-release-validation-nightly-request` artifact
-holds the helper's request record for
+Scheduled Boat runs send npm preflight to GitHub-hosted Ubuntu runners.
+Manual runs retain their usual npm preflight runners. Each validation uses the
+`stable` profile with soak and blocking performance, `reuse_evidence=true`,
+`rerun_group=all`, and `main-qualification` purpose. The workflow pins the
+same commit for validation and tooling. It runs the helper
+(`pnpm ci:full-release --sha <sha> --workflow-sha <sha> --trusted-workflow-ref main --fail-on-blocked`),
+to dispatch a non-publishing parent from an immutable `release-ci/<sha12>-<id>`
+ref so that new commits on `main` cannot change the child workflows. The
+parent queues behind an active validation with the same target and tooling
+SHAs, profile, rerun group and soak setting. Only eligible child receipts
+with a matching target and dispatch inputs can be reused.
+
+The nightly watcher has a 720-minute budget. It fails as soon as it verifies
+a `blocked_diagnostics_running` decision. The parent keeps running diagnostics
+and consuming runner time. Follow the parent URL in the watcher log to check the
+final result. Use `pnpm frv status --run <parent-id>` to inspect blockers.
+Without `--fail-on-blocked`, the local helper still exits successfully at this
+point and prints the command to resume watching.
+While the watcher runs, GitHub keeps only the newest pending validation in the
+shared scheduled and manual group. The `full-release-validation-nightly-request`
+artifact holds the helper's request record for
 `node scripts/full-release-validation-at-sha.mjs --reconcile-request <path>`.
 After a failure the helper keeps both transport refs for reruns and diagnosis.
-To list nightly parents, filter on the transport branch:
+Publication candidates also use `release-ci/*` refs. To find scheduled runs,
+start with the nightly workflow and follow its parent link.
 
 ```bash
-gh run list --workflow full-release-validation.yml --event workflow_dispatch \
-  --json databaseId,headBranch,headSha,status,conclusion \
-  --jq '.[] | select(.headBranch | startswith("release-ci/"))'
+gh run list --workflow full-release-validation-nightly.yml --event schedule \
+  --json databaseId,headSha,status,conclusion,url
 ```
 
 ## OpenClaw Performance
@@ -730,7 +731,7 @@ The pull request guard stays light: it starts for root or nested `.gitattributes
 
 ### Platform-specific security shards
 
-- `CodeQL Android Critical Security` — scheduled Android security shard. Builds the Android app manually for CodeQL on the smallest Blacksmith Linux runner accepted by workflow sanity. Uploads under `/codeql-critical-security/android`.
+- `CodeQL Android Critical Security` — builds the Android app for CodeQL on GitHub-hosted `ubuntu-24.04` for scheduled and manual runs. Uploads under `/codeql-critical-security/android`.
 - `CodeQL macOS Critical Security` — weekly/manual macOS security shard. Prepares the generated Mermaid resources on GitHub-hosted Linux, then builds the ARM64 macOS app manually for CodeQL on a GitHub-hosted Intel runner without unused index-store or debug-info artifacts; filters dependency build results out of uploaded SARIF while retaining first-party generated protocol models; and uploads under `/codeql-critical-security/macos`. Its macOS job has a 90-minute ceiling because the complete traced build and analysis exceed the previous 45-minute budget. Kept outside daily defaults because macOS build dominates runtime even when clean.
 
 ### Critical Quality categories
@@ -944,13 +945,17 @@ It replaces the old issue action, separate bug marker, inline backfill and globa
 | Contributor-assigned ordinary issue or PR | 14 days                     | 7 days            |
 | Bug issue, assigned or unassigned         | 30 days                     | 14 days to retest |
 
+For maintainer authors, maintainer assignees or items labeled `maintainer`,
+Barnacle warns after **30 days** of inactivity and waits **14 full days**
+after the warning before closing any issue, bug report or PR.
+
 Creation age does not override recent human activity. Human comments, reviews,
 content edits, assignment changes and PR head changes restart the clock. Bot
 comments, review ratings and automation-only edits do not. Unknown history,
 ownership or head timing preserves the item. PR exact-head executed CI protection
 remains: a successful named CI gate, or a product check with a successful aggregate.
 
-Security/P0/P1, current maintainer authors/assignees, `no-stale`, `bad-barnacle`,
+Security/P0/P1, `no-stale`, `bad-barnacle`,
 pinned/hold/in-progress labels and `clawsweeper:queueable-fix` are protected.
 On PRs, `merge-risk: 🚨 security-boundary` describes merge risk; by itself it does
 not block an inactivity warning or closure after the full notice grace. It still
@@ -963,6 +968,109 @@ Maintainers use `no-stale` for a durable hold, then explicitly remove it when wo
 can resume. Known freeform maintainer holds must be normalized or adjudicated
 before migration can close their items; silence is not release of a hold.
 
+#### Waiting for a maintainer
+
+Barnacle pauses both the warning and the close when a maintainer has the next
+step. Use the **Stale** run summary to find these items, not the stale label:
+an earlier warning can still be visible while the item is protected.
+
+**Rollout:** Enable the [ClawSweeper publisher](https://github.com/openclaw/clawsweeper/pull/2486)
+first where possible. Until both changes are active and you have verified the
+matching issue labels or current-head PR review, use `no-stale` for a known
+maintainer wait. Keep existing manual holds until a maintainer clears them.
+If publication stops or the signals do not match, use the same manual fallback.
+CI approval protection works independently once Barnacle is active.
+
+- **Issues:** Issue protection starts only when
+  ClawSweeper publishes `status: ⏳ waiting on maintainer` with
+  `clawsweeper:needs-maintainer-review` or `clawsweeper:needs-product-decision`.
+  Neither advisory label alone is a hold. The newer of the complete handoff
+  and a request for information
+  or live reproduction determines who acts next. A reporter request without a
+  complete handoff does not restart inactivity. Clearing the reporter request
+  does not revive an older handoff. Only a new complete handoff can do that.
+  Ambiguous timing preserves the issue.
+- **PRs:** Barnacle checks the current status against ClawSweeper's authenticated
+  review for that PR and head. `status: 👀 ready for maintainer look` goes to
+  review. A blocked review needs a [matching ownership signal](https://github.com/openclaw/clawsweeper/blob/6159c98091a694950986e33371621c8d07b00cc9/docs/pr-review-comments.md#L1090-L1095)
+  for `status: ⏳ waiting on maintainer` or `status: needs maintainer proof decision`
+  from the same review. The earlier explicit maintainer-decision hold still
+  works. A generic block preserves the PR without assigning a maintainer task.
+  A superseding author status, new head or
+  later request for changes from a verified repository writer can return work
+  to the contributor. Only each writer's latest decision on the current head
+  counts; a later approval supersedes that writer's request. Other human
+  reviews count as activity but cannot release a handoff. Removing an old status
+  after a verified handback or confirming it in a refreshed review does not
+  restart the clock. When a status survives a push, reminders use the first
+  verified review on the new head, including when the review history is the
+  only record of the head change, not the older label date. Generic blocked
+  history does not prove a prior wait. A confirming review keeps the age of
+  an uninterrupted ready or proof status on the same head. On the first publisher
+  refresh, uninterrupted passing history can establish an earlier ready date.
+  A dated human removal ends a legacy ready hold even if an unrelated author
+  review or generic block appeared after the manual label. If a label survives a push,
+  ClawSweeper can supply the first typed assignment time
+  on the new head. This dates reminders only. When old reviews leave the
+  visible history, Barnacle needs the recorded previous head, its matching
+  assignment kind and evidence of the new head to retain a push deadline.
+  Older records without the kind preserve the PR; Barnacle does not guess
+  from labels. A workflow run alone cannot establish that the head changed.
+  When a review replaces a blocked assignment, Barnacle checks the
+  [outgoing status and review date](https://github.com/openclaw/clawsweeper/blob/27f1202b8b6edb0bdde4f6f8eca397920a31dd5d/docs/pr-review-comments.md#L1097-L1100)
+  against the matching label interval. Those fields alone do not start or end
+  a wait. A known unpaired label is ignored;
+  ambiguous history preserves the PR without asserting a handback.
+- **CI:** Only an explicit `action_required` on the latest matching pull-request
+  run of `ci.yml` queues CI authorization. Barnacle checks the head SHA, source
+  repository and branch, and PR number when GitHub supplies it. Without a PR
+  number, the source must uniquely identify the PR unless all matching runs
+  were explicitly skipped. Ambiguous runs do not establish an approval or a
+  release. A newer run that cannot be attributed to this PR does not clear
+  its verified approval wait.
+  Failed, queued, waiting and skipped runs do not establish an approval block.
+  Ordinary same-repository failures follow normal inactivity. GitHub Actions
+  can also require approval for [workflow-created or updated PRs](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request).
+  For those runs and replacements of a recorded approval wait, Barnacle checks
+  execution rather than treating queue creation as the return date.
+  A deliberately skipped run needs no execution proof. A verified cancellation
+  before execution also leaves ordinary inactivity unchanged. If either ends a
+  recorded approval wait, the first replacement starts the new window. Later
+  skips and cancellations cannot erase earlier execution. GitHub can update a
+  fork run in place or start a new attempt after approval. Barnacle reads
+  [jobs by attempt](https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run-attempt)
+  in order, skipping empty attempts. The first verified execution bounds the
+  approval wait. This can include queue time. Retrying the same run cannot
+  restart the clock. A separate fork run can have its own approval wait even
+  if GitHub no longer shows it. Its first execution can therefore move the
+  deadline later, including after a previous run was skipped. Missing
+  execution evidence preserves the PR. Scheduled scans check
+  PRs for approval waits at seven days even when the normal warning window is
+  longer.
+
+The summary shows the items inspected in **this scan**, oldest first, with one
+row per item. When waits overlap, the continuous wait sets the age and CI
+approval takes priority. Ending either wait does not reset the reminder if
+there is evidence that the other wait already overlapped it. If a review
+precedes its status label, the wait starts when the label is applied. For a completed
+CI wait, Barnacle checks attempt records, including the executing attempt, for
+an explicit approval block. If approval replaced the only record in place,
+Barnacle cannot distinguish it from runner delay and uses the verified review
+start for reminders. This does not shorten the contributor window, which starts
+no earlier than verified execution. After seven days a reminder is due;
+after fourteen days the row escalates. The due date advances weekly, not on
+each scan. Review the linked
+item and resolve the decision or request the missing work. Barnacle doesn't ping
+contributors, post reminders, or manage `no-stale`. Free text, reviewer requests
+and maintainer assignment do not create a handoff.
+
+Releasing a handoff, including an automated status removal, restarts the full
+inactivity window. An old warning cannot close the item. The scheduled scan,
+exact backfills and final mutation checks all use the same rules. Reason-driven
+responses such as spam are separate.
+
+#### Notices and closure
+
 Warnings name the full 7- or 14-day grace after the message and reopening/hold
 route. The server's comment creation time starts that grace. Only an unedited comment
 from an authenticated Barnacle bot/app pair with the current v2 item, cohort and
@@ -973,10 +1081,16 @@ An unanswered bug retest notice can end in `not_planned` administrative closure.
 It does not assert that the bug is fixed. Actual verification stays evidence-based;
 ClawSweeper receives the stale-bug label event, but its reviews cannot shorten
 Barnacle's grace. Closed issues stay unlocked so later retest replies remain possible.
-The workflow audits recent Barnacle bug closures for authenticated current-policy
-notice/close receipts, human inactivity, the full grace and administrative reason.
-That audit does not reconstruct historical label or ownership changes; live
-admission checks remain responsible for those protections before closure.
+The workflow audits recent Barnacle bug closures for an authenticated notice
+and close receipt, human inactivity, full grace and the administrative reason.
+New issue close comments state that Barnacle checked for pending maintainer
+work. The audit reconstructs routing at closure for those comments, so later
+label edits do not rewrite history. It checks the exact earlier v2 message
+against the previous human-activity policy, even if the publisher started
+applying handoff labels first. If the previous workflow posted a close comment
+but the issue update failed, the retry reuses the exact authenticated comment
+only after current handoff, inactivity and grace checks pass. It verifies the
+same receipt before closing. No saved receipt needs rewriting.
 Separately authorized reason-driven responses, such as invalid or spam, are
 audited against the response owner's exact authenticated receipt instead of an
 inactivity notice. They do not assert that a bug was fixed.

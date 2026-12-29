@@ -19,7 +19,7 @@ it("checks each reviewed definition again inside the recovery transaction", () =
     sourceRunId: "new",
     snapshot: makeCronStreamOperatorSnapshot(),
   } as const;
-  const lineage = { clawId: "test", rootPub: "previous" } as const;
+  const lineage = { v: 2, clawId: "test", generation: "previous" } as const;
   const previousSource = {
     ...source,
     sourceRunId: "old",
@@ -27,7 +27,7 @@ it("checks each reviewed definition again inside the recovery transaction", () =
       openclawIdPrincipal: {
         kind: "owner",
         peerKey: `iroh:${"af".repeat(32)}`,
-        authority: { ...lineage, listedSeq: 1 },
+        authority: { ...lineage, grantId: "old" },
       },
     }),
   };

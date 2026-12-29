@@ -269,7 +269,7 @@ describe("processGatewayAllowlist", () => {
     gatewayMock.mockClear();
     approvalRouteFixture.id = "";
     hostPolicyMock.mockReset();
-    mockHostPolicy();
+    mockHostPolicy({ hostAsk: "on-miss" });
     runExecProcessMock.mockReset();
     startupCancellationMocks.spawn.mockReset();
     startupCancellationMocks.prepare.mockReset();
@@ -451,6 +451,7 @@ describe("processGatewayAllowlist", () => {
   }
 
   it("denies shell-expansion plan misses immediately when asking is off and fallback denies", async () => {
+    mockHostPolicy();
     const command = "grep -il needle -r /tmp --include=*.md";
     const authorizationPlan = await requireAuthorizationPlan({
       command,
@@ -580,6 +581,51 @@ describe("processGatewayAllowlist", () => {
       expect(approvalRouteMock).not.toHaveBeenCalled();
       expectAuthorization({ source: "auto-review" });
       expect(warnings).toContain("Exec auto-review allowed once (risk=medium): project inspection");
+    },
+  );
+
+  it.runIf(process.platform !== "win32").each([false, true])(
+    "keeps the reviewed target and localized argument intact (autoReview=%s)",
+    async (autoReview) => {
+      const cwd = makeExecApprovalsTempDir();
+      const executable = makeExecutable(cwd, "printf");
+      const command = 'printf %s $"text"';
+      const env = { PATH: cwd };
+      const { evaluateShellAllowlistWithAuthorization } = await vi.importActual<
+        typeof import("../infra/exec-approvals.js")
+      >("../infra/exec-approvals.js");
+      mockAllowlist(
+        await evaluateShellAllowlistWithAuthorization({
+          command,
+          env,
+          cwd,
+          allowlist: [],
+          safeBins: new Set(),
+        }),
+      );
+      durableApprovalMock.mockReturnValue(false);
+      requiresApprovalMock.mockReturnValue(true);
+      approvalDecisionMock.mockResolvedValueOnce("allow-once");
+      const result = await runGatewayAllowlist({
+        command,
+        env,
+        autoReview,
+        workdir: cwd,
+        turnSourceChannel: "webchat",
+      });
+
+      if (autoReview) {
+        expectCall(reviewerMock, { command, resolvedPath: executable, argv: undefined });
+        expect(approvalDecisionMock).not.toHaveBeenCalled();
+      } else {
+        expect(approvalDecisionMock).toHaveBeenCalledOnce();
+      }
+      expect(result.execCommandOverride).toBe(`'${executable}' %s $"text"`);
+      await expect(result.revalidateBeforeExecution?.()).resolves.toBeUndefined();
+      fs.writeFileSync(executable, "changed");
+      await expect(result.revalidateBeforeExecution?.()).resolves.toMatchObject({
+        details: { status: "failed", code: "SYSTEM_RUN_DENIED" },
+      });
     },
   );
 
@@ -1092,6 +1138,7 @@ describe("processGatewayAllowlist", () => {
   );
 
   it("keeps denying allowlist misses when durable trust does not match", async () => {
+    mockHostPolicy();
     mockAllowlist({
       analysisOk: false,
       segments: [{ resolution: null, argv: ["node", "--version"] }],
@@ -1285,7 +1332,7 @@ describe("processGatewayAllowlist", () => {
     try {
       fs.writeFileSync(script, "#!/bin/sh\necho approved\n");
       mockAllowlist({
-        segments: [{ resolution: null, argv: ["sh", "script.sh"] }],
+        segments: [{ raw: command, resolution: null, argv: ["sh", "script.sh"] }],
         segmentSatisfiedBy: [],
       });
       mockExactTrust(command);
@@ -1322,7 +1369,9 @@ describe("processGatewayAllowlist", () => {
         try {
           fs.writeFileSync(script, "#!/bin/sh\necho report\n", { mode: 0o755 });
           mockAllowlist({
-            segments: [{ resolution: null, argv: ["/bin/bash", "-lc", "./report.sh"] }],
+            segments: [
+              { raw: command, resolution: null, argv: ["/bin/bash", "-lc", "./report.sh"] },
+            ],
             segmentSatisfiedBy: [],
           });
           await run(workdir, script);

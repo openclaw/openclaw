@@ -825,16 +825,14 @@ export async function evaluateAgentDatabaseAdmissions(
   options: AdmissionOptions = {},
 ): Promise<AgentDatabaseAdmissionRefusal[]> {
   const { preflightOpenClawDatabaseSchemas } = await import("./openclaw-database-preflight.js");
-  const { resolveConfiguredAgentDatabaseCandidatePaths } =
+  const { resolveConfiguredAgentDatabaseCandidates } =
     await import("../config/sessions/targets.js");
   const env = options.env ?? process.env;
   const result = await preflightOpenClawDatabaseSchemas(
     {
       env,
       configuredAgentDatabaseTargets: [],
-      configuredAgentDatabaseCandidatePaths: resolveConfiguredAgentDatabaseCandidatePaths(config, {
-        env,
-      }),
+      ...resolveConfiguredAgentDatabaseCandidates(config, { env }),
       agentAdmissionConfig: config,
       skipCorruptAgentStores: true,
     },

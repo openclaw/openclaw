@@ -73,23 +73,6 @@ afterEach(async () => {
 });
 
 describe("memory host event journal helpers", () => {
-  it("limits matching event types before returning journal history", async () => {
-    const { append, records } = await eventFixture();
-    const phase = {
-      type: "memory.dream.completed" as const,
-      timestamp: "2026-10-15T04:15:00.000Z",
-      phase: "deep" as const,
-      outcome: "completed" as const,
-      lineCount: 1,
-      storageMode: "separate" as const,
-    };
-    await append({ ...phase, phase: "light" });
-    await append(phase);
-    await append({ ...recall("newer unrelated event"), timestamp: "2026-10-15T04:16:00.000Z" });
-
-    expect(await records({ type: "memory.dream.completed", limit: 1 })).toEqual([phase]);
-  });
-
   it("uses the retained tail when a cursor retires during a delayed append", async () => {
     const { env, append, stored } = await eventFixture();
     for (let index = 1; index <= 9; index++) {
@@ -197,7 +180,7 @@ describe("memory host event journal helpers", () => {
   });
 
   it("keeps legacy event readers stable when diagnostic records are present", async () => {
-    const { append, records, legacy } = await eventFixture();
+    const { env, append, records, legacy, stored } = await eventFixture();
 
     const skipped = {
       type: "memory.recall.skipped" as const,
@@ -215,8 +198,22 @@ describe("memory host event journal helpers", () => {
       timestamp: "2026-10-05T12:10:00.000Z",
       query: "durable memory again",
     });
+    const [latest] = await stored({ limit: 1 });
+    const journal = pluginStateStore.createPluginStateKeyedStore("memory-core", {
+      namespace: "memory-host.events",
+      maxEntries: 10_000,
+      env,
+    });
+    await journal.register(latest!.key + ":legacy", {
+      ...latest!.value,
+      event: { type: "memory.dream.completed" },
+    });
+    expect(await records({ limit: 1 })).toEqual([latest!.value.event]);
     const types = (events: Awaited<ReturnType<typeof records>>) =>
       events.map((event) => event.type);
+    expect(await records({ type: "memory.recall.recorded", limit: 1 })).toEqual([
+      recall("daily memory"),
+    ]);
     expect(types(await legacy())).toEqual(["memory.recall.recorded"]);
     expect(types(await legacy({ limit: 1 }))).toEqual(["memory.recall.recorded"]);
     expect(types(await records())).toEqual([

@@ -678,7 +678,7 @@ export async function runAgentsApiAttempt(
     },
   };
   assertHarnessCurrent();
-  await hooks.complete(result);
+  await hooks.complete(result, toolSurface?.callableToolNames ?? []);
   return result;
 }
 

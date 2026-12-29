@@ -545,6 +545,7 @@ jobs:
       - name: Build private QA runtime
         env:
           NODE_OPTIONS: --max-old-space-size=12288
+          OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: "1"
         run: pnpm build
 
       - name: Run Matrix live lane
@@ -677,6 +678,7 @@ jobs:
         if: steps.resolve_buzz.outputs.available == 'true'
         env:
           NODE_OPTIONS: --max-old-space-size=12288
+          OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: "1"
         run: pnpm build
 
       - name: Run Buzz live lane

@@ -32,6 +32,7 @@ import {
   transcriptText,
   window,
 } from "./lib/ios-behavior-grade.mts";
+import { resolveMobileBuildEnv } from "./lib/ios-mobilebuildmcp.mts";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
 
 const repoRoot = resolveRepoRoot(import.meta.url);
@@ -115,6 +116,7 @@ function fail(message: string): never {
 function run(command: string, args: string[], options: { allowFailure?: boolean } = {}) {
   const result = spawnSync(command, args, {
     cwd: repoRoot,
+    env: command === "mobilebuildmcp" ? mobileBuildEnv : undefined,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
   });
@@ -177,6 +179,7 @@ if (values.setup) {
   process.exit(0);
 }
 
+const mobileBuildEnv = resolveMobileBuildEnv();
 if (!existsSync(values.app)) {
   fail(`no app at ${values.app}. Build it first (mobilebuildmcp simulator build) or pass --app.`);
 }
@@ -978,6 +981,7 @@ const cases: Record<string, Case> = {
       const y = area.y + area.height / 2;
       const routes: [string, () => void][] = [
         ["edge", () => drag([4, y], [layout.screen.width * 0.8, y + 40], 0.4)],
+        ["swipe", () => drag([area.x + 40, y], [area.x + area.width * 0.75, y], 0.4)],
         [
           "button",
           () => {
@@ -1002,7 +1006,11 @@ const cases: Record<string, Case> = {
         await delay(1500);
         const opened = drawerOpen();
         const closeFrom = Date.now();
-        tapAt(layout.screen.width - 16, y);
+        if (route === "swipe") {
+          drag([area.x + area.width - 16, y], [area.x + area.width * 0.25, y], 0.4);
+        } else {
+          tapAt(layout.screen.width - 16, y);
+        }
         await delay(1500);
         const closed = !drawerOpen();
         rounds.push({ route, openFrom, closeFrom, end: Date.now(), opened, closed });
@@ -1020,6 +1028,17 @@ const cases: Record<string, Case> = {
       for (const { route, openFrom, closeFrom, end, opened, closed } of rounds) {
         const open = stillness(log, openFrom, closeFrom);
         const close = stillness(log, closeFrom, end);
+        if (route === "swipe") {
+          const [release] = marks(
+            window(log, closeFrom, end).events,
+            "drawer-pan:close:ended:close",
+          );
+          result.gates["swipe: pan committed the close"] = release !== undefined;
+          if (release !== undefined) {
+            const counts = bodyCounts(window(log, release, release + 200).events);
+            result.metrics.swipeCloseReleaseBubbleBodies = counts.bubble ?? 0;
+          }
+        }
         for (const [writer, entry] of Object.entries(
           offsetWriters(offsetWrites(log.events, openFrom, end)),
         )) {

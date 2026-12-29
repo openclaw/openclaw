@@ -14,7 +14,6 @@ import {
   untrack,
   useContext,
 } from "solid-js";
-import { readMessageWorkContext } from "../../../../../src/chat/work-context.js";
 import { toSanitizedMarkdownHtml } from "../../../components/markdown.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
@@ -34,6 +33,7 @@ import { usePanePresentation } from "../chat-pane-presentation.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import { AsyncQuestionSummary } from "./chat-async-question-summary.tsx";
 import { ChatBubbleActivity } from "./chat-bubble-activity-view.tsx";
+import { ContextDisclosure } from "./chat-context-disclosure.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { OmittedMedia, PairingQrNotices } from "./chat-message-attachment-status-solid.tsx";
 import type { GroupedMessageOptions } from "./chat-message-bubble-options.ts";
@@ -47,7 +47,7 @@ import {
   InlineToolCards,
   ToolMessage,
 } from "./chat-message-bubble-tools.tsx";
-import { MessageWorkContext } from "./chat-message-context-view.tsx";
+import { visibleMessageContext } from "./chat-message-context.ts";
 import {
   AssistantAttachments,
   ChatClawHubCard,
@@ -84,6 +84,9 @@ registerEnglishCatalog(registerChatSessionEnglish);
 
 registerEnglishCatalog(registerChatMessageMetadataEnglish);
 
+const ContextBody = lazy(() => import("./chat-message-context-view.tsx"), {
+  export: "ContextBody",
+});
 const RecordingApiKeyNotice = lazy(() => import("./chat-read-aloud-status.tsx"), {
   export: "RecordingApiKeyNotice",
 });
@@ -136,6 +139,7 @@ export function GroupedMessage(props: {
                   <div
                     class={state().bubbleClasses}
                     ref={[bindEntry]}
+                    aria-busy={props.options.pendingDelivery ? "true" : undefined}
                     data-message-id={props.messageKey}
                     data-file-session-key={props.options.fileLinkSessionKey}
                     data-entry-id={props.options.entryId || undefined}
@@ -225,8 +229,26 @@ export function GroupedMessage(props: {
                     </Show>
                     {props.reactions}
                   </div>
-                  <Show when={readMessageWorkContext(state().message)}>
-                    <MessageWorkContext message={state().message} />
+                  <Show when={props.options.pendingDelivery}>
+                    <span class="chat-pending-description sr-only">
+                      {t("chat.queue.states.waitingToSend")}
+                    </span>
+                  </Show>
+                  <Show
+                    when={visibleMessageContext(state().message, props.options.contextVisibility)}
+                  >
+                    {(context) => (
+                      <ContextDisclosure
+                        message={state().message}
+                        sessionKey={props.options.sessionKey}
+                        agentId={props.options.agentId}
+                        snapshot={context().snapshot}
+                      >
+                        <ChatLazyBoundary>
+                          <ContextBody snapshot={context().snapshot} />
+                        </ChatLazyBoundary>
+                      </ContextDisclosure>
+                    )}
                   </Show>
                 </>
               );

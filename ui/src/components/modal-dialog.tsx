@@ -394,10 +394,49 @@ function createModalPolicy(host: OpenClawModalDialog): ModalPolicy {
       request(false, false);
     }
   };
-  const pointerdown = () => {
+  let openingPress: PointerEvent | undefined;
+  const clearOpeningPress = () => {
+    openingPress = undefined;
+  };
+  const pointerdown = (event: PointerEvent) => {
+    openingPress =
+      overlay.phase === "opening" && event.isPrimary && event.button === 0 ? event : undefined;
     if (initialFocusPending) {
       openingInteraction = true;
     }
+  };
+  const cancelOpeningDrag = (event: MouseEvent) => {
+    if (
+      openingPress &&
+      Math.hypot(event.clientX - openingPress.clientX, event.clientY - openingPress.clientY) > 4
+    ) {
+      clearOpeningPress();
+    }
+  };
+  const recoverOpeningClick = (event: MouseEvent) => {
+    cancelOpeningDrag(event);
+    const press = openingPress;
+    clearOpeningPress();
+    if (
+      !press ||
+      !event.detail ||
+      !(press.target instanceof Element) ||
+      !isHtmlElement(event.target)
+    ) {
+      return;
+    }
+    const close = press.target.closest<HTMLButtonElement>("button.oc-dialog__close:enabled");
+    if (
+      !close ||
+      close === event.target ||
+      !event.target.contains(close) ||
+      close.closest("dialog") !== dialog
+    ) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    close.click();
   };
   const mousedown = (event: MouseEvent) => {
     if (event.target === dialog && event.button === 0 && event.detail === 1) {
@@ -459,6 +498,9 @@ function createModalPolicy(host: OpenClawModalDialog): ModalPolicy {
     const stopListeners = [
       listen(dialog, "cancel", cancel),
       listen(dialog, "pointerdown", pointerdown, true),
+      listen(dialog, "pointermove", cancelOpeningDrag, true),
+      listen(dialog, "pointercancel", clearOpeningPress, true),
+      listen(dialog, "click", recoverOpeningClick, true),
       listen(dialog, "mousedown", { handleEvent: mousedown }, true),
       listen(dialog, "keydown", { handleEvent: keydown }, true),
       listen(dialog, "focusin", { handleEvent: focusin }),
@@ -468,6 +510,7 @@ function createModalPolicy(host: OpenClawModalDialog): ModalPolicy {
     overlay.subscribe((open) => {
       setModalLayer(host, open && host.isConnected);
       if (!open) {
+        clearOpeningPress();
         initialFocusPending = false;
         restoreReturnFocus();
       }

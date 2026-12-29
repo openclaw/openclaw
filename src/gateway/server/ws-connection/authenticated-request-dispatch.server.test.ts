@@ -596,6 +596,48 @@ describe("authenticated WebSocket request trace dispatch", () => {
     }
   });
 
+  it("resumes projected presence only on a successful reset sent to the current socket", async () => {
+    const { clients, dispatcher, send } = createDispatchTestHarness();
+    const client = createOperatorWsClient({
+      scopes: ["operator.sessions.read"],
+      clientInfo: CLIENTS.ui,
+    });
+    client.connect.caps = ["hello-presence-self", "presence-deltas", "presence-on-demand"];
+    client.presenceDeferred = true;
+    clients.add(client);
+    const snapshot = (id: string) => requestFrame(id, "system-presence", { snapshot: true });
+    send.mockReturnValueOnce({ kind: "serialization", error: new Error("synthetic failure") });
+    await dispatcher.dispatch(snapshot("failed"), client);
+    expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ ok: false }));
+    expect(client.presenceDeferred).toBe(true);
+    const internal = vi.fn(() => ({ kind: "sent" as const }));
+    await dispatcher.dispatch(snapshot("internal"), client, undefined, internal);
+    expect(internal).toHaveBeenCalledWith(expect.objectContaining({ ok: true }));
+    expect(client.presenceDeferred).toBe(true);
+    const writes: Array<(error?: Error) => void> = [];
+    send.mockImplementation((_frame, observeWrite) => {
+      if (observeWrite) {
+        writes.push(observeWrite(200));
+      }
+      return { kind: "sent" };
+    });
+    await dispatcher.dispatch(snapshot("queued"), client);
+    expect(client.presenceDeferred).toBe(false);
+    expect(client.presenceSnapshot).toBeDefined();
+    writes.at(-1)?.(new Error("reset write failed"));
+    expect(client.presenceDeferred).toBe(true);
+    expect(client.presenceSnapshot).toBeUndefined();
+    await dispatcher.dispatch(snapshot("retry"), client);
+    writes.at(-1)?.();
+    expect(client.presenceDeferred).toBe(false);
+    const rows = [...client.presenceSnapshot!.rows.values()];
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) {
+      expect(row).not.toHaveProperty("host");
+      expect(row).not.toHaveProperty("deviceId");
+    }
+  });
+
   it("returns a typed error when a handler response cannot be serialized", async () => {
     let invalidSerializationAttempts = 0;
     let healthySerializationAttempts = 0;

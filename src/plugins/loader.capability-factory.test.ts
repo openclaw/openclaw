@@ -219,7 +219,8 @@ afterAll(cleanupPluginLoaderFixturesForTest);
 it("retains the creating cache generation when broad services initialize later", () => {
   const owner = createPluginCache();
   const replacement = createPluginCache();
-  const runtime = { events: {} } as PluginRuntime;
+  const onAgentEvent = vi.fn(() => () => {});
+  const runtime = { events: { onAgentEvent } } as unknown as PluginRuntime;
   const createPluginRuntime = vi.fn(() => {
     expect(getPluginCache()).toBe(owner);
     return runtime;
@@ -231,11 +232,15 @@ it("retains the creating cache generation when broad services initialize later",
       return { ok: true, moduleExport: { createPluginRuntime } };
     });
   const lazyRuntime = withPluginCache(owner, () => createLazyPluginRuntime({}));
+  const events = lazyRuntime.events;
   expect(loadRuntimeModule).not.toHaveBeenCalled();
   withPluginCache(replacement, () => {
-    expect(lazyRuntime.events).toBe(runtime.events);
-    expect(lazyRuntime.events).toBe(runtime.events);
+    const subscribe = events.onAgentEvent;
+    expect(events.onAgentEvent).toBe(subscribe);
+    expect(lazyRuntime.events).toBe(events);
+    subscribe(() => {});
   });
+  expect(onAgentEvent).toHaveBeenCalledTimes(1);
   expect(loadRuntimeModule).toHaveBeenCalledTimes(1);
   expect(createPluginRuntime).toHaveBeenCalledTimes(1);
 });

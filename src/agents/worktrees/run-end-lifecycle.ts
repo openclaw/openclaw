@@ -27,7 +27,8 @@ type RunEndOperation = {
 };
 const current = new AsyncLocalStorage<RunEndOperation>();
 const lifetimes = new Map<string, ReturnType<typeof createLifetime>>();
-const MAX_RECENT_TEMPLATES = 32;
+export const MAX_RECENT_TEMPLATES = 32;
+export const RECENT_TEMPLATE_MAX_AGE_MS = 24 * 60 * 60_000;
 
 export type WorktreeRegistryField =
   | "identity"
@@ -50,11 +51,25 @@ type RegistryRevision = { version: number; pending: Set<object>; lastMutation?: 
 type MutationAuthority = { validating: boolean };
 const mutationAuthority = new AsyncLocalStorage<MutationAuthority>();
 
+class RecentWorktreeTemplates extends Map<string, RecentWorktreeTemplate> {
+  // A failed fetch removes the recipes, but the next create must still honor the deadline.
+  readonly #discoveryByRepo = new LruCache<RecentWorktreeTemplate["discovery"]>(
+    MAX_RECENT_TEMPLATES,
+  );
+
+  discoveryFor(repoRoot: string): RecentWorktreeTemplate["discovery"] {
+    // A live recipe can outlast its cache entry if other repositories keep failing.
+    const discovery = this.#discoveryByRepo.peek(repoRoot) ??
+      [...this.values()].find((recipe) => recipe.request.template.repoRoot === repoRoot)
+        ?.discovery ?? { nextFetchAt: 0 };
+    this.#discoveryByRepo.set(repoRoot, discovery);
+    return discovery;
+  }
+}
+
 function createLifetime({ admission }: OpenClawStateWorkerContext) {
   const foregroundSweep: ForegroundSweep = { users: 0, repositories: new Map() };
-  const recentTemplates = new Map<string, RecentWorktreeTemplate>();
-  // A failed fetch drops every recipe for the repository, but its cooldown still applies.
-  const discoveryByRepo = new LruCache<RecentWorktreeTemplate["discovery"]>(MAX_RECENT_TEMPLATES);
+  const recentTemplates = new RecentWorktreeTemplates();
   let templateUseListener: ((repoRoot: string) => void) | undefined;
   let retired = false;
   let uncertain = false;
@@ -90,7 +105,7 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
   const owner = {
     foregroundSweep,
     recentTemplates() {
-      const expiresBefore = Date.now() - 24 * 60 * 60_000;
+      const expiresBefore = Date.now() - RECENT_TEMPLATE_MAX_AGE_MS;
       for (const [key, recipe] of recentTemplates) {
         if (recipe.usedAt <= expiresBefore) {
           recentTemplates.delete(key);
@@ -116,11 +131,7 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
       const previous = recipes.get(key);
       const publish = () => {
         const { repoRoot, sourceCommit } = request.template;
-        // A live recipe can outlast the cache entry if other repositories keep failing.
-        const discovery = discoveryByRepo.peek(repoRoot) ??
-          [...recipes.values()].find((recipe) => recipe.request.template.repoRoot === repoRoot)
-            ?.discovery ?? { nextFetchAt: 0 };
-        discoveryByRepo.set(repoRoot, discovery);
+        const discovery = recipes.discoveryFor(repoRoot);
         recipes.delete(key);
         recipes.set(key, {
           request,

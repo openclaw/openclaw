@@ -139,7 +139,8 @@ fn remote_ws_config(
     .with_node_identity_scope(remote_gateway::desktop_node_identity_scope(
         request,
         gateway_url,
-    )?))
+    )?)
+    .with_endpoint(gateway_profiles::canonical_endpoint(request)?))
 }
 
 fn open_external_browser(app: &AppHandle, url: &Url) {
@@ -216,6 +217,54 @@ fn handle_deep_links(app: &AppHandle, urls: Vec<Url>) {
             }
             deep_links::DeepLinkRoute::FocusOnly => tray::show_window(app),
         }
+    }
+}
+
+#[cfg(test)]
+mod gateway_identity_tests {
+    use super::{remote_ws_config, RemoteGatewayRequest, Url};
+    use crate::gateway_ws::GatewayIdentity;
+
+    fn identity(
+        transport: &str,
+        url: &str,
+        target: Option<&str>,
+        token: Option<&str>,
+    ) -> GatewayIdentity {
+        let request = RemoteGatewayRequest {
+            transport: transport.into(),
+            url: Some(url.into()),
+            ssh_target: target.map(Into::into),
+            token: token.map(Into::into),
+            password: None,
+            remote_port: None,
+            tls_fingerprint: None,
+        };
+        remote_ws_config(&request, &Url::parse(url).expect("Gateway URL"))
+            .expect("remote config")
+            .identity()
+    }
+
+    #[test]
+    fn gateway_identity_follows_the_saved_endpoint_not_credentials_or_tunnel_port() {
+        let direct = |url, token| identity("direct", url, None, token);
+        assert!(
+            direct("wss://gateway.example/gw", None)
+                == direct("wss://gateway.example/gw", Some("renewed"))
+        );
+        assert!(
+            direct("wss://gateway.example/gw", None) != direct("wss://gateway.example/gw/", None)
+        );
+
+        let ssh = |url, target| identity("ssh", url, Some(target), None);
+        assert!(
+            ssh("ws://127.0.0.1:49200/", "operator@gateway.example")
+                == ssh("ws://127.0.0.1:49201/", "operator@gateway.example")
+        );
+        assert!(
+            ssh("ws://127.0.0.1:49200/", "operator@gateway.example")
+                != ssh("ws://127.0.0.1:49200/", "operator@gateway.example:22")
+        );
     }
 }
 
@@ -3120,7 +3169,8 @@ fn replace_main_webview_for_target(
         .map_err(|error| format!("Could not measure the window: {error}"))?;
     // Replace only the dashboard document, retaining the native window, tray and geometry.
     if let Some(previous) = previous {
-        native_browser_platform::detach_surface(&previous)?;
+        #[cfg(target_os = "linux")]
+        native_browser::hide_tabs_before_dashboard_replacement(&previous);
         previous
             .close()
             .map_err(|error| format!("Could not replace the page: {error}"))?;
@@ -3252,9 +3302,13 @@ fn dashboard_document_ready(
         return;
     }
     native_browser_bridge::page_load(view.clone(), false, document_token);
+    let primary = app
+        .state::<gateway_windows::GatewayWindows>()
+        .main_is_primary();
     let mut navigation = state.inner.navigation.lock().expect("navigation");
     let monitor = navigation.finish_settings_handoff();
     let snapshot = remote_generation
+        .or_else(|| primary.then_some(navigation.watch_generation))
         .and_then(|generation| navigation.record_remote_page_load(generation, true));
     drop(navigation);
     if let Some(snapshot) = snapshot {

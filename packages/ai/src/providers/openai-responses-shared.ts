@@ -239,7 +239,7 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
   buildParams: (
     model: Model<TApi>,
     replayMode: OpenAIResponsesReplayMode,
-  ) => OpenAIResponsesRequestParams;
+  ) => OpenAIResponsesRequestParams | Promise<OpenAIResponsesRequestParams>;
   processStreamOptions?: (
     baseUrl: string,
   ) => Pick<ResponsesStreamOptions, "serviceTier" | "applyServiceTierPricing">;
@@ -255,7 +255,7 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
     const client = await params.createClient(model);
     const encodeBody = prepareModelRequestBody(options, undefined, "service_tier");
     const buildRequest = async (replayMode?: OpenAIResponsesReplayMode) => {
-      let request = params.buildParams(model, replayMode);
+      let request = await params.buildParams(model, replayMode);
       const nextRequest = await awaitProviderLifecycleCallback(
         options?.onPayload ? () => options.onPayload?.(request, model) : undefined,
         options?.signal,

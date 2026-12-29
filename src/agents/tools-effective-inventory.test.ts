@@ -3,6 +3,7 @@ import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.typ
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { setPluginToolMeta } from "../plugins/tool-metadata.js";
+import { expectPartialCall } from "../test-utils/expect-partial-call.js";
 import {
   gateAgentToolExecution,
   markAgentToolExecutionUnavailable,
@@ -85,18 +86,16 @@ function expectNormalizedModel(api: string, model: Record<string, unknown>) {
 }
 
 function expectTransportContext(api: string, baseUrl: string | undefined) {
-  expect(effectiveInventoryState.normalizeTransportMock).toHaveBeenCalledWith(
-    expect.objectContaining({
+  expectPartialCall(effectiveInventoryState.normalizeTransportMock, {
+    workspaceDir: "/tmp/workspace-main",
+    context: expect.objectContaining({
+      config: expect.any(Object),
       workspaceDir: "/tmp/workspace-main",
-      context: expect.objectContaining({
-        config: expect.any(Object),
-        workspaceDir: "/tmp/workspace-main",
-        provider: "openai",
-        api,
-        baseUrl,
-      }),
+      provider: "openai",
+      api,
+      baseUrl,
     }),
-  );
+  });
 }
 
 const effectiveInventoryState = vi.hoisted(() => ({
@@ -455,18 +454,16 @@ it("uses prepared model context before quarantining runtime-normalized tools", a
     pluginId: "normalized-plugin",
   });
   expect(result.notices).toBeUndefined();
-  expect(normalizeToolsMock).toHaveBeenCalledWith(
-    expect.objectContaining({
+  expectPartialCall(normalizeToolsMock, {
+    provider: "openai",
+    modelId: "chat-latest",
+    modelApi: "openai-responses",
+    model: expect.objectContaining({
+      id: "chat-latest",
+      api: "openai-responses",
       provider: "openai",
-      modelId: "chat-latest",
-      modelApi: "openai-responses",
-      model: expect.objectContaining({
-        id: "chat-latest",
-        api: "openai-responses",
-        provider: "openai",
-      }),
     }),
-  );
+  });
 });
 
 it("falls back to a sanitized summary for multi-line raw descriptions", async () => {

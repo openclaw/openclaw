@@ -223,7 +223,7 @@ class WearContextPickerTest {
             realtimeCapturing = false,
             realtimePlaying = false,
             realtimeMouthLevel = 0f,
-            realtimePlaybackFailed = false,
+            realtimePlaybackFailure = null,
             realtimeThinkingOverride = false,
             actionBusy = busy,
             inputEnabled = true,
