@@ -17,6 +17,7 @@ import { parseSessionLabel } from "../../sessions/session-label.js";
 import type { AgentDatabaseRegistryChange } from "../../state/openclaw-agent-db-contract.js";
 import { isSessionStatusModelPatchOrigin } from "../session-model-patch-origin.js";
 import { hasSessionReadAccessChanged } from "../session-sharing-policy.js";
+import { SESSION_PATCH_ADDRESS_KEYS } from "./session-unread-ack.js";
 import type { SessionPatchCatalogResult } from "./sessions-patch-catalog-preparation.js";
 import type { SessionPatchDiagnostics } from "./sessions-patch-diagnostics.js";
 import type {
@@ -85,13 +86,7 @@ export function prepareSessionPatchReplacement(params: {
   };
 }
 
-const RENAME_KEYS = new Set([
-  "key",
-  "agentId",
-  "expectedSessionId",
-  "expectedLifecycleRevision",
-  "label",
-]);
+const RENAME_KEYS = new Set([...SESSION_PATCH_ADDRESS_KEYS, "label"]);
 const FIELD_PATCH_KEYS = new Set([
   "key",
   "agentId",
@@ -190,8 +185,6 @@ export function createSessionPatchGroupWriter(params: {
     ) => {
       for (const replacement of projected?.replacements ?? []) {
         const entry = entries.get(replacement.sessionKey);
-        // A durable rename already publishes its exact row. A second, bare invalidation
-        // discards those facts and sends session lists back through the reader.
         if (
           entry &&
           params.targets.length === 1 &&
