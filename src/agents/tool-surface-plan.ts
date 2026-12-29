@@ -175,7 +175,9 @@ export function selectAlwaysLoadedPluginToolNames(
   const warning = deferred.join(", ");
   if (warning && warning !== lastOverBudgetWarning) {
     lastOverBudgetWarning = warning;
-    log.warn(`Plugin tools over the always-loaded budget stay deferred and searchable: ${warning}`);
+    log.warn(
+      `Plugin tools outside this always-loaded budget allocation (saved listings may differ): ${warning}`,
+    );
   }
   return loaded;
 }

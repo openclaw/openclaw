@@ -160,6 +160,7 @@ export function prepareEmbeddedAttemptClientTools(params: {
     const sideEffectToolOwners = collectSideEffectToolOwners(
       [...params.uncompactedEffectiveTools, ...clientToolDefs],
       {
+        exact: Boolean(params.toolSearchCatalogRef?.directClientToolNames),
         declaredOwner: (tool) =>
           getPluginToolSideEffectOwnerKey(
             tool as Parameters<typeof getPluginToolSideEffectOwnerKey>[0],

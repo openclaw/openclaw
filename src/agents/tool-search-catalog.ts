@@ -764,6 +764,9 @@ export function applyToolCatalogCompaction(
         ? createToolExecutionMatcher(params.toolExecutionAllow)
         : undefined;
       const direct = new Set<string>();
+      const clients =
+        catalogRef.directClientToolNames &&
+        new Set(Array.from(catalogRef.directClientToolNames, normalizeToolPolicyName));
       const required = (tool: AnyAgentTool) =>
         !catalogsTool(tool) || directPlacement(tool, isDirectVisible(tool));
       const project = catalogRef.resolvePluginNames?.(tools, required);
@@ -778,12 +781,20 @@ export function applyToolCatalogCompaction(
         }
         return (
           unique.has(tool.name) &&
-          !catalogRef.directClientToolNames?.has(tool.name) &&
+          !(getPluginToolMeta(tool)?.mcp
+            ? clients?.has(normalizeToolPolicyName(tool.name))
+            : catalogRef.directClientToolNames?.has(tool.name)) &&
           (isAgentToolExecutionAvailable(tool) || isAgentToolRunPolicyDenied(tool)) &&
           (!allowed || toolPolicyNames(tool).some(allowed))
         );
       });
-      const chosen = params.selectPluginTools(eligible, direct, published, project);
+      const ordered = eligible.some((t) => getPluginToolMeta(t)?.mcp)
+        ? eligible
+            .map((tool) => ({ tool, id: toCatalogEntry(tool).id }))
+            .toSorted((a, b) => a.id.localeCompare(b.id))
+            .map((t) => t.tool)
+        : eligible;
+      const chosen = params.selectPluginTools(ordered, direct, published, project);
       pluginDefaults = new Set(chosen);
       if (project) {
         const pinned = new Set(aliases);

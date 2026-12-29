@@ -382,7 +382,9 @@ export function handleToolExecutionStart(
       args,
       meta,
       instanceReplaySafe,
-      ctx.params.sideEffectToolOwners?.get(toolName),
+      ctx.params.sideEffectToolOwners?.get(
+        ctx.params.toolSearchCatalogRef?.directClientToolNames ? rawToolName : toolName,
+      ),
       false,
     );
     ctx.state.toolMetaById.set(toolCallId, callSummary);

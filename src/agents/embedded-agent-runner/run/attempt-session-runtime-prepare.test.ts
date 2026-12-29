@@ -2081,7 +2081,12 @@ describe("saved MCP aliases", () => {
     const { build, fixture, load, save, surface } = weatherSession();
     const native = createStubTool("directions");
     const execute = vi.spyOn(native, "execute");
-    setPluginToolMeta(native, { pluginId: "maps", optional: false, alwaysLoadedRank: 0 });
+    setPluginToolMeta(native, {
+      pluginId: "maps",
+      optional: false,
+      alwaysLoadedRank: 0,
+      sideEffecting: true,
+    });
     const client = createClientToolDefinition("Directions");
     fixture.input.bundleTools.clientTools = [client];
     for (let turn = 0; turn < 2; turn++) {
@@ -2093,11 +2098,35 @@ describe("saved MCP aliases", () => {
         (t) => t,
         () => readSessionPinnedTools(pin),
       );
-      const direct = expectDefined(
-        surface(pin, catalog.effectiveTools).find((t) => t.name === native.name),
-        "native tool",
+      const { toolBase, attempt, bundleTools } = fixture.input;
+      const assembled = prepareEmbeddedAttemptClientTools({
+        attempt,
+        catalogToolHookContext: undefined,
+        codeModeControlsEnabledForRun: false,
+        deferredDirectoryToolsCallable: false,
+        effectiveTools: catalog.effectiveTools,
+        pinTools: (tools) => surface(pin, tools),
+        sessionAgentId: "main",
+        toolSearchCatalogRef: toolBase.toolSearchCatalogRef,
+        toolSearchConfig: toolBase.toolSearchConfig,
+        toolSearchRuntimeConfig: attempt.config,
+        uncompactedEffectiveTools: [native],
+        clientTools: bundleTools.clientTools,
+        replaySafetyOptions: undefined,
+      });
+      for (const name of [native.name, client.function.name]) {
+        const definition = expectDefined(
+          assembled.allCustomTools.find((t) => t.name === name),
+          name,
+        );
+        await wrapToolDefinition(definition).execute(name, {});
+      }
+      expect(assembled.clientToolCallSlots).toMatchObject([
+        { name: client.function.name, completed: true },
+      ]);
+      expect(assembled.sideEffectToolOwners).toEqual(
+        new Map([[native.name, '["maps","directions"]']]),
       );
-      await direct.execute("route", {});
       expect(execute).toHaveBeenCalledTimes(turn + 1);
       await save(pin);
     }
