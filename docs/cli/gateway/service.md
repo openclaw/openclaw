@@ -207,7 +207,10 @@ one, check the service from the owning account and profile.
 
 - Run `openclaw gateway status --no-probe` and save the original command,
   runtime and port after `--port`. Pass that port on every forced reinstall
-  if it is saved only in the service command.
+  if it is saved only in the service command. After you install a wrapper,
+  status shows the wrapper instead of the original launcher. If the service
+  is already wrapped, consult the wrapper and your install records before
+  choosing a command to remove it.
 - Run `openclaw gateway status --runtime-intent-only`. The launch command alone
   cannot tell you whether the runtime is pinned. In the JSON, check that
   `service.runtimeIntent.status` is `known`. If it is missing or unknown,
@@ -225,7 +228,11 @@ openclaw gateway restart
 ```
 
 Use your recorded port. For unpinned Bun, replace `--runtime node` with
-`--runtime bun`. For pinned Node or Bun, use the saved pair, for example
+`--runtime bun`. These family-only flags select an executable again; they can
+choose a different Node or Bun even when the original remains installed.
+To keep the recorded executable, add `--runtime-path /absolute/path/to/node`
+or the corresponding Bun path. This pins a previously unpinned service.
+For an existing pin, use the saved pair, for example
 `--runtime bun --runtime-path /absolute/path/to/bun`. For standalone, use
 `--runtime standalone --runtime-path /absolute/path/to/standalone-aot/openclaw`
 with the recorded executable from the [complete standalone artifact](/install/standalone#managed-gateway-service).
@@ -279,7 +286,8 @@ the private default, put `umask 077` immediately before the final `exec`.
 After either edit, run `openclaw gateway restart`. This keeps the same launcher
 and port.
 If you also want to remove a dedicated wrapper, follow the removal steps above
-with your recorded runtime and port.
+with your recorded runtime and port. To keep the same launcher without adding
+a runtime pin, keep the wrapper and set `umask 077` in it instead.
 
 ### Inside distrobox or Toolbx
 
