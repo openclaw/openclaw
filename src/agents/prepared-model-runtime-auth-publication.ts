@@ -1,6 +1,11 @@
 import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
 import { runOutsidePluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
+import {
+  AgentDeletionPendingError,
+  getPendingAgentDeletionWorkAdmissionReason,
+} from "../sessions/session-agent-work-admission.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
+import { resolveAuthProfileDatabaseOwnerId } from "./auth-profiles/sqlite.js";
 import { resolveLegacyInheritedAuthDir } from "./legacy-inherited-auth-dir.js";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "./prepared-model-runtime-generation-scope.js";
 import {
@@ -40,6 +45,34 @@ type PreparedModelRuntimeAuthTransaction = {
   publicationQueued: boolean;
   profileSetChanged: boolean;
 };
+
+function getOwnerDeletionPendingReason(
+  owner: PreparedModelRuntimeOwner,
+): AgentDeletionPendingError | undefined {
+  if (owner.provenance !== "configured") {
+    return undefined;
+  }
+  const agentId = owner.input.agentId ?? resolveAuthProfileDatabaseOwnerId(owner.input.agentDir);
+  return getPendingAgentDeletionWorkAdmissionReason({ agentId, env: owner.input.env });
+}
+
+function retainDeletionPendingAuthOwner(
+  owner: PreparedModelRuntimeOwner,
+  reason: AgentDeletionPendingError,
+): void {
+  const refreshError = capturePreparedModelRuntimeRefreshError(reason);
+  const previousRecovery = owner.catalogRecovery;
+  owner.needsRefresh = true;
+  owner.refreshError = refreshError;
+  owner.catalogRecovery = {
+    error: refreshError,
+    scheduledAttempted: false,
+    retryAfter: 0,
+    ...(previousRecovery && "pluginMetadataSnapshot" in previousRecovery
+      ? { pluginMetadataSnapshot: previousRecovery.pluginMetadataSnapshot }
+      : {}),
+  };
+}
 
 function partitionAuthMutationOwners(
   mutations: readonly (readonly PreparedModelRuntimeOwner[])[],
@@ -270,9 +303,22 @@ export class PreparedModelRuntimeAuthPublicationOwner {
     while (this.#events.length > 0) {
       const components = partitionAuthMutationOwners(this.#events.splice(0));
       for (const componentOwners of components) {
-        const owners = componentOwners.filter(
-          (owner) => params.owners.get(ownerKey(owner.input)) === owner,
-        );
+        let owners: PreparedModelRuntimeOwner[] = [];
+        for (const owner of componentOwners) {
+          if (params.owners.get(ownerKey(owner.input)) !== owner) {
+            continue;
+          }
+          const deletionReason = getOwnerDeletionPendingReason(owner);
+          if (deletionReason) {
+            retainDeletionPendingAuthOwner(owner, deletionReason);
+            const transaction = this.#transaction;
+            if (transaction) {
+              this.rejectComponentOwners(transaction, [owner], deletionReason, false);
+            }
+            continue;
+          }
+          owners.push(owner);
+        }
         const reusedOwners = new Set(
           owners.filter((owner) => owner.pluginGeneration !== undefined),
         );
@@ -285,7 +331,7 @@ export class PreparedModelRuntimeAuthPublicationOwner {
         const hasQueuedUpdate = () =>
           this.#events.some((event) => event.some((owner) => componentOwners.includes(owner)));
         try {
-          if (owners.length > 0) {
+          while (owners.length > 0) {
             const publish = async () => {
               try {
                 await params.publish(
@@ -327,11 +373,35 @@ export class PreparedModelRuntimeAuthPublicationOwner {
                 await Promise.all(replacements);
               }
             };
-            await (retrying
-              ? runOutsidePreparedModelRuntimePluginGenerationScope(() =>
-                  runOutsidePluginRuntimeGenerationScope(publish),
-                )
-              : publish());
+            try {
+              await (retrying
+                ? runOutsidePreparedModelRuntimePluginGenerationScope(() =>
+                    runOutsidePluginRuntimeGenerationScope(publish),
+                  )
+                : publish());
+              break;
+            } catch (error) {
+              if (!(error instanceof AgentDeletionPendingError)) {
+                throw error;
+              }
+              const next: PreparedModelRuntimeOwner[] = [];
+              for (const owner of owners) {
+                const deletionReason = getOwnerDeletionPendingReason(owner);
+                if (deletionReason) {
+                  retainDeletionPendingAuthOwner(owner, deletionReason);
+                  const transaction = this.#transaction;
+                  if (transaction) {
+                    this.rejectComponentOwners(transaction, [owner], deletionReason, false);
+                  }
+                  continue;
+                }
+                next.push(owner);
+              }
+              if (next.length === owners.length) {
+                throw error;
+              }
+              owners = next;
+            }
           }
           const transaction = this.#transaction;
           if (transaction) {
@@ -476,17 +546,22 @@ export function invalidatePreparedModelRuntimeOwnersForAuthMutation(
     ) {
       continue;
     }
-    invalidatedOwners.push(owner);
+    const deletionReason = getOwnerDeletionPendingReason(owner);
     owner.generation += 1;
     retirePreparedModelRuntimeGeneration(owner);
-    owner.needsRefresh = true;
-    owner.refreshError = staleError;
     if (event.profileSetChanged) {
       owner.catalogStale = true;
     }
     if (owner.provenance === "configured" && owner.input.agentId) {
       invalidatedConfiguredAgentIds.add(owner.input.agentId);
     }
+    if (deletionReason) {
+      retainDeletionPendingAuthOwner(owner, deletionReason);
+      continue;
+    }
+    invalidatedOwners.push(owner);
+    owner.needsRefresh = true;
+    owner.refreshError = staleError;
   }
   for (const owner of invalidatedOwners) {
     if (owner.provenance !== "configured") {
