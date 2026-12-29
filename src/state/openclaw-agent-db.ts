@@ -323,6 +323,9 @@ function* openOpenClawAgentDatabaseSteps(
     }
     db.enableLoadExtension(false);
     enableNodeSqliteKyselyStatementCache(db);
+    if (preparedLease) {
+      db.exec("PRAGMA temp_store = FILE");
+    }
     finishPhase("open");
     const validationDatabase = { db, path: pathname, agentId };
     if (validation && !engineInput) {
