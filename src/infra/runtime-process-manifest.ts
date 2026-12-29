@@ -250,6 +250,10 @@ function pluginRuntimeProcess<
 }
 
 export const pluginRuntimeProcessManifest = {
+  claudeCliAuth: {
+    ...pluginRuntimeProcess("anthropic", "cli-auth-seam", "cli-auth.worker"),
+    package: { name: "@openclaw/anthropic-provider", distWorkerPath: "cli-auth.worker.js" },
+  },
   browserNativeHost: {
     ...pluginRuntimeProcess("browser", "native-host-entry", "native-host-entry"),
     package: { name: "@openclaw/browser-plugin", distWorkerPath: "native-host-entry.js" },

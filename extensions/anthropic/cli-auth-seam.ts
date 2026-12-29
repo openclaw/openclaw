@@ -1,5 +1,10 @@
 import path from "node:path";
-import { runUtf8CommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
+import {
+  createPluginRuntimeProcessEntrypoint,
+  resolveRuntimeWorkerUrl,
+  runUtf8CommandWithTimeout,
+  WorkerTaskPool,
+} from "openclaw/plugin-sdk/process-runtime";
 import {
   filterStringEntries,
   isRecord,
@@ -39,12 +44,40 @@ function readPreservedCliEnv(env: NodeJS.ProcessEnv): ReadonlySet<string> {
   return new Set(raw.split(/[,\s]+/).filter(Boolean));
 }
 
+type ClaudeAuthRequest = { command?: string; env: NodeJS.ProcessEnv };
+type ClaudeAuthStatus = Awaited<ReturnType<typeof readClaudeCliAuthStatus>>;
+
+let windowsProbes: WorkerTaskPool<ClaudeAuthRequest, ClaudeAuthStatus> | undefined;
+
 export async function probeClaudeCliAuthStatus(params?: {
   command?: string;
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
 }) {
-  const env = { ...(params?.env ?? process.env) };
+  const input = { command: params?.command, env: { ...(params?.env ?? process.env) } };
+  const prepare = () => {
+    params?.signal?.throwIfAborted();
+    return input;
+  };
+  try {
+    if (process.platform !== "win32") {
+      return await readClaudeCliAuthStatus(prepare());
+    }
+    windowsProbes ??= new WorkerTaskPool({
+      workerUrl: resolveRuntimeWorkerUrl(
+        createPluginRuntimeProcessEntrypoint("claudeCliAuth", import.meta.url),
+      ),
+      workerClass: "compute",
+    });
+    return await windowsProbes.run(prepare, {});
+  } catch {
+    return { status: "unreadable" as const };
+  } finally {
+    params?.signal?.throwIfAborted();
+  }
+}
+
+export async function readClaudeCliAuthStatus({ command, env }: ClaudeAuthRequest) {
   const preserved = readPreservedCliEnv(env);
   for (const name of CLAUDE_CLI_CLEAR_ENV) {
     if (!preserved.has(name)) {
@@ -53,12 +86,11 @@ export async function probeClaudeCliAuthStatus(params?: {
   }
   try {
     const program = resolveWindowsSpawnProgram({
-      command: params?.command ?? "claude",
+      command: command ?? "claude",
       env,
       packageName: "@anthropic-ai/claude-code",
     });
     const invocation = materializeWindowsSpawnProgram(program, ["auth", "status", "--json"]);
-    params?.signal?.throwIfAborted();
     const result = await runUtf8CommandWithTimeout([invocation.command, ...invocation.argv], {
       baseEnv: env,
       maxOutputBytes: 64 * 1024,
@@ -67,7 +99,6 @@ export async function probeClaudeCliAuthStatus(params?: {
       timeoutMs: CLAUDE_CLI_AUTH_TIMEOUT_MS,
       killProcessTree: true,
     });
-    params?.signal?.throwIfAborted();
     if (result.termination === "timeout") {
       return { status: "timeout" as const, timeoutMs: CLAUDE_CLI_AUTH_TIMEOUT_MS };
     }
@@ -99,7 +130,6 @@ export async function probeClaudeCliAuthStatus(params?: {
       ...(configDirectory && path.isAbsolute(configDirectory) ? { configDirectory } : {}),
     };
   } catch (error) {
-    params?.signal?.throwIfAborted();
     return {
       status:
         isRecord(error) && error.code === "ENOENT"

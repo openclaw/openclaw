@@ -8,6 +8,11 @@
     "@openclaw/plugin-sdk": "workspace:*"
   },
   "openclaw": {
+    "build": {
+      "workerEntries": [
+        "./cli-auth.worker.ts"
+      ]
+    },
     "extensions": [
       "./index.ts"
     ]

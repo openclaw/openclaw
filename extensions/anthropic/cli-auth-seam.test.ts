@@ -1,15 +1,19 @@
+import { channel } from "node:diagnostics_channel";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createWindowsCmdShimFixture, withTempDir } from "openclaw/plugin-sdk/test-env";
-import { withRestoredMocks } from "openclaw/plugin-sdk/test-node-mocks";
 import * as windowsSpawn from "openclaw/plugin-sdk/windows-spawn";
 import { beforeEach, expect, it, vi } from "vitest";
 
 const runCommand = vi.hoisted(() => vi.fn());
 
 // mock-isolation: auth status fixtures must not execute the host's Claude CLI.
-vi.mock("openclaw/plugin-sdk/process-runtime", () => ({ runUtf8CommandWithTimeout: runCommand }));
+vi.mock("openclaw/plugin-sdk/process-runtime", async (importActual) => ({
+  ...(await importActual<typeof import("openclaw/plugin-sdk/process-runtime")>()),
+  runUtf8CommandWithTimeout: runCommand,
+}));
 
+const { readClaudeCliAuthStatus } = await import("./cli-auth-seam.js");
 const { probeClaudeCliAuthStatus } = await import("./cli-auth-api.js");
 const actual = await vi.importActual<typeof import("openclaw/plugin-sdk/process-runtime")>(
   "openclaw/plugin-sdk/process-runtime",
@@ -39,7 +43,7 @@ it("asks Claude CLI for its active account and returns only safe display fields"
     accessToken: "synthetic-access-token",
   });
 
-  expect(await probeClaudeCliAuthStatus({ command: "/test/claude" })).toEqual({
+  expect(await readClaudeCliAuthStatus({ command: "/test/claude", env: {} })).toEqual({
     status: "available",
     ...account,
   });
@@ -55,7 +59,7 @@ it.each([
   ["relative/config", {}],
 ])("reports only an absolute Claude config directory: %s", async (configDirectory, expected) => {
   mockStatus({ loggedIn: true, authMethod: "claude.ai", configDirectory });
-  expect(await probeClaudeCliAuthStatus({ command: "/test/claude" })).toEqual({
+  expect(await readClaudeCliAuthStatus({ command: "/test/claude", env: {} })).toEqual({
     status: "available",
     authMethod: "claude.ai",
     ...expected,
@@ -67,7 +71,7 @@ it.each(['["CLAUDE_CODE_OAUTH_TOKEN"]', "CLAUDE_CODE_OAUTH_TOKEN, OTHER"])(
   async (preserve) => {
     mockStatus({ loggedIn: true, authMethod: "oauth_token" });
 
-    const result = await probeClaudeCliAuthStatus({
+    const result = await readClaudeCliAuthStatus({
       command: "/test/claude",
       env: {
         OPENCLAW_LIVE_CLI_BACKEND_PRESERVE_ENV: preserve,
@@ -114,7 +118,13 @@ it("runs a Windows Claude npm shim selected by PATH", () =>
     const resolver = vi
       .spyOn(windowsSpawn, "resolveWindowsSpawnProgram")
       .mockImplementation((params) => resolveProgram({ ...params, platform: "win32" }));
-    await withRestoredMocks([resolver], async () => {
+    const spawns = channel("child_process");
+    let localSpawns = 0;
+    const onSpawn = () => {
+      localSpawns++;
+    };
+    spawns.subscribe(onSpawn);
+    try {
       const result = await probeClaudeCliAuthStatus({
         env: {
           PATH: `${home};${path.dirname(process.execPath)}`,
@@ -128,11 +138,13 @@ it("runs a Windows Claude npm shim selected by PATH", () =>
         },
       });
       expect(result).toEqual({ status: "available", ...account });
-      expect(runCommand).toHaveBeenCalledWith(
-        [process.execPath, scriptPath, "auth", "status", "--json"],
-        expect.any(Object),
-      );
-    });
+    } finally {
+      resolver.mockRestore();
+      spawns.unsubscribe(onSpawn);
+    }
+    if (process.platform === "win32") {
+      expect(localSpawns).toBe(0);
+    }
   }));
 
 it.each([
@@ -150,7 +162,7 @@ it.each([
   [{ loggedIn: true }, null, { status: "timeout", timeoutMs: 10_000 }],
 ] as const)("auth status %j / %s", async (payload, code, expected) => {
   mockStatus(payload, code);
-  expect(await probeClaudeCliAuthStatus()).toEqual(expected);
+  expect(await readClaudeCliAuthStatus({ env: {} })).toEqual(expected);
 });
 
 it("reports a host without the Claude executable as not installed", () =>
@@ -161,34 +173,21 @@ it("reports a host without the Claude executable as not installed", () =>
     });
   }));
 
-it("does not turn a cancelled probe into a logged-out account", async () => {
-  const controller = new AbortController();
-  const reason = new Error("native auth cancelled");
-  runCommand.mockImplementation(async () => {
+it("lets a cancelled probe finish Claude's token refresh and release its lock", () =>
+  withTempDir("anthropic-cli-auth-", async (dir) => {
+    const lock = path.join(dir, ".oauth_refresh.lock");
+    const claude = path.join(dir, "claude.cjs");
+    await fs.writeFile(
+      claude,
+      `#!${process.execPath}\nconst fs = require("node:fs");\nfs.mkdirSync(${JSON.stringify(lock)});\nsetTimeout(() => { fs.rmdirSync(${JSON.stringify(lock)}); process.stdout.write('{"loggedIn":true}'); }, 500);\n`,
+      { mode: 0o755 },
+    );
+    runCommand.mockImplementation(actual.runUtf8CommandWithTimeout);
+    const controller = new AbortController();
+    const reason = new Error("discovery cancelled mid-refresh");
+    const probe = probeClaudeCliAuthStatus({ command: claude, signal: controller.signal });
+    await vi.waitFor(() => expect(fs.stat(lock)).resolves.toBeDefined(), { interval: 5 });
     controller.abort(reason);
-    return { code: null, termination: "signal", stdout: "" };
-  });
-  await expect(probeClaudeCliAuthStatus({ signal: controller.signal })).rejects.toBe(reason);
-});
-
-it.skipIf(process.platform === "win32")(
-  "lets a cancelled probe finish Claude's token refresh and release its lock",
-  () =>
-    withTempDir("anthropic-cli-auth-", async (dir) => {
-      const lock = path.join(dir, ".oauth_refresh.lock");
-      const claude = path.join(dir, "claude");
-      await fs.writeFile(
-        claude,
-        `#!${process.execPath}\nconst fs = require("node:fs");\nfs.mkdirSync(${JSON.stringify(lock)});\nsetTimeout(() => { fs.rmdirSync(${JSON.stringify(lock)}); process.stdout.write('{"loggedIn":true}'); }, 500);\n`,
-        { mode: 0o755 },
-      );
-      runCommand.mockImplementation(actual.runUtf8CommandWithTimeout);
-      const controller = new AbortController();
-      const reason = new Error("discovery cancelled mid-refresh");
-      const probe = probeClaudeCliAuthStatus({ command: claude, signal: controller.signal });
-      await vi.waitFor(() => expect(fs.stat(lock)).resolves.toBeDefined(), { interval: 5 });
-      controller.abort(reason);
-      await expect(probe).rejects.toBe(reason);
-      await expect(fs.stat(lock)).rejects.toMatchObject({ code: "ENOENT" });
-    }),
-);
+    await expect(probe).rejects.toBe(reason);
+    await expect(fs.stat(lock)).rejects.toMatchObject({ code: "ENOENT" });
+  }));
