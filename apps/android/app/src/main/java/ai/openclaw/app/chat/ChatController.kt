@@ -8003,7 +8003,7 @@ class ChatController internal constructor(
   ) {
     val session = currentSelectedSession()
     val initialRead = awaitingToolHistory() && activeHistoryReads.isNotEmpty()
-    if (runId != null && initialRead) {
+    if (runId != null) {
       for (read in activeHistoryReads.values) {
         if (read.isCurrent()) read.endedRuns.add(runId to sessionId)
       }
@@ -9258,14 +9258,17 @@ class ChatController internal constructor(
       if (phase == "start") {
         val display = unwrapToolCallForDisplay(name, data["args"].asObjectOrNull())
         if (!display.name.isLiveCommand()) continue
+        val dispatcher = isToolDispatcher(name)
+        val args = toolPresentationArguments(display.args)
+        if (dispatcher && args == null) continue
         commands[id] =
           ChatPendingToolCall(
             toolCallId = id,
             name = display.name,
-            args = toolPresentationArguments(display.args) ?: continue,
+            args = args,
             startedAtMs = frame["ts"].asLongOrNull() ?: continue,
             presentationId = "$runId:$id",
-            dispatcher = isToolDispatcher(name),
+            dispatcher = dispatcher,
           )
       } else if (phase == "update") {
         val start = commands[id] ?: continue

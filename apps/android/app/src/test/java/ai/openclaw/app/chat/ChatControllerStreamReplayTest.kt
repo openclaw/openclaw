@@ -1601,6 +1601,56 @@ class ChatControllerStreamReplayTest {
 
   @Test
   @OptIn(ExperimentalCoroutinesApi::class)
+  fun directSnapshotWithOmittedArgumentsStillShowsItsPreview() =
+    runTest {
+      for (name in listOf("bash", "exec")) {
+        val gateway = ScriptedGateway(json)
+        gateway.respondWith(
+          "chat.history",
+          """{
+            "sessionId":"session-1","messages":[],"sessionInfo":{"key":"main","sessionId":"session-1","hasActiveRun":true},
+            "inFlightRun":{"runId":"remote","text":"","events":[
+              {"sessionKey":"main","runId":"remote","stream":"tool","ts":1,"data":{"phase":"start","name":"$name","toolCallId":"call"}},
+              {"sessionKey":"main","runId":"remote","stream":"tool","ts":2,"data":{"phase":"update","name":"$name","toolCallId":"call","partialResult":{"text":"Draft checked"}}}
+            ]}
+          }""",
+        )
+        val controller = backgroundScope.createChatController(requestGateway = gateway::request)
+        controller.load("main")
+        runCurrent()
+        val rows = controller.attachedRows()
+        assertEquals(listOf("Draft checked"), rows.map { it.result })
+        assertNull(completedCommandText(rows.single()))
+        assertEquals("call", rows.single().toolCallId)
+        assertEquals(name, rows.single().name)
+      }
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun aLoadedChatRefreshCannotAdoptAnUnadvertisedEndedRun() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      gateway.respondWith("chat.history", historyResponse("session-1", emptyList()))
+      val controller = backgroundScope.createChatController(requestGateway = gateway::request)
+      controller.load("main")
+      runCurrent()
+      assertEquals("session-1", controller.sessionId.value)
+      val refresh = CompletableDeferred<String>()
+      gateway.respond("chat.history") { refresh.await() }
+      controller.refresh()
+      runCurrent()
+      assertEquals(2, gateway.callCount("chat.history"))
+      controller.attachedFrame("lifecycle", """{"phase":"end"}""")
+      refresh.complete(runningDraftHistory())
+      runCurrent()
+      assertEquals(0, controller.pendingRunCount.value)
+      assertNull(controller.selectedActiveRunPresentation.value.runId)
+      assertTrue(controller.attachedRows().isEmpty())
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
   fun abortDuringFirstHistoryReadCannotRestoreACommandWithoutAResult() =
     runTest {
       for (phase in listOf(null, "start", "update")) {
