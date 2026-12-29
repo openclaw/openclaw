@@ -61,7 +61,7 @@
 
   --text: #bcbcc0;
   --text-strong: #f4f4f5;
-  --chat-text: #bcbcc0;
+  --chat-text: color-mix(in srgb, var(--text) 50%, var(--text-strong));
   --muted: #8b8b94;
   --muted-strong: #898990;
   --muted-foreground: #8b8b94;
@@ -256,7 +256,7 @@
   --field-bg: color-mix(in srgb, var(--bg) 80%, var(--bg-elevated) 20%);
   --field-border: color-mix(in srgb, var(--border) 70%, transparent);
   --field-focus-border: color-mix(in srgb, var(--accent) 85%, var(--text));
-  --chat-text-size: var(--control-ui-text-md);
+  --chat-text-size: calc(15px * var(--control-ui-text-scale));
   --chat-block-gap: var(--chat-text-size);
 
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
