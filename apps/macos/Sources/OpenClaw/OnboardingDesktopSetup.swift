@@ -60,6 +60,7 @@ final class OnboardingDesktopSetup {
     private(set) var cancelling = false
     private(set) var introductoryNote = false
     private(set) var outcome: String?
+    private(set) var operationFailed = false
     private(set) var finished = false
 
     init(gateway: GatewayConnection, lease: GatewayConnection.ServerLease) {
@@ -87,12 +88,15 @@ final class OnboardingDesktopSetup {
     }
 
     var canTurnOff: Bool {
-        self.outcome != "off" && (self.terminalReceipt == "saved" || self.desktop?.actions.contains("off") == true)
+        let offered = self.desktop?.actions.contains("off") == true
+        if self.outcome == "off" { return self.desktop?.selection == "off" && offered }
+        return self.terminalReceipt == "saved" || offered
     }
 
     func start(_ action: String) async {
         let offered = action == "off" ? self.canTurnOff : self.desktop?.actions.contains(action) == true
         guard !self.closed, !self.busy, self.sessionID == nil, offered else { return }
+        self.operationFailed = false
         self.terminalReceipt = nil
         self.outcome = nil
         self.introductoryNote = action == "setup"
@@ -109,7 +113,9 @@ final class OnboardingDesktopSetup {
         await self.run(
             method: "wizard.next",
             params: ["sessionId": AnyCodable(sessionID), "answer": AnyCodable(answer)])
-        if self.outcome == "unchanged", anyCodableString(value) == "skip" { self.finished = true }
+        if !self.operationFailed, self.outcome == "unchanged", anyCodableString(value) == "skip" {
+            self.finished = true
+        }
     }
 
     private func run(method: String, params: [String: AnyCodable]) async {
@@ -134,6 +140,7 @@ final class OnboardingDesktopSetup {
                 }
                 if reply.done {
                     self.sessionID = nil
+                    self.operationFailed = reply.status == "error"
                     self.terminalReceipt = reply.desktopOutcome
                     await self.reconcile()
                     return
@@ -152,6 +159,7 @@ final class OnboardingDesktopSetup {
             }
         } catch {
             guard !self.closed, self.generation == attempt else { return }
+            self.operationFailed = true
             await self.cancel()
         }
     }
@@ -290,7 +298,13 @@ struct OnboardingDesktopSetupView: View {
 
     @ViewBuilder
     private func result(_ outcome: String) -> some View {
+        if self.model.operationFailed {
+            Text("The Gateway couldn’t complete this operation.").font(.headline)
+            Text("Try again or review access in Settings → Gateway → Computer Control.")
+        }
         switch outcome {
+        case "saved" where self.model.operationFailed:
+            Text("Gateway computer access may still be enabled.")
         case "saved":
             Text("Gateway computer access was saved.").font(.headline)
             if self.model.desktop?.lastTest?.outcome == "passed" {
@@ -313,7 +327,15 @@ struct OnboardingDesktopSetupView: View {
             }
         }
         if self.model.canTurnOff {
-            Button("Turn off Gateway computer control") { Task { await self.model.start("off") } }
+            Button {
+                Task { await self.model.start("off") }
+            } label: {
+                if outcome == "off" {
+                    Text("Finish clearing approval")
+                } else {
+                    Text("Turn off Gateway computer control")
+                }
+            }
         }
     }
 }
