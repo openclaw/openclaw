@@ -278,14 +278,21 @@ Agents get three tools from the active memory plugin:
 
 A fourth tool, `memory_replace`, corrects one memory by `memoryId` in a single
 write. If the new text can't be saved, the old memory stays. It keeps the ID and
-creation time, and any importance or category you leave out. It is off by default
-because it overwrites stored text. Turn it on with:
+creation time, and any importance or category you leave out.
+
+It is an [optional tool](/plugins/building-plugins#registering-tools) because it
+overwrites stored text, even for an agent that is denied `memory_forget`. The
+`full` [tool profile](/gateway/config-tools/tool-policy#tool-profiles), which
+onboarding sets, and allowlists that name the whole plugin include it. Without
+either, add it:
 
 ```json5
 {
   tools: { alsoAllow: ["memory_replace"] },
 }
 ```
+
+To keep it off, put `memory_replace` in `tools.deny`.
 
 ## Storage
 

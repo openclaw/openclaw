@@ -2110,7 +2110,7 @@ describe("memory plugin e2e", () => {
       });
     });
 
-    test("changes nothing for an unknown or another agent's memory, or a text already stored", async () => {
+    test("changes nothing for an unknown or another agent's memory, invalid input, or a text already stored", async () => {
       const { api, recall, replace, store } = setupRealStore();
       const { id } = (await store.execute("store", { text: office })).details;
       const other = registeredTool(api.registerTool, "memory_replace", { agentId: "other" });
@@ -2126,6 +2126,12 @@ describe("memory plugin e2e", () => {
         expect(isToolResultError(missing)).toBe(true);
       }
       expect((await recall("other")).details.count).toBe(0);
+
+      for (const invalid of [{ text: " \n" }, { text: "I drink tea", category: "drinks" }]) {
+        const refused = await replace.execute("invalid", { ...invalid, memoryId: id });
+        expect(refused.details).toMatchObject({ action: "invalid_input", id });
+        expect(isToolResultError(refused)).toBe(true);
+      }
 
       const tea = (await store.execute("tea", { text: "I drink tea" })).details.id;
       const duplicate = await replace.execute("duplicate", { text: "I drink tea", memoryId: id });

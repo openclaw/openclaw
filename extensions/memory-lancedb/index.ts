@@ -119,7 +119,7 @@ function memoryDeleteFailureResult(id: string) {
 
 function memoryReplaceFailureResult(
   id: string,
-  action: "not_found" | "conflict",
+  action: "not_found" | "conflict" | "invalid_input",
   reason: string,
   existingId?: string,
 ) {
@@ -470,6 +470,13 @@ export default definePluginEntry({
               "not_found",
               "it was not found. Use memory_recall to get its current ID.",
             );
+          if (!text.trim() || (category !== undefined && !MEMORY_CATEGORIES.includes(category))) {
+            return memoryReplaceFailureResult(
+              memoryId,
+              "invalid_input",
+              `it needs a text, and a category, if set, must be one of: ${MEMORY_CATEGORIES.join(", ")}.`,
+            );
+          }
           const previous = await db.find(agentId, memoryId);
           if (!previous) {
             return missing();
