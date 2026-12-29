@@ -389,7 +389,12 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
             ? candidateProvider.isConfiguredAsync(context)
             : candidateProvider.isConfigured(context);
         let configured = await isConfigured();
-        if (!configured && provider !== primaryProvider && params.resolveFallbackApiKey) {
+        if (
+          !configured &&
+          voiceModel &&
+          provider !== primaryProvider &&
+          params.resolveFallbackApiKey
+        ) {
           const raw = resolveSpeechProviderRawConfig({
             rawConfig: config.rawConfig,
             providerId: candidateProvider.id,

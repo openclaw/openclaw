@@ -198,6 +198,44 @@ describe("TTS runtime native voice-note routing", () => {
     }
   });
 
+  it.each([undefined, "automatic/transcription-only"])(
+    "does not hydrate automatic fallbacks for voice reference %s",
+    async (reference) => {
+      installSpeechProviders([
+        createMockSpeechProvider("mock", { isConfigured: () => false }),
+        createMockSpeechProvider("automatic", {
+          defaultModel: "speech",
+          models: ["speech"],
+          isConfigured: ({ providerConfig }) => Boolean(providerConfig.apiKey),
+        }),
+        createMockSpeechProvider("ready", { autoSelectOrder: 3 }),
+      ]);
+      const resolveSavedKey = vi.fn(async () => "synthetic-saved-key");
+      const persist = vi.fn(async () => "fixture-audio.ogg");
+      for (const apiKey of [undefined, "synthetic-config-key"]) {
+        const cfg = createTtsConfig("automatic-fallback-key-scope", {
+          providers: { automatic: apiKey ? { apiKey } : {} },
+        });
+        if (reference) {
+          cfg.agents = { defaults: { voiceModel: { fallbacks: [reference] } } };
+        }
+        const result = await textToSpeechCore(
+          { text: "Use only my configured speech fallback.", cfg },
+          persist,
+          resolveSavedKey,
+        );
+
+        expect(result).toMatchObject({
+          success: true,
+          provider: apiKey ? "automatic" : "ready",
+          attemptedProviders: apiKey ? ["mock", "automatic"] : ["mock", "automatic", "ready"],
+        });
+        expect(resolveSavedKey).not.toHaveBeenCalled();
+        expect(synthesizeMock.mock.lastCall?.[0].providerConfig.apiKey).toBe(apiKey);
+      }
+    },
+  );
+
   it("tries eligible normalized voice models in configured order when a fallback returns to the primary provider", async () => {
     installSpeechProviders([
       createMockSpeechProvider("mock", { models: ["primary", "last"] }),
