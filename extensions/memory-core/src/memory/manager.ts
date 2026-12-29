@@ -183,7 +183,9 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
                   publishedDatabase,
                 });
                 managerRegistry.track(manager, key);
-                await manager.memoryWatcherReady;
+                if (!publishedDatabase.facts.hasIndexedChunks) {
+                  await manager.memoryWatcherReady;
+                }
                 params.signal?.throwIfAborted();
                 if (params.inspectSources) {
                   await manager.inspectDiagnosticSourceState();

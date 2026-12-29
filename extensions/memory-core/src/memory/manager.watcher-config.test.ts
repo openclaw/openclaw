@@ -49,6 +49,7 @@ vi.mock("openclaw/plugin-sdk/file-access-runtime", async (original) => ({
 describe("Memory watch configuration", () => {
   let state: Awaited<ReturnType<typeof createOpenClawTestState>>;
   let manager: MemoryIndexManager | null = null;
+  let finishReopen: (() => Promise<MemoryIndexManager | null>) | undefined;
   beforeEach(async () => {
     observer.reset();
     settledChanges.mockReset();
@@ -59,6 +60,10 @@ describe("Memory watch configuration", () => {
     await fs.mkdir(state.path("extra"));
   });
   afterEach(async () => {
+    if (finishReopen) {
+      manager = await finishReopen();
+      finishReopen = undefined;
+    }
     await manager?.close();
     manager = null;
     vi.restoreAllMocks();
@@ -98,6 +103,36 @@ describe("Memory watch configuration", () => {
   }
   const snippets = async (active: MemoryIndexManager, text: string) =>
     (await active.search(text, { minScore: 0 })).map((result) => result.snippet);
+
+  it("searches the published index before a reopened watcher is ready", async () => {
+    const { active, cfg } = await openManager("Friday deployment at noon.");
+    await active.close();
+    manager = null;
+    observer.reset();
+    const started = createDeferred<void>();
+    const ready = createDeferred<void>();
+    const watch = observer.watch.getMockImplementation()!;
+    observer.watch.mockImplementationOnce((root, options) => {
+      const subscription = watch(root, options);
+      started.resolve();
+      return { ...subscription, ready: ready.promise };
+    });
+    const opening = MemoryIndexManager.get({
+      runInBackgroundContext: runInMemoryTestBackgroundContext,
+      cfg,
+      agentId: "main",
+    });
+    finishReopen = () => {
+      ready.resolve();
+      return opening;
+    };
+    await started.promise;
+    const reopened = await opening;
+    if (!reopened) {
+      throw new Error("memory manager unavailable");
+    }
+    expect(await snippets(reopened, "Friday")).toContain("Friday deployment at noon.");
+  });
 
   it("does not invalidate a foreground index again when its baseline debounce arrives", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
