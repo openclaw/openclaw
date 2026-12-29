@@ -17,7 +17,7 @@ import {
   writeSync,
 } from "node:fs";
 import { createRequire, Module } from "node:module";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 
@@ -273,7 +273,12 @@ export function findPublishedTooling({
           sparse.signal ||
           sparse.stderr ||
           (sparse.status === 0 && sparse.stdout.trim() !== "false") ||
-          read(candidate, ["ls-files", "--", ":(icase).openclaw-shared-tooling"]) ||
+          read(candidate, [
+            "--no-lazy-fetch",
+            "ls-files",
+            "--",
+            ":(icase).openclaw-shared-tooling",
+          ]) ||
           read(candidate, ["--no-lazy-fetch", "ls-tree", "-z", "HEAD"])
             .split("\0")
             .some((entry) => /\t\.openclaw-shared-tooling$/i.test(entry)))
@@ -722,6 +727,12 @@ async function materializeDependencies() {
           // Declared dependencies must resolve in this checked package closure.
           // Outside lookups get exact negative metadata checks, never content reads.
           for (const lookup of lookups) {
+            inspect(() => {
+              // The launched command may use a different cwd than this check.
+              if (!isAbsolute(lookup)) {
+                throw new Error("Published dependency lookup depends on the execution directory");
+              }
+            });
             const path = join(lookup, name);
             if (!lookup.startsWith(candidate + sep)) {
               for (const extension of handled ? [""] : ["", ...Object.keys(lookupExtensions)]) {

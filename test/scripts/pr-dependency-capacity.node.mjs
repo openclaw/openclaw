@@ -263,6 +263,13 @@ cp.spawnSync = (command, args, options) => {
   if (command === 'pnpm' || command === process.execPath && args[0] === materializer) {
     assert.ok(!fs.existsSync(mutex));
   }
+  if (command === 'pnpm') {
+    if (args[0] === 'exec') {
+      assert.equal(options.timeout, 10_000);
+      assert.equal(options.killSignal, 'SIGKILL');
+      if (process.env.PR_TEST_RUNTIME_PROBE === 'timeout') return {status:null, error:Object.assign(new Error('fixture runtime probe timeout'), {code:'ETIMEDOUT'}), signal:'SIGKILL', stdout:'', stderr:''};
+    } else assert.equal(options.killSignal, undefined);
+  }
   if (command === 'python3' && args[4] === 'retire') {
     const { candidates, limit } = JSON.parse(options.input);
     if (candidates.every(item => item.pending)) {
@@ -818,7 +825,12 @@ test(
   async (t) => {
     const f = fixture(t);
     rmSync(join(f.repo, ".git"), { recursive: true });
-    const git = (cwd, args) => f.run("git", ["--no-lazy-fetch", "-C", cwd, ...args]);
+    const git = (cwd, args) => {
+      if (args.includes("ls-files")) {
+        assert.equal(args[0], "--no-lazy-fetch");
+      }
+      return f.run("git", ["--no-lazy-fetch", "-C", cwd, ...args]);
+    };
     for (const args of [
       ["init", "-q"],
       ["config", "user.name", "Fixture"],
@@ -1163,18 +1175,22 @@ test(
       "lockfileVersion: '9.0'\nimporters:\n  .: {}\n  extensions/fixture: {}\n  ui:\n    dependencies: {}\npackages:\n";
     writeFileSync(join(store, "lock.yaml"), importerLock);
     let sequence = 0;
-    const run = (strict = true, preload = "", deadline = "") => {
+    const run = (strict = true, preload = "", deadline = "", cwd = f.repo) => {
       const anchor = join(f.root, `openclaw-pr-anchor-v3.${process.pid}.closure-${sequence++}`);
       mkdirSync(anchor, { mode: 0o700 });
       const destination = join(anchor, "node_modules");
-      const result = f.run(process.execPath, [
-        ...(preload ? ["--import", preload] : []),
-        owner,
-        modules,
-        destination,
-        ...(strict ? ["--published-tooling"] : []),
-        ...(deadline ? [deadline] : []),
-      ]);
+      const result = f.run(
+        process.execPath,
+        [
+          ...(preload ? ["--import", preload] : []),
+          owner,
+          modules,
+          destination,
+          ...(strict ? ["--published-tooling"] : []),
+          ...(deadline ? [deadline] : []),
+        ],
+        { cwd },
+      );
       return { result, destination };
     };
     const good = run();
@@ -1524,18 +1540,22 @@ syncBuiltinESMExports();
     // Outside lookup checks may stat exact candidates, never inspect their contents.
     f.env.NODE_PATH = external;
     const outsideRoots = [join(f.root, "node_modules"), external];
+    const relativeRoot = join(f.repo, "relative-lookups");
     const outsideGuard =
       "data:text/javascript," +
       encodeURIComponent(`
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { Module, syncBuiltinESMExports } from 'node:module';
-const roots = ${JSON.stringify(outsideRoots)};
+import { isAbsolute } from 'node:path';
+const roots = ${JSON.stringify([...outsideRoots, relativeRoot])};
 const outside = path => roots.some(root => String(path) === root || String(path).startsWith(root + '/'));
 const names = ['tsx', '@fixture/shared', 'zod', 'node:fs', 'absent-peer', 'absent-optional', 'outside-fixture'];
 const allowed = new Set(roots.flatMap(root => names.flatMap(name => ['', '.js', '.json', '.node'].map(ext => root + '/' + name + ext))));
 const lstat = fs.lstatSync;
+let relativeLookups = 0;
 fs.lstatSync = (path, ...args) => {
+  if (typeof path === 'string' && !isAbsolute(path)) relativeLookups++;
   if (outside(path)) assert.ok(allowed.has(String(path)), 'non-exact outside metadata lookup');
   return lstat(path, ...args);
 };
@@ -1560,6 +1580,7 @@ Module._findPath = (name, paths, ...args) => {
   return find(name, paths, ...args);
 };
 syncBuiltinESMExports();
+process.on('exit', () => console.error('relative-lookups=' + relativeLookups));
 `);
     succeeded(run(true, outsideGuard).result);
     const outsideLocal = join(store, "outside-local/node_modules/outside-fixture");
@@ -1579,6 +1600,43 @@ syncBuiltinESMExports();
       }),
     );
     succeeded(run(true, outsideGuard).result);
+    const runtimeOnly = join(relativeRoot, "outside-fixture");
+    const materializerCwd = join(f.root, "materializer-cwd");
+    mkdirSync(runtimeOnly, { recursive: true });
+    mkdirSync(materializerCwd);
+    writeFileSync(
+      join(runtimeOnly, "feature.js"),
+      "throw new Error('outside fixture must not execute');\n",
+    );
+    const sharedBeforeRelative = readFileSync(nestedManifest);
+    const manifestBeforeRelative = readFileSync(manifest);
+    writeFileSync(nestedManifest, '{"name":"@fixture/shared","version":"1.0.0"}');
+    writeFileSync(
+      manifest,
+      '{"name":"tsx","version":"1.0.0","dependencies":{"outside-fixture":"*"}}',
+    );
+    f.env.NODE_PATH = "relative-lookups";
+    const relative = run(true, outsideGuard, "", materializerCwd);
+    assert.deepEqual(
+      {
+        status: relative.result.status,
+        pins: existsSync(relative.destination) ? readdirSync(relative.destination).toSorted() : [],
+      },
+      { status: 78, pins: [] },
+      relative.result.stderr,
+    );
+    assert.match(relative.result.stderr, /relative-lookups=0/);
+    writeFileSync(
+      outsideManifest,
+      '{"name":"outside-fixture","exports":{"./feature":"./feature.js"}}',
+    );
+    const barrier = run(true, outsideGuard, "", materializerCwd);
+    succeeded(barrier.result);
+    assert.match(barrier.result.stderr, /relative-lookups=0/);
+    writeFileSync(outsideManifest, '{"name":"outside-fixture"}');
+    writeFileSync(nestedManifest, sharedBeforeRelative);
+    writeFileSync(manifest, manifestBeforeRelative);
+    f.env.NODE_PATH = external;
     for (const lookup of outsideRoots) {
       mkdirSync(lookup, { recursive: true });
       for (const extension of ["", ".js", ".json", ".node"]) {
@@ -3292,6 +3350,7 @@ catch (error) { console.error(error.message); process.exitCode = 1; }`,
       "extra-output",
       "nonzero",
       "unavailable",
+      "timeout",
       "shadow",
     ].entries()) {
       rmSync(join(previous, "node_modules/.pnpm/lock.yaml"));

@@ -318,6 +318,7 @@ console.log(JSON.stringify({ platform: process.platform, arch: process.arch, mod
                   env: installEnv,
                   encoding: "utf8",
                   timeout: 10_000,
+                  killSignal: "SIGKILL",
                   maxBuffer: 4096,
                   stdio: ["ignore", "pipe", 2],
                 },

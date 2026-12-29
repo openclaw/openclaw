@@ -158,6 +158,7 @@ can try another qualified sibling. A lifetime error or a changed destination sto
 the operation. Selected pins must also match their package names. Without a local
 exports boundary, exact same-name ancestor or global candidates prevent automatic
 reuse. These outside checks inspect metadata only and never read or execute packages.
+Consulted relative search paths prevent automatic reuse because execution can change directories.
 All automatic candidate attempts share a 30-second budget, with a
 10-second limit per package check. An unavailable worktree roster skips optional
 discovery and retains the private installation path. A failed canonical anchor
