@@ -289,6 +289,10 @@ export function resolveAgentToolRepeatPolicy(cfg: OpenClawConfig | undefined, ag
   };
 }
 
+export function isAgentToolRepeatGuardEnabled(cfg: OpenClawConfig | undefined, agentId?: string) {
+  return resolveAgentToolRepeatPolicy(cfg, agentId).enabled;
+}
+
 export function resolveAgentExplicitModelPrimary(
   cfg: OpenClawConfig,
   agentId: string,

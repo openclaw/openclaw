@@ -339,10 +339,7 @@ export async function runWorkerEmbeddedTurn(
       settingsManager,
       resourceLoader,
       withSessionWriteSettlement: transcriptRuntime.withSessionWriteSettlement,
-      toolRepeatPolicy: {
-        enabled: toolSurface.policy.toolRepeatGuard !== false,
-        recoveryAttempts: toolSurface.policy.toolRepeatRecoveryAttempts,
-      },
+      toolRepeatPolicy: { enabled: toolSurface.policy.toolRepeatGuard !== false },
     });
     logWorkerStartupPhase("agent-session-ready");
     using sessionCleanup = new DisposableStack();

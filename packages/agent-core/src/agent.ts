@@ -114,7 +114,7 @@ export class Agent {
   >();
   private readonly steeringQueue: PendingMessageQueue;
   private readonly followUpQueue: PendingMessageQueue;
-  private toolRepeatState: ToolRepeatState = createToolRepeatState();
+  private toolRepeatState?: ToolRepeatState;
   private readonly toolInterruptions = new ToolInterruptions();
 
   public convertToLlm: NonNullable<AgentOptions["convertToLlm"]>;
@@ -454,6 +454,8 @@ export class Agent {
       },
     );
     const repeat = getInternalToolRepeatPolicy(this);
+    const resumeInput = !this.toolRepeatState && repeat?.resumeInput;
+    this.toolRepeatState ??= repeat?.state ?? createToolRepeatState();
     const config: AgentLoopConfig = {
       toolInterruptions: this.toolInterruptions,
       model: this.mutableState.model,
@@ -473,6 +475,7 @@ export class Agent {
       beforeToolCall: this.beforeToolCall,
       toolRepeatGuard: repeat?.enabled,
       toolRepeatRecoveryAttempts: repeat?.recoveryAttempts,
+      resumeToolRepeatInput: resumeInput,
       onToolRepeat: repeat?.onVerdict,
       completesToolTurn: getInternalToolTurnCompletion(this),
       toolRepeatState: this.toolRepeatState,

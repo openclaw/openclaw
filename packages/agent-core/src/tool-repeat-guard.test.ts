@@ -293,6 +293,35 @@ describe("agent loop repeat guard", () => {
     expect(agent.state.messages.at(-1)).toMatchObject({ role: "assistant", content: answer });
   });
 
+  it("retains a new block from a mixed batch without spending an attempt on that batch", async () => {
+    const executed: string[] = [];
+    const { agent, requests } = captureAgent(
+      ["first", "second", "other"].map((name) => makeTool(name, executed)),
+      {},
+      [
+        ...turns(20, (i) => makeCall("first", "a-" + i)),
+        ...turns(19, (i) => makeCall("second", "b-" + i)),
+        [makeCall("second", "capped"), makeCall("other")],
+        [makeCall("second", "again")],
+        answer,
+      ],
+    );
+    setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 2 });
+
+    await agent.prompt("start");
+
+    expect(executed).toEqual([
+      ...Array<string>(19).fill("first"),
+      ...Array<string>(19).fill("second"),
+      "other",
+    ]);
+    expect(requests.at(-1)?.at(-1)).toMatchObject({
+      toolCallId: "again",
+      content: [{ text: expect.stringContaining("without calling tools") }],
+    });
+    expect(agent.state.messages.at(-1)).toMatchObject({ role: "assistant", content: answer });
+  });
+
   it.each([0, 1, 2])(
     "allows %i recoveries per input, then stops without replay",
     async (attempts) => {

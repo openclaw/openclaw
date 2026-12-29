@@ -1,3 +1,4 @@
+import type { ToolRepeatState } from "../../../../packages/agent-core/src/tool-repeat-guard.js";
 import type { ConversationScribeWork } from "../../knowledge-conversation-scribe.js";
 import type { PrepareAgentRuntimeAuthPlanParams } from "../../runtime-plan/prepare-auth.types.js";
 
@@ -33,6 +34,7 @@ export function recordRunRetry(budget: RunRetryBudget, kind: RunRetryKind): void
 }
 
 export type RunModelWorkState = {
+  toolRepeatScope?: { state?: ToolRepeatState };
   conversationScribe?: ConversationScribeWork;
   hasModelWork: boolean;
   offline?: Promise<boolean>;

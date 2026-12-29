@@ -28,7 +28,7 @@ export async function guardToolRepeatBatch(
   resolveTool: (batch: ToolBatchContext, call: AgentToolCall) => Promise<ResolvedToolCallOutcome>,
 ): Promise<ExecutedToolCallBatch | undefined> {
   const keys: Pick<ToolRepeatState, "key" | "exactKey">[] = [];
-  let stops: Map<string, ToolRepeatVerdict> | undefined;
+  let stops = state.recovery?.blocked;
   for (const call of calls) {
     if (batch.signal?.aborted) {
       break;
@@ -64,15 +64,15 @@ export async function guardToolRepeatBatch(
       }
     }
   }
-  if (!stops && !state.recovery) {
+  if (!stops) {
     return undefined;
   }
-  const stopFor = (key?: string) =>
-    key === undefined ? undefined : (stops?.get(key) ?? state.recovery?.blocked.get(key));
   const blocks = new Map<AgentToolCall, ToolRepeatVerdict>();
   for (const [index, call] of calls.entries()) {
     const observed = keys[index];
-    const verdict = stopFor(observed?.key) ?? stopFor(observed?.exactKey);
+    const verdict =
+      (observed?.key === undefined ? undefined : stops.get(observed.key)) ??
+      (observed?.exactKey === undefined ? undefined : stops.get(observed.exactKey));
     if (verdict) {
       blocks.set(call, verdict);
     }
@@ -83,12 +83,9 @@ export async function guardToolRepeatBatch(
   if (blocks.size === calls.length) {
     const limit = batch.config.toolRepeatRecoveryAttempts;
     if ((limit === 1 || limit === 2) && !batch.signal?.aborted) {
-      const recovery = (state.recovery ??= { attempts: 0, blocked: new Map() });
-      if (batch.toolPlan.repeatRecoveryAttempt || recovery.attempts < limit) {
+      const recovery = (state.recovery ??= { attempts: 0, blocked: stops });
+      if (recovery.attempts < limit) {
         batch.toolPlan.repeatRecoveryAttempt ??= ++recovery.attempts;
-        for (const [key, verdict] of stops ?? []) {
-          recovery.blocked.set(key, verdict);
-        }
       }
     }
     return completeToolRepeatStopBatch(batch, blocks);

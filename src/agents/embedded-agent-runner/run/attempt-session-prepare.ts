@@ -1,4 +1,5 @@
 import { isOpenAIResponsesApi } from "@openclaw/ai/transports";
+import { createToolRepeatState } from "../../../../packages/agent-core/src/tool-repeat-guard.js";
 import { getOwnedSessionTranscriptReader } from "../../../config/sessions/transcript-write-context.js";
 import { OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST } from "../../../context-engine/host-compat.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
@@ -134,6 +135,11 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
     ...clientTools,
   });
   const { allCustomTools, sessionToolAllowlist, ...clientToolRuntime } = preparedClientTools;
+  const repeat = resolveAgentToolRepeatPolicy(attempt.config, input.sessionAgentId);
+  const repeatState =
+    repeat.recoveryAttempts && attempt.toolRepeatScope
+      ? (attempt.toolRepeatScope.state ??= createToolRepeatState())
+      : undefined;
   const deferredToolInput = {
     attempt,
     clientTools,
@@ -168,7 +174,11 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
       input.sessionAgentId,
     ),
     toolRepeatPolicy: {
-      ...resolveAgentToolRepeatPolicy(attempt.config, input.sessionAgentId),
+      ...repeat,
+      state: repeatState,
+      resumeInput: Boolean(
+        repeatState && (attempt.replayCurrentTranscript || attempt.skipPreparedUserTurnMessage),
+      ),
       onVerdict: toolRepeatDiagnostics({ ...attempt, agentId: input.sessionAgentId }),
     },
   });

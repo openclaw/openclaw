@@ -1,5 +1,5 @@
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
-import { resolveAgentToolRepeatPolicy } from "./agent-scope.js";
+import { isAgentToolRepeatGuardEnabled } from "./agent-scope.js";
 import type { InternalCodingToolsOptions } from "./agent-tools.options.js";
 import type { ApplyPatchContainmentSource } from "./apply-patch-containment-hint.js";
 import { resolveImageSanitizationLimits } from "./image-sanitization.js";
@@ -45,7 +45,6 @@ export function prepareCoreToolPolicy(
     participationCeiling,
   });
   const patch = execConfig.applyPatch;
-  const repeat = resolveAgentToolRepeatPolicy(options.config, options.agentId);
   const applyPatchContainmentSource: ApplyPatchContainmentSource =
     participationCeiling || options.requireWorkspaceOnly
       ? "required-root"
@@ -66,8 +65,9 @@ export function prepareCoreToolPolicy(
     imageSanitization: resolveImageSanitizationLimits(options.config),
     modelContextWindowTokens: options.modelContextWindowTokens,
     modelHasVision: options.modelHasVision,
-    ...(repeat.enabled ? {} : { toolRepeatGuard: false as const }),
-    ...(repeat.recoveryAttempts ? { toolRepeatRecoveryAttempts: repeat.recoveryAttempts } : {}),
+    ...(isAgentToolRepeatGuardEnabled(options.config, options.agentId)
+      ? {}
+      : { toolRepeatGuard: false as const }),
     ...(options.trigger === "memory" && options.memoryFlushWritePath
       ? { memoryFlushWritePath: options.memoryFlushWritePath }
       : {}),

@@ -138,6 +138,7 @@ export type EmbeddedRunAttemptInternalParams<
     | "onMemoryFlushModelProgress"
     | "beforeRecoveryCompaction"
   > & {
+    toolRepeatScope?: RunModelWorkState["toolRepeatScope"];
     preparedThinking?: ReturnType<typeof prepareEmbeddedThinking>;
     fullAccessConsentSessionId?: string;
     preserveActiveTurn?: true | CompactedTurnRetry;

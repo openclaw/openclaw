@@ -6,7 +6,9 @@ import {
   captureAgent,
   createTurnSequenceStream,
   makeCall,
+  makeTool,
 } from "../../../../packages/agent-core/src/agent-loop.test-support.js";
+import { setInternalToolRepeatPolicy } from "../../../../packages/agent-core/src/internal-hooks.js";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { isEmbeddedMode, setEmbeddedMode } from "../../../infra/embedded-mode.js";
@@ -89,6 +91,7 @@ vi.mock("./message-tool-terminal.js", async (importOriginal) => ({
 }));
 
 import { prepareEmbeddedAttemptAgentSession } from "./attempt-session-prepare.js";
+import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const sessionPreparationEvents = [
@@ -292,6 +295,65 @@ afterEach(() => {
 });
 
 describe("prepareEmbeddedAttemptAgentSession", () => {
+  it.each(["replay", "internal"])("keeps a spent recovery after compaction (%s)", async (mode) => {
+    const executed: string[] = [];
+    const tools = [makeTool("read", executed)];
+    const work = {};
+    const prepare = async (resumed: boolean) => {
+      const { input } = createInput();
+      const preparedAttempt = {
+        ...input.attempt,
+        config: {
+          tools: { loopDetection: { recoveryAttempts: 2 } },
+          agents: { entries: { "agent-1": { tools: { loopDetection: { recoveryAttempts: 1 } } } } },
+        },
+        toolRepeatScope: work,
+        replayCurrentTranscript: resumed && mode === "replay" ? (true as const) : undefined,
+        skipPreparedUserTurnMessage: resumed && mode === "internal",
+      };
+      await prepareEmbeddedAttemptAgentSession({ ...input, attempt: preparedAttempt });
+      return hoisted.createAgentSession.mock.lastCall?.[0].toolRepeatPolicy;
+    };
+    const first = captureAgent(tools, {
+      streamFn: createTurnSequenceStream(
+        Array.from({ length: 20 }, (_, i) => [makeCall("read", "read-" + i)]),
+        [],
+        (_, n) => {
+          if (n === 21) {
+            throw new RequestBoundaryCompactedSignal();
+          }
+        },
+      ),
+    });
+    setInternalToolRepeatPolicy(first.agent, await prepare(false));
+    await first.agent.prompt("read the file");
+    expect(first.requests).toHaveLength(21);
+    expect(first.requests.at(-1)?.at(-1)).toMatchObject({
+      content: [{ text: expect.stringContaining("different approach") }],
+    });
+    expect(executed).toHaveLength(19);
+
+    const resumed = captureAgent(tools, {}, [
+      [makeCall("read", "retry")],
+      [makeCall("read", "fresh")],
+      [{ type: "text", text: "done" }],
+    ]);
+    setInternalToolRepeatPolicy(resumed.agent, await prepare(true));
+    if (mode === "replay") {
+      resumed.agent.state.messages = first.agent.state.messages.slice(0, -1);
+      await resumed.agent.prompt([]);
+    } else {
+      await resumed.agent.prompt("Continue the current task from the existing transcript.");
+    }
+    expect(executed).toHaveLength(19);
+    expect(resumed.requests).toHaveLength(1);
+    expect(resumed.agent.state.messages.at(-1)).toMatchObject({ errorCode: "tool_repeat_limit" });
+
+    await resumed.agent.prompt("new input");
+    expect(executed).toHaveLength(20);
+    expect(resumed.agent.state.messages.at(-1)).toMatchObject({ content: [{ text: "done" }] });
+  });
+
   it("recovers a native hidden write through exec without executing or exposing it directly", async () => {
     const harness = createCodeModeHarness();
     const fixture = createInput({ codeModeCatalogRef: harness.catalogRef });

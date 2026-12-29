@@ -167,12 +167,12 @@ export async function runPreparedEmbeddedLoop(
   const terminalRetryState = createEmbeddedRunTerminalRetryState(
     params.toolBindings?.knowledge_scribe,
   );
+  const work = params.modelWorkState ?? refresh.providerRetries;
   if (
     terminalRetryState.completionCheck &&
     params.toolBindings?.knowledge_scribe === "conversations" &&
     sessionKey
   ) {
-    const work = params.modelWorkState ?? refresh.providerRetries;
     work.conversationScribe ??= ConversationScribeWork.fromPrompt(
       sessionKey,
       params.pluginRuntimeRefreshUserPrompt ?? params.prompt,
@@ -353,6 +353,7 @@ export async function runPreparedEmbeddedLoop(
           prepareAndDispatchEmbeddedRunAttempt(
             {
               permissionChange: permissionChanges.forAttempt(),
+              toolRepeatScope: (work.toolRepeatScope ??= {}),
               summaryFallback: contextRecoveryState.takeSummaryFallback(),
               runInput: attemptRunInput,
               preparedRuntime,

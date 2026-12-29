@@ -98,9 +98,14 @@ export async function runAgentLoop(
   const inputPrompts = prompts.filter((message) => !isOpenClawSystemUpdateMessage(message));
   await emit({ type: "agent_start" });
   await emit({ type: "turn_start" });
-  await commitInputMessages(inputPrompts, state.context, config, emit, newMessages, signal, () =>
-    resetToolRepeatState(repeatState),
-  );
+  let resumeInput = config.resumeToolRepeatInput;
+  await commitInputMessages(inputPrompts, state.context, config, emit, newMessages, signal, () => {
+    if (resumeInput) {
+      resumeInput = false;
+    } else {
+      resetToolRepeatState(repeatState);
+    }
+  });
   if (inputPrompts.length > 0 && newMessages.length === 0) {
     await emit({ type: "agent_end", messages: [] });
     return [];

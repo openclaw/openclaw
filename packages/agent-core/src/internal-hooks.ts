@@ -47,6 +47,8 @@ export function hasEffectiveBeforeToolCall(hook: BeforeToolCall | undefined): bo
 
 type InternalToolRepeatPolicy = {
   enabled: boolean;
+  state?: AgentLoopConfig["toolRepeatState"];
+  resumeInput?: boolean;
   recoveryAttempts?: number;
   onVerdict?: NonNullable<AgentLoopConfig["onToolRepeat"]>;
 };
