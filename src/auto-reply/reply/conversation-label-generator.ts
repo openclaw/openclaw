@@ -5,6 +5,7 @@ import {
   type AdmittedRunOperatorAuthority,
 } from "../../agents/admitted-run-context.js";
 import { resolveDefaultAgentId } from "../../agents/agent-scope.js";
+import { AgentHarnessModelRequestPolicyError } from "../../agents/harness/errors.js";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { resolveCompatibleAgentRuntimeForProvider } from "../../agents/session-runtime-compat.js";
 import { resolveSimpleCompletionSelectionForAgent } from "../../agents/simple-completion-selection.js";
@@ -16,12 +17,14 @@ import {
   resolveAutomaticUtilityRuntimeOverride,
   resolveUtilityModelSelectionForAgent,
 } from "../../agents/utility-model.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createDedupeCache } from "../../infra/dedupe.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { monotonicNow, remainingMonotonicMs } from "../../shared/monotonic-time.js";
+import { scheduleAbsoluteDeadline } from "../../utils/absolute-deadline.js";
 
 const DEFAULT_MAX_LABEL_LENGTH = 128;
-const TIMEOUT_MS = 15_000;
 const log = createSubsystemLogger("conversation-label");
 const failureWarnings = createDedupeCache({ ttlMs: 60_000, maxSize: 128 });
 
@@ -49,6 +52,8 @@ export type ConversationLabelParams = {
 };
 
 type ConversationLabelFallbackParams = ConversationLabelParams & {
+  timeoutMs: number;
+  deadline?: number;
   streamParamsMode?: "preferred";
   utilityModelRef?: string;
   regularModelRef: string;
@@ -122,16 +127,49 @@ function resolveAttemptPlan(
   return { selection, runtime, key };
 }
 
+type LabelAttemptParams = ConversationLabelParams & {
+  timeoutMs: number;
+  agentId: string;
+  attempts: readonly ConversationLabelAttempt[];
+  skipAttempts?: readonly ConversationLabelAttempt[];
+  streamParamsMode?: "preferred";
+  normalizeLabel?: (label: string) => string | null;
+};
+
 async function runLabelAttempts(
-  params: ConversationLabelParams & {
-    agentId: string;
-    attempts: readonly ConversationLabelAttempt[];
-    skipAttempts?: readonly ConversationLabelAttempt[];
-    streamParamsMode?: "preferred";
-    normalizeLabel?: (label: string) => string | null;
-  },
+  params: LabelAttemptParams,
+  deadline?: number,
 ): Promise<string | null> {
-  const timeoutMs = resolvePositiveInteger(params.timeoutMs, TIMEOUT_MS);
+  if (deadline === undefined) {
+    return await runLabelAttemptsBeforeDeadline(params);
+  }
+  const timeout = new AbortController();
+  const expire = () => timeout.abort(new Error("Conversation label generation timed out."));
+  const cancel = scheduleAbsoluteDeadline(deadline, expire, monotonicNow);
+  const abortSignal = params.abortSignal
+    ? AbortSignal.any([params.abortSignal, timeout.signal])
+    : timeout.signal;
+  const assertCurrent = () => {
+    params.assertCurrent?.();
+    if (remainingMonotonicMs(deadline) <= 0 && !timeout.signal.aborted) {
+      expire();
+    }
+    abortSignal.throwIfAborted();
+  };
+  try {
+    return await runLabelAttemptsBeforeDeadline(
+      { ...params, abortSignal, assertCurrent },
+      deadline,
+    );
+  } finally {
+    cancel();
+  }
+}
+
+async function runLabelAttemptsBeforeDeadline(
+  params: LabelAttemptParams,
+  deadline?: number,
+): Promise<string | null> {
   const maxLength = resolvePositiveInteger(params.maxLength, DEFAULT_MAX_LABEL_LENGTH);
   const assertCurrent = () => {
     params.assertCurrent?.();
@@ -162,6 +200,7 @@ async function runLabelAttempts(
         }
         assertOperatorModelAllowed(params.operatorAuthority, model);
       }
+      assertCurrent();
       const completion = await runUtilityCompletion({
         purpose: "conversation-label",
         config: params.cfg,
@@ -194,7 +233,10 @@ async function runLabelAttempts(
           "The JSON object is an input envelope, not an output format. Return only the label as plain text, without JSON, field names, quotation marks, or code fences.",
         ].join(" "),
         prompt: JSON.stringify({ conversationLabelSource: params.userMessage }),
-        timeoutMs,
+        timeoutMs:
+          deadline === undefined
+            ? params.timeoutMs
+            : Math.max(1, Math.ceil(remainingMonotonicMs(deadline))),
         abortSignal: params.abortSignal,
         assertCurrent: params.assertCurrent,
         ...(params.operatorAuthority ? { operatorAuthority: params.operatorAuthority } : {}),
@@ -217,8 +259,11 @@ async function runLabelAttempts(
       if (label) {
         return label;
       }
-    } catch {
+    } catch (error) {
       assertCurrent();
+      if (error instanceof AgentHarnessModelRequestPolicyError) {
+        throw error;
+      }
       failures.push(attempt.phase);
       if (!failureWarnings.peek(modelRef)) {
         failureWarnings.check(modelRef);
@@ -254,7 +299,16 @@ export async function generateConversationLabel(
         ...(roleRefusesUtility ? [] : [{ useUtilityModel: true, phase: "utility" as const }]),
         { useUtilityModel: false, phase: "primary fallback" },
       ];
-  return await runLabelAttempts({ ...params, agentId, attempts, streamParamsMode: undefined });
+  const timeoutMs =
+    resolvePositiveInteger(params.timeoutMs, 0) ||
+    resolveTimeoutMs("conversation-label", 15_000, params.cfg);
+  return await runLabelAttempts({
+    ...params,
+    agentId,
+    attempts,
+    timeoutMs,
+    streamParamsMode: undefined,
+  });
 }
 
 export async function generateConversationLabelWithFallback(
@@ -288,10 +342,13 @@ export async function generateConversationLabelWithFallback(
       : candidate;
   }
   const utilityAttempts = utilityAttempt ? [utilityAttempt] : [];
-  return await runLabelAttempts({
-    ...params,
-    agentId,
-    attempts: params.utilityOnly ? utilityAttempts : [...utilityAttempts, regularAttempt],
-    ...(params.utilityOnly ? { skipAttempts: [regularAttempt] } : {}),
-  });
+  return await runLabelAttempts(
+    {
+      ...params,
+      agentId,
+      attempts: params.utilityOnly ? utilityAttempts : [...utilityAttempts, regularAttempt],
+      ...(params.utilityOnly ? { skipAttempts: [regularAttempt] } : {}),
+    },
+    params.deadline,
+  );
 }

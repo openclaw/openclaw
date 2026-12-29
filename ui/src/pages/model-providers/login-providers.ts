@@ -31,6 +31,11 @@ export type LoginProvider = {
   featured?: true;
 };
 
+export function findFreeStart(authStatus?: ModelAuthStatusResult | null): LoginChoice | undefined {
+  const capability = authStatus?.providerCapabilities?.find((entry) => entry.freeStart);
+  return capability?.freeStart && { ...capability.freeStart, authProvider: capability.provider };
+}
+
 export function buildLoginProviders({
   providers,
   pluginId,
@@ -103,6 +108,14 @@ export function buildLoginProviders({
     }
   }
   for (const group of groups.values()) {
+    const entry = directEntry(group);
+    if (entry && "apiKeyProvider" in entry && entry.apiKeyProvider !== group.id) {
+      const name = providerDisplayLabel(entry.apiKeyProvider);
+      if (name !== entry.apiKeyProvider) {
+        group.label = name;
+        continue;
+      }
+    }
     const names = labels.get(group.id);
     group.label =
       names?.size === 1

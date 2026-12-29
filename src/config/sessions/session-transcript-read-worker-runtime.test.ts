@@ -36,6 +36,7 @@ it("gives cold context reads three minutes while preserving caller cancellation"
     readSessionTranscriptModelContextInWorker(target, undefined, controller.signal),
   ).resolves.toBe(context);
   expect(run).toHaveBeenCalledWith(expect.objectContaining({ kind: "model-context", target }), {
+    diagnosticOperation: "model-context",
     timeoutMs: 180_000,
     signal: controller.signal,
   });

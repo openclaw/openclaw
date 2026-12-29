@@ -1107,6 +1107,12 @@ it.each([
   ).toBe("true");
   expect(option(direct.value)).toBeVisible();
   await userEvent.click(option(native.value));
+  expect(params.onModelSelect).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(picker.open).toBe(false));
+  params.selectedModelValue = direct.value;
+  update();
+  await open();
+  await userEvent.click(option(native.value));
   expect(params.onModelSelect).toHaveBeenCalledWith(native.value, "main", undefined);
 });
 

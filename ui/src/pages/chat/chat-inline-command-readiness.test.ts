@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 
 import { IDBFactory } from "fake-indexeddb";
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { bindUiPreferences, loadSettings, patchSettings } from "../../app/settings.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { createInitializationContext } from "./chat-application-context.test-support.ts";
@@ -14,15 +15,15 @@ import { createMountedPanes } from "./chat-pane-mounted.test-support.ts";
 import { subscribeChatPaneSettings } from "./chat-pane-startup-subscriptions.ts";
 import { createPageState } from "./chat-state-page.ts";
 
+// Load the lazy error surface before timing the inline renderer failure and recovery.
+await import("./chat-view-notices-content.tsx");
+
 const loadPresentation = presentation.inlineCommandPresentation;
 beforeEach(() => {
   vi.stubGlobal("localStorage", createStorageMock());
   vi.stubGlobal("indexedDB", new IDBFactory());
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+useMockCleanup({ unstubGlobals: true });
 
 function page(context = createInitializationContext()) {
   let current = true;

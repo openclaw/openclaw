@@ -329,16 +329,29 @@ describe("Signal active-run control lane", () => {
     },
   );
 
-  it.each([false, true])("cancels pending debounce work (group: %s)", async (group) => {
-    const handler = createHandler(50);
-    await handler(signalText("queued work", 1, group ? "+15550001111" : undefined));
-    await handler(signalText("/stop", 2, group ? "+15550002222" : undefined));
-    expectDispatch(0, "/stop");
-    expect(dispatchMock.mock.calls[0]?.[0].ctx.CommandCancelledQueuedCount).toBe(1);
+  it.each([false, true])(
+    "cancels pending debounce work for a styled Stop (group: %s)",
+    async (group) => {
+      const handler = createHandler(50);
+      await handler(signalText("queued work", 1, group ? "+15550001111" : undefined));
+      await handler(
+        createSignalReceiveEvent({
+          timestamp: 2,
+          ...(group ? { sourceNumber: "+15550002222" } : {}),
+          dataMessage: {
+            message: "/stop",
+            textStyles: [{ start: 0, length: 5, style: "BOLD" }],
+            ...(group ? { groupInfo: { groupId: "group-1", groupName: "Test Group" } } : {}),
+          },
+        }),
+      );
+      expectDispatch(0, "/stop");
+      expect(dispatchMock.mock.calls[0]?.[0].ctx.CommandCancelledQueuedCount).toBe(1);
 
-    await vi.advanceTimersByTimeAsync(75);
-    expect(dispatchMock).toHaveBeenCalledTimes(1);
-  });
+      await vi.advanceTimersByTimeAsync(75);
+      expect(dispatchMock).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("reports no dropped messages for a Stop with nothing batched", async () => {
     await createHandler(50)(signalText("/stop", 1));

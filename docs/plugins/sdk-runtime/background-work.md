@@ -29,7 +29,7 @@ const results = await native.collect({ ids: [child.runId], awaitResults: true })
 // The claiming handler decides how to present results and completes its reply.
 ```
 
-**`spawn`** returns the accepted child IDs. Reusing a nonempty `requestId` within the same plugin and parent turn replays the same request; different arguments fail. `model`, `thinking`, and `fastMode` override the child's settings, subject to model and requester policy. `context` selects `fork` or `isolated`. A tool hook that changes the runtime, run mode, collector completion, or replay identity is rejected before the child starts.
+**`spawn`** returns the accepted child IDs. Reusing a nonempty `requestId` within the same plugin and parent turn returns the same child; different arguments fail. `model`, `thinking`, and `fastMode` override the child's settings, subject to model and requester policy. `context` selects `fork` or `isolated`.
 
 **`collect`** modes:
 
@@ -59,9 +59,9 @@ A blind child's prompt omits:
 
 Model selection, tools, `selection` receipts, and the parent's session list still use the real model. Later turns and the child's own native children stay blind.
 
-`blind` requires `context: "isolated"`; `context: "fork"` is refused. `sessions_spawn` also refuses it with `runtime: "acp"` or `visible: true`. A tool hook cannot remove it.
+`blind` requires `context: "isolated"`; `context: "fork"` is refused. `sessions_spawn` also refuses it with `runtime: "acp"` or `visible: true`.
 
-Blinding covers only prompts OpenClaw renders, not a CLI's own instructions or a plugin harness that writes its own. A child can still learn its model from tools such as `session_status`, and provider-specific guidance or tool schemas can hint at a model family.
+Blinding covers only prompts OpenClaw writes, not a CLI's own instructions or a plugin harness that writes its own. A child can still learn its model from tools such as `session_status`, and tool schemas can hint at a model family.
 
 ```typescript
 if (!api.runtime.capabilities?.includes("native-subagent-blind-v1")) {
@@ -130,13 +130,12 @@ const child = await native.spawn({
 | `outputSchema`     | Optional. Enforced on collection; a spawn `outputSchema` cannot replace it and a tool hook cannot remove it.                                           |
 
 The example denies file reads as well as writes. A read-only reviewer should deny
-**every** write-capable tool it could inherit, including plugin tools. An empty
-deny list grants nothing. A profile is not a sandbox for in-process plugin code.
+**every** write-capable tool it could inherit, including plugin tools. A profile
+is not a sandbox for in-process plugin code.
 
-The instructions file is read once at registration; reload the plugin to pick up
-edits. Each child run records `subagentProfile` with `pluginId`, `id`,
-`instructionsFile`, and the hex SHA-256 `instructionsSha256`. The model-facing
-`sessions_spawn` tool does not accept `profile`.
+Reload the plugin to pick up edits to the instructions file. Each child run
+records `subagentProfile` with `pluginId`, `id`, `instructionsFile`, and the hex
+SHA-256 `instructionsSha256`. The `sessions_spawn` tool does not accept `profile`.
 
 ## Recover plugin-owned native children
 
@@ -151,10 +150,9 @@ has status `done`, `failed`, `killed`, or `timeout`; otherwise the status is
 `queued`, `running`, `interrupted`, or `terminal`. `terminal` is not a result; use
 `collect` for result and error data.
 
-Only children spawned through this facade by the same plugin, requester, and
-parent session are returned. Listing requires the `agents_wait` tool policy. If
-the runtime config changes during the call, listing rejects with a
-policy-changed error; retry from the still-active invocation.
+Only children spawned by the same plugin, requester, and parent session are
+returned. Listing requires the `agents_wait` tool policy. If the config changes
+during the call, listing rejects with a policy-changed error; retry.
 
 ## Command-scoped native children
 
@@ -201,27 +199,23 @@ Who is eligible:
   [channel identity link](/concepts/user-model#channel-identity-links) to a person
   whose current role grants `operator.admin`, and must pass the channel's command
   authorization. Others see `undefined` even when the channel lets them run the
-  command. Every native call rechecks the link and role.
-- A native slash surface that targets a different `CommandTargetSessionKey` than
-  the current dispatch session gets no capability.
+  command.
+- A native slash command that targets a session other than the current one gets no
+  capability.
 
-The facade expires when the command settles, and `/stop` aborts in-flight calls.
-Accepted children keep running; store their IDs and collect in a later eligible
-invocation for the same parent session. After a reset, old children return
-`not_owner`. Children inherit the requester's tool limits.
+The capability expires when the command settles, and `/stop` aborts in-flight
+calls. Accepted children keep running; store their IDs and collect in a later
+eligible invocation for the same parent session. After a reset, old children
+return `not_owner`. Children inherit the requester's tool limits.
 
-Acceptance and completed collection results may include
-`selection: { requested, resolved?, observed? }`. `requested` lists explicit spawn
-controls, `resolved` comes from the child's session controls, and `observed` is
-present only with independent execution evidence. These receipts do not prove that
-a provider honored a control.
+Results may include `selection: { requested, resolved?, observed? }`: the controls
+you asked for, the child's session settings, and, only with independent evidence,
+what ran. This does not prove that a provider honored a control.
 
 ## Requester-admitted scheduled commands
 
 An eligible external command can request bounded, unattended command turns with
-optional `ctx.runtimeContext?.scheduledTurns`. Registration, services, and
-retained references cannot create these schedules. Declare both manifest
-contracts:
+optional `ctx.runtimeContext?.scheduledTurns`. Declare both manifest contracts:
 
 ```json
 {
@@ -272,45 +266,37 @@ return {
 Limits: 4 schedules per invocation, 8 active schedules per plugin and parent
 session, and 256 tool names in the requester's stored tool surface.
 
-**Attempts.** Each launched run spends an attempt, even if authorization later
-fails or the run is interrupted. Queued or deferred runs do not, and restarts
-never refund attempts. A schedule is retired when it launches its last attempt,
-passes its deadline, or finds no matching plugin after a restart. A retired
-schedule never runs again and stays visible for inspection. Cron management can
-disable or remove a schedule but cannot edit, re-arm, or force-run it.
+**Attempts.** Each launched run spends an attempt, even if it is refused or
+interrupted. Queued or deferred runs do not. A schedule ends when it launches its
+last attempt, passes its deadline, or finds no matching plugin after a restart. An
+ended schedule never runs again and stays visible. Cron management can disable or
+remove a schedule but cannot edit, re-arm, or force-run it.
 
-**Authority.** Each run restores the original requester and rechecks operator,
-provider-account, session, plugin, and tool authority. Reset, deletion,
-revocation, expired budgets, and unloaded plugins stop the run. Scheduled
-invocations can spawn and collect native children but cannot create further
-schedules; direct command `llm.complete` and `continueAgent` are refused. Output
-is recorded only in the original parent transcript, with no channel
-announcement.
+**Permission.** Each run acts as the original requester and rechecks that person's
+access. Reset, deletion, revocation, and unloaded plugins stop the run. Scheduled
+runs can spawn and collect native children but cannot create further schedules;
+direct command `llm.complete` and `continueAgent` are refused. Output is recorded
+only in the original parent transcript, with no channel announcement.
 
-**Reload and restart.** Reloading the plugin in process refuses the next
-occurrence, spends one attempt, and retires the schedule. Hosts that advertise
-`command-scheduled-turns-restart-v1` keep accepted schedules across a Gateway
-restart, with their deadline, `maxRuns`, and spent attempts. Check the result's
-`survivesRestart`: when true, do not re-enroll; when false or absent, re-enroll
-from a later eligible command.
+**Reload and restart.** Reloading the plugin ends the schedule at its next run.
+Hosts that advertise `command-scheduled-turns-restart-v1` keep accepted schedules
+across a Gateway restart. Check the result's `survivesRestart`: when true, do not
+re-enroll; when false or absent, re-enroll from a later eligible command.
 
 A schedule resumes only if the loaded plugin has the same ID, source, root,
-version, and code, and still registers the target command. Otherwise it retires
-without spending an attempt, and restoring the plugin does not revive it. An
-occurrence that may have started before the restart is not replayed. For bundled
-plugins, upgrading, downgrading, or rebuilding OpenClaw ends schedules. A Gateway
-run from source, or a bundled plugin loaded from a source checkout or override
-directory, reports `survivesRestart: false`.
+version, and code, and still registers the target command. A run that may have
+started before the restart is not replayed. For bundled plugins, upgrading,
+downgrading, or rebuilding OpenClaw ends schedules. A Gateway run from source, or
+a bundled plugin loaded from a source checkout or override directory, reports
+`survivesRestart: false`.
 
 ## Background work namespaces
 
 <AccordionGroup>
   <Accordion title="api.runtime.hooks">
-    Dispatch isolated agent turns for untrusted external-content triggers, such
-    as an email watcher. Hook dispatch wraps external content, runs one turn at a
-    time per session, and reports completion through the Gateway. Plugin turns
-    share the cron concurrency limit; when HTTP hooks are enabled, one slot is
-    reserved for HTTP work.
+    Dispatch isolated agent turns for untrusted external content, such as an email
+    watcher. OpenClaw wraps the content and runs one turn at a time per session.
+    Plugin turns share the cron concurrency limit.
 
     ```typescript
     const result = await api.runtime.hooks.dispatchHookAgentTurn({
@@ -359,11 +345,11 @@ directory, reports `survivesRestart: false`.
 
     Without `model`, the agent's configured default model and credentials are
     used. Calls require a running Gateway and a runtime that supports tool-free
-    isolated inference. They use the [subagent queue](/concepts/queue#background-work)
-    at background priority and share `agents.defaults.subagents.maxConcurrent`
-    across plugins and workspaces. Request-scoped calls keep the caller's operator
-    scopes and agent access, and completions started inside an operator tool call
-    are cancelled when that call ends.
+    isolated inference. They run at background priority in the
+    [subagent queue](/concepts/queue#background-work) and share
+    `agents.defaults.subagents.maxConcurrent`. Request-scoped calls keep the
+    caller's operator scopes and agent access, and completions started inside an
+    operator tool call are cancelled when that call ends.
 
     Use `run(...)` when you need a session or an agent tool surface:
 
@@ -435,8 +421,13 @@ directory, reports `survivesRestart: false`.
     `lifecycleRevision` from `api.runtime.agent.session.getSessionEntryAsync(...)`;
     pass `null` when the revision is absent. Both must match the current session.
     Missing sessions and sessions owned by another plugin return `null`.
-    The lookup includes finished executions retained after a Gateway restart;
-    older records return `generation` `0`. The result grants no authority.
+    Older records return `generation` `0`.
+
+    **Reading.** With Gateway roles enabled, a local plugin's background
+    `getSessionMessages(...)` calls can read background sessions created by that same
+    plugin. This does not grant access to people's chats or other plugins'
+    sessions. Calls inside a Gateway request keep the requester's session
+    permissions. Bundled and trusted official plugins keep their existing access.
 
     **Input receipts.** `getSessionMessages({ sessionKey, limit, inputRunIds })`
     also returns `inputReceipts` for 1–50 unique run IDs in the current session
@@ -453,26 +444,24 @@ directory, reports `survivesRestart: false`.
 ## Native harness continuation retry settings
 
 `AgentHarnessHostCapabilities.prepareContinuationRetryCount?.({ cwd })` returns
-the host's continuation retry count for a **Gateway-local** execution directory.
-Call it after permission and workspace resolution, before tools or inference. Do
-not pass a remote or container path.
-
-The host reads `retry.provider.maxRetries` once; an explicit value overrides the
-harness result's `providerRetryMaxRetries`. A later call with a different `cwd`
-throws. Native request retries, delays, and timeouts stay with the harness.
+the host's continuation retry count for a **Gateway-local** execution directory,
+never a remote or container path. Call it after permission and workspace
+resolution, before tools or inference. An explicit `retry.provider.maxRetries`
+overrides the harness result's `providerRetryMaxRetries`. A later call with a
+different `cwd` throws. Native request retries, delays, and timeouts stay with the
+harness.
 
 ## Native harness completion delivery
 
 Bundled harnesses use `openclaw/plugin-sdk/agent-harness-completion` to deliver
 native child results to the requester:
 
-1. Before publishing the parent registration or starting child work, await
-   `captureAgentHarnessCompletionCustody(scope)`. It rejects revoked or replaced
-   requesters.
+1. Before starting child work, await `captureAgentHarnessCompletionCustody(scope)`.
+   It rejects revoked or replaced requesters.
 2. Call `registerAgentHarnessCompletion` once per native assignment. The handle's
-   `complete`, `consume`, and `release` handle deduplication and retries (six
-   retry delays); `waitForDelivery` waits for an accepted attempt, and
-   `isConsumed` and `isRetiring` report state.
+   `complete`, `consume`, and `release` handle deduplication and retries;
+   `waitForDelivery` waits for an accepted attempt, and `isConsumed` and
+   `isRetiring` report state.
 3. For each assignment, call `retain()` on the custody and pass that hold as
    `completionCustody` for delivery and
    `createAgentHarnessCompletionEventSink(...)`. Bind `isSourceCurrent` to the
@@ -480,7 +469,7 @@ native child results to the requester:
 4. The delivery callback calls `deliverAgentHarnessCompletion` with a host-issued
    `AgentHarnessCompletionScope`, the custody, and an
    `isSourceSessionAdmissionAllowed` callback bound to the assignment and its
-   current parent. Registration alone grants no authority.
+   current parent.
 5. After saving the terminal result and settling the first handoff, call
    `completionCustody.settleExecution()` before delivery retries. This permanently
    ends execution.

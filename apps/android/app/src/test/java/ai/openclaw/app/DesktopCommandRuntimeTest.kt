@@ -31,8 +31,8 @@ class DesktopCommandRuntimeTest {
         runtime.chat.prepareMainSessionKey("agent:main:main")
         ReflectionHelpers.getField<MutableStateFlow<String>>(runtime.chat, "_sessionKey").value = "main"
         ReflectionHelpers.setField(runtime, "operatorConnected", true)
-        val page = NodeRuntime.GatewayControlPage(baseUrl = "http://127.0.0.1:19031", tlsFingerprintSha256 = null)
-        ReflectionHelpers.getField<MutableStateFlow<NodeRuntime.GatewayControlPage?>>(runtime, "_gatewayControlPage").value = page
+        val page = GatewayControlPage(baseUrl = "http://127.0.0.1:19031", tlsFingerprintSha256 = null)
+        ReflectionHelpers.getField<MutableStateFlow<GatewayControlPage?>>(runtime, "_gatewayControlPage").value = page
 
         fun event(
           open: Boolean,
@@ -47,7 +47,7 @@ class DesktopCommandRuntimeTest {
           )
         }
         event(true)
-        val received = mutableListOf<NodeRuntime.DesktopCommandPresentation>()
+        val received = mutableListOf<DesktopCommandPresentation>()
         val collector = launch(start = CoroutineStart.UNDISPATCHED) { runtime.desktopCommands.collect { received += it } }
         try {
           runCurrent()

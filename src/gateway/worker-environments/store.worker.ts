@@ -12,6 +12,8 @@ import type {
   WorkerOperationHandlers,
 } from "../../state/worker-operation-registry.js";
 import type { LegacyOpenClawIdMemberRoleImport } from "../openclaw-id/member-source-role-import.js";
+import { applyGuestTicketCommand, sweepGuestTickets } from "./guest-ticket-store.worker.js";
+import type { GuestTicketCommand } from "./guest-ticket.js";
 import { importLegacyEnvironmentMemberSources } from "./member-source-role-import.worker.js";
 import { readWorkerPlacementsInDatabase } from "./placement-row-codec.js";
 import { createWorkerEnvironmentCommitAdmission } from "./store-commit-authority.js";
@@ -26,14 +28,19 @@ import type {
 } from "./store.types.js";
 import { pruneTerminalWorkerEnvironments } from "./terminal-environment-retention.js";
 
-type Method = keyof WorkerEnvironmentMutationMethods | "initialize" | "importLegacyMemberSources";
+type AdditionalInputs = {
+  importLegacyMemberSources: LegacyOpenClawIdMemberRoleImport;
+  guestTicket: GuestTicketCommand;
+  sweepGuestTickets: { beforeSequence?: number };
+};
+type Method = keyof WorkerEnvironmentMutationMethods | "initialize" | keyof AdditionalInputs;
 type Input<Name extends Method> = {
   nowMs?: number;
   publicationIncarnation: string;
 } & (Name extends keyof WorkerEnvironmentMutationMethods
   ? { input: WorkerEnvironmentMutationInput<Name> }
-  : Name extends "importLegacyMemberSources"
-    ? { input: LegacyOpenClawIdMemberRoleImport }
+  : Name extends keyof AdditionalInputs
+    ? { input: AdditionalInputs[Name] }
     : unknown);
 type MutationContext = {
   db: OpenClawStateDatabase["db"];
@@ -112,6 +119,12 @@ function environmentMutation<Name extends EnvironmentMethod, Result>(
 }
 
 export const workerEnvironmentOperations = {
+  "workerEnvironments.sweepGuestTickets": mutation("sweepGuestTickets", ({ input }, { db, now }) =>
+    sweepGuestTickets(db, now(), input.beforeSequence),
+  ),
+  "workerEnvironments.guestTicket": mutation("guestTicket", ({ input }, { db, now }) =>
+    applyGuestTicketCommand(db, now(), input),
+  ),
   "workerEnvironments.importLegacyMemberSources": mutation(
     "importLegacyMemberSources",
     ({ input }, { db, touch }) => importLegacyEnvironmentMemberSources(db, input, touch),

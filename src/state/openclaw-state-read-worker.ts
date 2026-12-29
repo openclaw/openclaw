@@ -1,6 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { stat } from "node:fs/promises";
+import { WorkerTaskQueueAbortError } from "@openclaw/worker-runtime";
 import { getDatabaseProcessRole } from "../infra/database-engine/admission-scope.js";
+import { createQueuedDiagnosticPhaseEmitter } from "../infra/diagnostic-events.js";
+import { getActiveDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
+import { capturePostgresTrace } from "../infra/diagnostic-trace-propagation.js";
 import { getPostgresPool } from "../infra/postgres-sync/pool.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { captureRuntimeWorkerSource } from "../infra/runtime-worker-generation.js";
@@ -290,6 +294,9 @@ class StateReadTransport {
     checkSnapshotRequirement?: true,
   ) {
     const { onChunk, onChunkAsync } = this;
+    const trace = getActiveDiagnosticTraceContext();
+    const emitPhase = trace ? createQueuedDiagnosticPhaseEmitter() : undefined;
+    const postgresTrace = trace && emitPhase ? capturePostgresTrace(trace) : undefined;
     let releaseAdmission: (() => void) | undefined;
     const cleanup = { retire: true };
     try {
@@ -303,6 +310,7 @@ class StateReadTransport {
         getPostgresPool();
       }
       const request: OpenClawStateReadRequest = {
+        ...(postgresTrace ? { postgresTrace } : {}),
         context: {
           databaseEngineSelection: context.databaseEngineSelection,
           environment: { ...context.environment },
@@ -411,15 +419,40 @@ class StateReadTransport {
         let outcome: OpenClawStateReadOutcome;
         try {
           const reply = await task.result;
-          cleanup.retire =
-            (retireAfterRead && !releaseInPlace) || Boolean(reply.nativeCleanupFailure);
+          const postgres = reply.postgres;
+          if (postgres) {
+            delete reply.postgres;
+          }
+          if (postgres && postgresTrace) {
+            const { startedAt, durationMs, ...batch } = postgres;
+            emitPhase?.(
+              {
+                name: "state.read",
+                startedAt,
+                endedAt: startedAt + durationMs,
+                durationMs,
+                details: { interval: true, outcome: reply.ok ? "ok" : "error" },
+              },
+              {
+                ...batch,
+                traceparent: postgresTrace.traceparent,
+                ...(!reply.ok ? { failed: true as const } : {}),
+              },
+            );
+          }
           outcome = decodeOpenClawStateReadReply(reply);
+          cleanup.retire =
+            (retireAfterRead && !releaseInPlace) ||
+            Boolean(reply.nativeCleanupFailure) ||
+            "error" in outcome;
         } catch (error) {
+          cleanup.retire = !(
+            error instanceof WorkerTaskQueueAbortError && error === authority.signal.reason
+          );
           outcome = { error };
         }
         releaseAdmission?.();
         releaseAdmission = undefined;
-        cleanup.retire ||= "error" in outcome;
         if (
           !("error" in outcome) &&
           (retireAfterRead || outcome.value.type === "source.snapshotRequired")

@@ -12,6 +12,7 @@ const KEPT_REASONS: Record<string, string> = {
     "kept while an update recovery is pending or an update run is unfinished",
   "unresolved-failed-update": "recovery source for a failed update that is not resolved",
   "awaiting-later-completed-update": "kept until a later successful update",
+  "chats-not-in-database": "it may be the only copy of these chats",
   "awaiting-later-verified-update": "kept until a later verified update",
   "incomplete-recovery-operation": "its Doctor backup was never confirmed complete",
   "archive-consumed-by-restore": "a restore used it",

@@ -338,20 +338,56 @@ it.each([
 );
 
 it.each(["veo3.1", "veo3.1_fast", "veo3"])(
-  "rejects square image requests for %s before egress but preserves HD portrait",
+  "rejects square image requests for %s before egress",
   async (model) => {
     const inputImages = [{ url: "https://example.com/frame.png" }];
-    mockSuccessfulTask();
     await expect(generateVideo({ model, inputImages, aspectRatio: "1:1" })).rejects.toThrow(
       "16:9 or 9:16",
     );
     expect(postJsonRequestMock).not.toHaveBeenCalled();
-    await generateVideo({ model, inputImages, size: "1080:1920" });
-    expect(requireFirstPostJsonRecordRequest(postJsonRequestMock, "Runway").body).toMatchObject({
-      ratio: "1080:1920",
-    });
   },
 );
+
+it.each([
+  ["veo3.1", "imageToVideo", { size: "1080x1920" }, "1080:1920"],
+  ["veo3.1_fast", "imageToVideo", { size: "1920x1080" }, "1920:1080"],
+  ["veo3.1", "imageToVideo", { aspectRatio: "9:16" }, "720:1280"],
+  ["veo3.1", "generate", { size: "1920x1080" }, "1920:1080"],
+  ["veo3.1_fast", "generate", { size: "1080x1920" }, "1080:1920"],
+  ["gen4.5", "generate", { size: "1920x1080" }, "1280:720"],
+] as const)("submits %s %s with %o as %s", async (model, mode, geometry, ratio) => {
+  mockSuccessfulTask();
+  await generateVideoRuntime(
+    {
+      cfg: {},
+      prompt,
+      modelOverride: `runway/${model}`,
+      ...geometry,
+      ...(mode === "imageToVideo"
+        ? { inputImages: [{ url: "https://example.com/frame.png" }] }
+        : {}),
+    },
+    { getProvider: () => provider, listProviders: () => [provider] },
+  );
+  expect(requireFirstPostJsonRecordRequest(postJsonRequestMock, "Runway").body).toMatchObject({
+    ratio,
+  });
+});
+
+it.each([
+  ["veo3", "1920x1080"],
+  ["veo3.1", "3840x2160"],
+] as const)("reports the portrait size sent for %s %s with 9:16", async (model, size) => {
+  mockSuccessfulTask();
+  const result = await generateVideoRuntime(
+    { cfg: {}, prompt, modelOverride: `runway/${model}`, size, aspectRatio: "9:16" },
+    { getProvider: () => provider, listProviders: () => [provider] },
+  );
+  expect(requireFirstPostJsonRecordRequest(postJsonRequestMock, "Runway").body).toMatchObject({
+    ratio: "1080:1920",
+  });
+  expect(result.normalization?.size).toEqual({ requested: size, applied: "1080x1920" });
+});
 
 it.each([3, 5, 7, 9, 4.5])(
   "rejects unsupported Veo duration %s before egress",
@@ -426,6 +462,73 @@ it.each([
   expect(pollProviderOperationJsonMock).not.toHaveBeenCalled();
 });
 
+it("returns the hosted video above the configured media cap", async () => {
+  mockSuccessfulTask([], response("too-large"));
+  await expect(
+    generateVideo({ cfg: { agents: { defaults: { mediaMaxMb: 0.000001 } } } }),
+  ).resolves.toMatchObject({ videos: [{ url: outputUrl }] });
+});
+
+it.each([
+  ["stalls", 30_000, "response body stalled for 30000ms"],
+  ["disconnects", 0, "terminated"],
+  ["times out", 1_000, "timed out after 1000ms"],
+] as const)("retains the task ID when the output body %s", async (mode, waitMs, diagnostic) => {
+  vi.useFakeTimers();
+  const cancel = vi.fn();
+  const disconnected = new TypeError("terminated", { cause: new Error("other side closed") });
+  let sentChunk = false;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (!sentChunk) {
+        controller.enqueue(new TextEncoder().encode("partial-video"));
+        sentChunk = true;
+      } else if (mode === "disconnects") {
+        controller.error(disconnected);
+      }
+    },
+    cancel,
+  });
+  try {
+    mockSuccessfulTask([], new Response(body, { headers: { "content-type": "video/mp4" } }));
+    const generated = generateVideo({
+      model: "aleph2",
+      inputVideos: [{ url: "https://example.com/input.mp4" }],
+      timeoutMs: mode === "times out" ? waitMs : undefined,
+    });
+    const outcome = expect(generated).rejects.toMatchObject({
+      message: expect.stringContaining(diagnostic),
+    });
+    await Promise.all([outcome, vi.advanceTimersByTimeAsync(waitMs)]);
+    await expect(generated).rejects.toThrow("task-1");
+    if (mode === "disconnects") {
+      await expect(generated).rejects.toBe(disconnected);
+      await expect(generated).rejects.toThrow(/runway API.*download its output/);
+    }
+    expect(body.locked).toBe(false);
+    expect(cancel).toHaveBeenCalledTimes(mode === "disconnects" ? 0 : 1);
+    expect(postJsonRequestMock).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("preserves request timeout errors after a completed task", async () => {
+  vi.useFakeTimers();
+  try {
+    const timeout = Object.assign(new Error("request timed out"), { name: "TimeoutError" });
+    mockTaskResponse({ status: "SUCCEEDED", output: [outputUrl] });
+    fetchWithTimeoutMock.mockRejectedValue(timeout);
+    const outcome = expect(generateVideo()).rejects.toBe(timeout);
+    await Promise.all([outcome, vi.runAllTimersAsync()]);
+    expect(timeout.message).toContain("request timed out");
+    expect(timeout.message).toContain("task-1");
+    expect(postJsonRequestMock).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 type FailureSetup = () => ReturnType<typeof mockSubmission>;
 const failures: Record<string, [Request, FailureSetup?] | FailureSetup> = {
   "durationSeconds must be a positive duration": [{ durationSeconds: 0.4 }],
@@ -452,10 +555,6 @@ const failures: Record<string, [Request, FailureSetup?] | FailureSetup> = {
     mockTaskResponse({ status: "SUCCEEDED", output: outputUrl }),
   "Runway generated video download: malformed video response": () =>
     mockSuccessfulTask([], response("")),
-  "Runway generated video download exceeds 1 bytes": [
-    { cfg: { agents: { defaults: { mediaMaxMb: 0.000001 } } } },
-    () => mockSuccessfulTask([], response("too-large")),
-  ],
 };
 it.each(Object.entries(failures))("rejects: %s", async (error, testCase) => {
   const [request, setup]: [Request, FailureSetup?] =

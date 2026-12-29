@@ -259,11 +259,13 @@ export function createThemeCatalog(
         !snapshot.themes.some((entry) => entry.id === id);
       try {
         const key = settingsKeyForGateway(ownerScope) + ":palette";
-        if (theme) {
+        const profileId = id.startsWith("user/") ? ownerProfile : undefined;
+        if (theme && (!id.startsWith("user/") || profileId)) {
           localStorage.setItem(
             key,
-            JSON.stringify({ theme: id, fixedMode: theme.mode, ...theme.palette }, [
+            JSON.stringify({ theme: id, profileId, fixedMode: theme.mode, ...theme.palette }, [
               "theme",
+              "profileId",
               "fixedMode",
               "light",
               "dark",

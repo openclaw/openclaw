@@ -177,7 +177,7 @@ export function createSessionTranscriptTurnKernel(
             }
           }
           if (!sessionTurnPredicateMatches(transactionDb, resolved, append.predicate)) {
-            predicateSkipped = true;
+            predicateSkipped ||= append.predicate?.kind !== "message-unsaved";
             continue;
           }
           const appended = appendTranscriptMessageInTransaction(

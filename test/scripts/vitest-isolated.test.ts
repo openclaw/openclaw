@@ -510,6 +510,7 @@ NODE_PATH='${source.root}/node_modules'
 function lifecycle(
   options: {
     exit?: number;
+    startArgs?: string[];
     failure?: "create" | "verify" | "start" | "remove" | "ownership";
     unjoined?: Error;
   } = {},
@@ -521,7 +522,8 @@ function lifecycle(
   const result = (code = 0, stdout = "") => ({ code, stdout });
   const command: IsolatedPodmanCommand = async (args) => {
     calls.push(args);
-    switch (args[0] === "container" ? `container ${args[1]}` : args[0]) {
+    const [verb, noun] = args[0] === "--storage-opt" ? args.slice(2) : args;
+    switch (verb === "container" ? `container ${noun}` : verb) {
       case "container exists":
         return result(present ? 0 : 1);
       case "create":
@@ -562,6 +564,7 @@ function lifecycle(
       command,
       name,
       createArgs: ["create"],
+      startArgs: options.startArgs,
       onAbsent,
       verify: () => {
         if (failure === "verify") {
@@ -580,6 +583,14 @@ describe("isolated container lifecycle", () => {
     expect(fixture.calls).toContainEqual(["wait", name]);
     expect(fixture.calls.at(-2)).toEqual(["rm", "--force", "--time", "5", name]);
     expect(fixture.calls.at(-1)).toEqual(["container", "exists", name]);
+  });
+  it("passes the storage flags to the start only", async () => {
+    const startArgs = ["--storage-opt", "overlay.mountopt=volatile"];
+    const fixture = lifecycle({ startArgs });
+    expect(await fixture.run()).toBe(0);
+    expect(fixture.calls.filter((args) => args.includes("--storage-opt"))).toEqual([
+      [...startArgs, "start", "--attach", name],
+    ]);
   });
   it("retains inputs after an unjoined Podman process despite container absence", async () => {
     const failure = new AggregateError(

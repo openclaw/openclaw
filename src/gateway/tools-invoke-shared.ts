@@ -17,6 +17,7 @@ import { resolveIngressWorkspaceOverrideForSessionRun } from "../agents/spawned-
 import { isKnownCoreToolId } from "../agents/tool-catalog.js";
 import { readToolExecutionRefusal } from "../agents/tool-effect-receipt.js";
 import { resolveStoredSessionPermissionPolicy } from "../agents/tool-fs-policy.js";
+import { hasToolActionSelector } from "../agents/tool-operation-identity.js";
 import {
   AUTOMATIONS_TOOL_NAME,
   isAutomationsToolName,
@@ -30,6 +31,7 @@ import {
 import { isMessageToolSendActionName } from "../channels/plugins/message-action-names.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { withSessionActorStorage } from "../config/sessions/session-actor-storage-acquisition.js";
+import { resolveSessionLimitSource } from "../config/sessions/session-entry-provenance.js";
 import { captureSessionEntryMetadataRead } from "../config/sessions/session-entry-source-authority.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -51,6 +53,7 @@ import {
   isAgentHarnessSessionStoreEntryProtected,
 } from "../sessions/agent-harness-session-key.js";
 import { normalizeSessionKeyPreservingOpaquePeerIds } from "../sessions/session-key-utils.js";
+import { readOperatorToolRunAuthority } from "./operator-invocation-authority.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "./operator-role-enforcement.js";
 import {
   authorizeGatewaySessionCreation,
@@ -285,7 +288,6 @@ async function invokeGatewayToolWithSignal(
 
   const knownCoreTool = isKnownCoreToolId(toolName);
 
-  const action = normalizeOptionalString(params.input.action);
   const argsRaw = params.input.args;
   const args =
     argsRaw && typeof argsRaw === "object" && !Array.isArray(argsRaw)
@@ -494,6 +496,15 @@ async function invokeGatewayToolWithSignal(
   );
   const sessionModel = resolveSessionModelRef(params.cfg, sessionEntry, selectedAgentId);
   const authProfileId = sessionEntry?.authProfileOverride;
+  const nativeSearch =
+    toolName === "web_search" &&
+    sessionEntry &&
+    sessionModel &&
+    (sessionModel.provider === "anthropic" || sessionModel.provider === "claude-cli")
+      ? await (
+          await import("../agents/cli-runner/native-web-search.js")
+        ).resolveCliWebSearch(params.cfg, selectedAgentId, sessionEntry, sessionModel)
+      : undefined;
   const { resolved, mcpUnavailable } = await resolveToolsWithInvocationMcp({
     toolName,
     knownCoreTool,
@@ -508,6 +519,11 @@ async function invokeGatewayToolWithSignal(
         modelProvider: sessionModel?.provider,
         modelId: sessionModel?.model,
         webSearchModelSelection: sessionModel && { ...sessionModel, authProfileId },
+        webSearchDisabled: sessionEntry?.toolOverrides?.webSearch === false ? true : undefined,
+        spawnedBy: nativeSearch ? resolveSessionLimitSource(sessionEntry).sessionKey : undefined,
+        nativeWebSearch: nativeSearch
+          ? () => ({ ...nativeSearch, operatorAuthority: readOperatorToolRunAuthority() })
+          : undefined,
         messageProvider: params.messageChannel,
         accountId: params.accountId,
         agentTo: params.agentTo,
@@ -560,18 +576,18 @@ async function invokeGatewayToolWithSignal(
     const toolCallId = idempotencyKey
       ? `${params.toolCallIdPrefix}-${conversationReadOrigin}-${idempotencyKey}`
       : `${params.toolCallIdPrefix}-${conversationReadOrigin}-${Date.now()}`;
-    const schemaObj = tool.parameters as { properties?: Record<string, unknown> } | null;
-    const toolArgs =
-      action &&
+    const action = normalizeOptionalString(params.input.action);
+    let toolArgs = args;
+    if (
       args.action === undefined &&
-      Boolean(
-        schemaObj &&
-        typeof schemaObj === "object" &&
-        schemaObj.properties &&
-        "action" in schemaObj.properties,
-      )
-        ? { ...args, action }
-        : args;
+      params.input.action !== undefined &&
+      hasToolActionSelector(tool.parameters, { requiredInBranch: !action })
+    ) {
+      if (!action) {
+        return failure(400, "invalid_request", "action must be a non-empty string");
+      }
+      toolArgs = { ...args, action };
+    }
     assertInvocationCurrent();
     if (readToolExecutionRefusal(tool.execute)?.pureGate === true) {
       const result = await executeAgentToolGate(tool, toolCallId, toolArgs, params.signal);

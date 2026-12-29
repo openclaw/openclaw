@@ -46,6 +46,7 @@ export type SqliteSessionTurnOptions = {
   assertCurrent?: () => void;
   acceptedResultGuard?: SessionTranscriptTurnPersistOptions["acceptedResultGuard"];
   atomicGroup?: boolean;
+  groupCommit?: true;
   keyFormat?: "agent-qualified";
   config?: OpenClawConfig;
   cwd?: string;
@@ -77,6 +78,7 @@ export type SessionTurnPlan = {
     | "assertCurrent"
     | "config"
     | "ownerSource"
+    | "groupCommit"
   > & {
     messages: Array<
       Omit<
@@ -111,5 +113,10 @@ export type SessionTurnCommitted = {
   projectionNeedsReconcile: boolean;
   custody?: SessionPendingInputWorkerReceipt;
   authority?: import("./session-pending-input-authority.js").SessionPendingInputAuthorityFacts;
+  publication?: SessionEntryReplacementPublication;
+};
+export type SessionTurnGroupCommitted = {
+  kind: "session-turn-group";
+  turns: Omit<SessionTurnCommitted, "publication">[];
   publication?: SessionEntryReplacementPublication;
 };

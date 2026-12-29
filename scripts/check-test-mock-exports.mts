@@ -210,7 +210,6 @@ function check(root: string, input: { argv: string[] } | { frozenSha: string }) 
         ...findings,
         { title: "Unused mock allowances", entries: delta.removed },
       ]);
-      return 0;
     }
     if (
       reportRatchetFailures(

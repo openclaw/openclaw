@@ -1306,7 +1306,6 @@ describe("CI changed Node test plan", () => {
           ) ?? [];
         for (const group of embeddedGroups) {
           const { job: ownerJob, group: owner } = canonicalOwner(full, group.shard_name);
-          expect(group.env).toEqual(owner.env);
           expect(group.env?.OPENCLAW_VITEST_NO_OUTPUT_TIMEOUT_MS).toBe("660000");
           for (const target of group.includePatterns ?? []) {
             expect(group.configs).toEqual([buildVitestRunPlans([target])[0]?.config]);
@@ -1400,11 +1399,11 @@ describe("CI changed Node test plan", () => {
           for (const group of job.groups) {
             const { job: ownerJob, group: owner } = canonicalOwner(full, group.shard_name);
             expectSameFields(group, owner, [
-              "env",
               "fallbackMaxWorkers",
               "minTotalMemoryBytes",
               "pretestBuildMode",
             ]);
+            // Selection can move a job's worker cap onto its groups. Compare the child environments.
             expectProjectedNodeTestResources(job, group, ownerJob, owner, envScratch);
             expect(job.runner).toBe(ownerJob.runner);
             expect(job.timeoutMinutes ?? 60).toBeLessThanOrEqual(ownerJob.timeoutMinutes ?? 60);

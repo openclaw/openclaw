@@ -1,9 +1,11 @@
 import type { ChatSteerResult } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { bindWorkerToolPreparation } from "../agents/harness/host-private-capabilities.js";
+import { MessageInjectionWithdrawnError } from "../auto-reply/reply/message-injection-authority.js";
 import {
   admitFollowupRunLifecycle,
   completeFollowupRunLifecycle,
 } from "../auto-reply/reply/queue/lifecycle.js";
+import { readAutomationDisplayState } from "../infra/agent-run-registry.automation.js";
 import { diagnosticLogger } from "../logging/diagnostic-runtime.js";
 import type {
   ReplySteerNowResult,
@@ -21,6 +23,7 @@ import type {
 } from "./session-controller.contracts.js";
 import {
   beginSessionControllerSourceInjection,
+  resolveSessionControllerInjectionSignal,
   notifySessionControllerInputSteering,
   retireSessionControllerInput,
 } from "./session-controller.mailbox-source.js";
@@ -31,6 +34,7 @@ import {
   finalizeReplyMessageInjectionAttempt,
 } from "./session-controller.message-injection.js";
 import {
+  getOperationBackendRunIds,
   getSessionControllerEntryForOperation,
   isCurrentSessionControllerOperation,
 } from "./session-controller.state.js";
@@ -120,11 +124,27 @@ async function beginSessionControllerInputSteer(
   if (!(await injection.admit())) {
     return undefined;
   }
+  // Withdrawal can win between admission and this continuation, before any dispatch.
+  if (params.input.injection?.withdrawal.signal.aborted && !params.input.abortSignal.aborted) {
+    injection.finish(false);
+    return undefined;
+  }
   const queueIdentity = params.options.queueIdentity ?? params.input.instance.id;
   let attempt: ReplyMessageInjectionAttempt;
+  // Only our own withdrawal is a decline. Caller and source errors must still propagate.
+  let withdrawal: MessageInjectionWithdrawnError | undefined;
+  const isWithdrawn = (error: unknown) =>
+    withdrawal !== undefined && error === withdrawal && !params.input.abortSignal.aborted;
   try {
     const assertInputCurrent = () => {
       params.input.abortSignal.throwIfAborted();
+      if (params.input.injection?.withdrawal.signal.aborted) {
+        withdrawal ??= new MessageInjectionWithdrawnError(
+          "Steering was withdrawn",
+          "source_cancelled",
+        );
+        throw withdrawal;
+      }
       params.input.sourceAdapter?.authority?.assertCurrent?.();
       params.options.abortSignal?.throwIfAborted();
     };
@@ -150,6 +170,10 @@ async function beginSessionControllerInputSteer(
     params.options.assertCurrent?.();
     attempt = await beginReplyMessageInjectionTarget(params.target, params.text, {
       ...params.options,
+      onInputSubmitted: () => {
+        injection.submitted();
+        params.options.onInputSubmitted?.();
+      },
       queueIdentity,
       get toolAuthorityOverlay() {
         return params.options.toolAuthorityOverlay;
@@ -157,9 +181,10 @@ async function beginSessionControllerInputSteer(
       get userTurnTranscriptRecorder() {
         return params.options.userTurnTranscriptRecorder;
       },
-      abortSignal: params.options.abortSignal
-        ? AbortSignal.any([params.input.abortSignal, params.options.abortSignal])
-        : params.input.abortSignal,
+      abortSignal: resolveSessionControllerInjectionSignal(
+        params.input,
+        params.options.abortSignal,
+      ),
       toolAuthorityPreparation: {
         ...prepared,
         authorityKind:
@@ -169,8 +194,22 @@ async function beginSessionControllerInputSteer(
     });
   } catch (error) {
     injection.finish(false);
+    if (isWithdrawn(error)) {
+      return undefined;
+    }
     throw error;
   }
+  // A preparation recheck can also report the withdrawal as a failed attempt.
+  const original = attempt;
+  attempt = {
+    ...original,
+    outcome: original.outcome.then(async (result) => {
+      if (result.status === "failed" && isWithdrawn(result.error) && !(await original.acceptance)) {
+        return { status: "rejected", reason: "injection_unavailable" } as const;
+      }
+      return result;
+    }),
+  };
   const acceptance = attempt.acceptance.then((accepted) => {
     injection.accepted(
       accepted,
@@ -244,10 +283,29 @@ function queuedSteerRejectionReason(
     case "source_reply_delivery_mode_mismatch":
     case "reply_expectation_mismatch":
     case "task_suggestion_delivery_mode_mismatch":
+    case "typed_input_mismatch":
       return "incompatible";
     default:
       return "unavailable";
   }
+}
+
+export function hasScheduledReplyOwner(operation: ReplyOperation | undefined): boolean {
+  if (operation && !operation.result) {
+    const claim = getSessionControllerEntryForOperation(operation).mailbox?.claim;
+    if (
+      claim?.operation === operation &&
+      claim.sources.some((source) => source.run.scheduledAutomation)
+    ) {
+      return true;
+    }
+    for (const id of getOperationBackendRunIds(operation) ?? []) {
+      if (readAutomationDisplayState(id) !== "ordinary") {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 export async function sendSessionControllerSteer(
@@ -289,11 +347,17 @@ export async function sendSessionControllerSteer(
   if (!steer) {
     return queued("unavailable");
   }
-  if (steer.timing === "after-tool" && steer.requestedAtSequence === undefined) {
+  if (
+    steer.timing === "after-tool" &&
+    steer.requestedAtSequence === undefined &&
+    !steer.waitsForAutomation?.()
+  ) {
     steer.requestedAtSequence = ++input.mailbox.nextSequence;
     if (!input.mailbox.owner.active) {
       input.mailbox.wake();
     }
+    input.steerOutcome = undefined;
+    notifySessionControllerInputSteering(input);
   }
   const active = input.mailbox.owner.active;
   const target = captureReplyMessageInjectionTarget(active);
@@ -365,7 +429,11 @@ function resolvePendingSteerControl(input: SessionControllerInput) {
 export function readSessionControllerSteerNow(
   input: SessionControllerInput,
 ): ReplySteerNowState | undefined {
-  if (input.steer?.requestedAtSequence !== undefined && input.phase === "waiting" && !input.claim) {
+  if (
+    input.steer?.requestedAtSequence !== undefined &&
+    (input.phase === "waiting" || input.phase === "injecting") &&
+    !input.claim
+  ) {
     return { status: "blocked", tools: [] };
   }
   const selected = resolvePendingSteerControl(input);

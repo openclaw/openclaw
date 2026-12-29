@@ -6,7 +6,7 @@ import type { SqliteBackedMatrixSyncStore } from "../client/file-sync-store.js";
 import type { MatrixSyncState } from "../sync-state.js";
 
 const MATRIX_SYNC_QUIESCE_TIMEOUT_MS = 5_000;
-const MATRIX_JS_SDK_SYNC_VERSION = "44.0.0";
+const MATRIX_JS_SDK_SYNC_VERSION = "45.4.0";
 const matrixJsSdkPackage = createRequire(import.meta.url)("matrix-js-sdk/package.json") as {
   version?: unknown;
 };

@@ -81,13 +81,13 @@ it("cancels the unread response body when a generated-video MIME type is rejecte
   expect(canceled).toHaveBeenCalledOnce();
 });
 
-it("rejects generated video downloads that exceed the configured media cap", async () => {
+it("returns the hosted video above the configured media cap", async () => {
   await expect(
     completeVideo(
       { cfg: { agents: { defaults: { mediaMaxMb: 0.000001 } } } },
       videoResponse("too-large"),
     ),
-  ).rejects.toThrow(`${downloadLabel} exceeds 1 bytes`);
+  ).resolves.toMatchObject({ videos: [{ url: videoUrl }] });
 });
 
 it("shares one monotonic deadline across download headers and body", async () => {

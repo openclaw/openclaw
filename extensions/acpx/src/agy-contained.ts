@@ -2,8 +2,10 @@ import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { AgentHarnessPreflightError } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { resolveRuntimeWorkerEnv } from "openclaw/plugin-sdk/process-runtime";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import type { AcpRuntimeHandle, AcpRuntimeStatus } from "../runtime-api.js";
 import { readAcpSelectOption } from "./harness-config-option.js";
@@ -56,6 +58,8 @@ export function buildAgyContainedToolGuidance(hasOpenClawTools: boolean): string
 
 function buildAgyContainedHooks(denyScriptPath: string): string {
   const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
+  const { BUN_BE_BUN } = resolveRuntimeWorkerEnv(pathToFileURL(denyScriptPath), {});
+  const prefix = BUN_BE_BUN ? `BUN_BE_BUN=${BUN_BE_BUN} ` : "";
   return `${JSON.stringify({
     "openclaw-contained": {
       PreToolUse: [
@@ -64,7 +68,7 @@ function buildAgyContainedHooks(denyScriptPath: string): string {
           hooks: [
             {
               type: "command",
-              command: `${quote(process.execPath)} ${quote(denyScriptPath)}`,
+              command: `${prefix}${quote(process.execPath)} ${quote(denyScriptPath)}`,
               timeout: 10,
             },
           ],
@@ -74,9 +78,10 @@ function buildAgyContainedHooks(denyScriptPath: string): string {
   })}\n`;
 }
 
-function containmentError(detail: string): AgentHarnessPreflightError {
+function containmentError(detail: string, scope?: "harness"): AgentHarnessPreflightError {
   const message = `Google Antigravity could not start a contained session for this restricted turn: ${detail}`;
   return new AgentHarnessPreflightError(message, {
+    scope,
     desktopMessage: message,
     userMessage:
       "Google Antigravity could not start for this conversation. Please ask the operator to check the Gateway setup.",
@@ -236,6 +241,7 @@ export async function prepareAgyContainedLaunch(params: {
   if (!isNativeAgyLaunch(params.command)) {
     throw containmentError(
       "it needs the Antigravity CLI launch (`agy acp`), not a configured antigravity command.",
+      "harness",
     );
   }
   const [cli = ""] = params.command;

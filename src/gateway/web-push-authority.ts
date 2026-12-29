@@ -10,7 +10,11 @@ import {
   resolveEffectiveWebPushPreferences,
 } from "../infra/push-web-preferences.js";
 import type { WebPushEventBindings } from "../infra/push-web-store.js";
-import { withBoundWebPushSubscriptions, type BoundWebPushSubscription } from "../infra/push-web.js";
+import {
+  prepareWebPushNotificationSender,
+  withBoundWebPushSubscriptions,
+  type BoundWebPushSubscription,
+} from "../infra/push-web.js";
 import { roleScopesAllow } from "../shared/operator-scope-compat.js";
 import { getUserPreferenceValues } from "../state/user-preferences.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
@@ -20,7 +24,7 @@ import {
 } from "./notification-authority.js";
 import { prepareDeviceTokenBindingLookup } from "./openclaw-id/device-token-binding.js";
 import {
-  admitRecordedOpenClawIdGrantPrincipal,
+  admitRecordedOpenClawIdPrincipal,
   openclawIdSubjectRolePolicy,
   prepareOpenClawIdTunnelPrincipalLookup,
   type OpenClawIdTunnelPrincipal,
@@ -72,7 +76,8 @@ export function currentPushDevice(
   let principal: OpenClawIdTunnelPrincipal | undefined;
   let tokenScopes: readonly string[] | undefined;
   if (binding.openclawIdPrincipal) {
-    principal = admitRecordedOpenClawIdGrantPrincipal(binding.openclawIdPrincipal);
+    principal =
+      admitRecordedOpenClawIdPrincipal(binding.openclawIdPrincipal, "device") ?? undefined;
     if (!principal) {
       return undefined;
     }
@@ -173,6 +178,20 @@ export function listCurrentWebPushTargets(
       },
     ];
   });
+}
+
+export async function sendWebPushTest(
+  getRuntimeConfig: () => OpenClawConfig,
+  payload: { title: string; body: string },
+) {
+  const send = await prepareWebPushNotificationSender();
+  const results = await withCurrentWebPushAuthority({ getRuntimeConfig }, (authority) => {
+    const subscriptions = listCurrentWebPushTargets({ ...authority, requiredScopes: [] }).map(
+      (target) => target.subscription,
+    );
+    return { start: () => send({ subscriptions, payload }) };
+  });
+  return results ?? [];
 }
 
 export async function withCurrentWebPushAuthority<T>(
@@ -357,7 +376,11 @@ export function pushDeviceClient(
   const version = `${platform}-push`;
   return {
     preparedSessionProfile: target.profile,
-    ...(target.principal ? { internal: { openclawIdPrincipal: target.principal } } : {}),
+    ...(target.principal
+      ? {
+          internal: { openclawIdPrincipal: target.principal, verifiedPushRecipient: true as const },
+        }
+      : {}),
     connect: {
       minProtocol: 1,
       maxProtocol: 1,

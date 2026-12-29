@@ -14,15 +14,14 @@ export function writeOpenAiResponsesSse(
   );
 }
 
-export function writeOpenAiResponsesText(
-  response: ServerResponse,
-  params: {
-    text: string;
-    messageId: string;
-    responseId: string;
-    usage?: { input_tokens: number; output_tokens: number; total_tokens: number };
-  },
-): void {
+type OpenAiResponsesText = {
+  text: string;
+  messageId: string;
+  responseId: string;
+  usage?: { input_tokens: number; output_tokens: number; total_tokens: number };
+};
+
+export function createOpenAiResponsesTextEvents(params: OpenAiResponsesText) {
   const { text } = params;
   const message = {
     type: "message",
@@ -31,7 +30,7 @@ export function writeOpenAiResponsesText(
     status: "completed",
     content: [{ type: "output_text", text, annotations: [] }],
   };
-  const events = [
+  return [
     {
       type: "response.output_item.added",
       output_index: 0,
@@ -62,7 +61,13 @@ export function writeOpenAiResponsesText(
       },
     },
   ];
-  writeOpenAiResponsesSse(response, events);
+}
+
+export function writeOpenAiResponsesText(
+  response: ServerResponse,
+  params: OpenAiResponsesText,
+): void {
+  writeOpenAiResponsesSse(response, createOpenAiResponsesTextEvents(params));
 }
 
 export function isCompletionCheckRequest(body: string): boolean {

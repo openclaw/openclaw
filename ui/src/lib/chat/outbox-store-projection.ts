@@ -339,6 +339,11 @@ function summarizeStoredChatOutboxes(
   }
   const attentionCount = (scopeKey: string) => idsByScope.get(scopeKey)?.attention.size ?? 0;
   const total = [...idsByScope.values()].reduce((count, ids) => count + ids.all.size, 0);
+  const markedSessionKeys = new Set(
+    [...scopes]
+      .filter(([scopeKey]) => drafts.get(scopeKey)?.active || attentionCount(scopeKey) > 0)
+      .map(([, scope]) => scope.sessionKey),
+  );
   // The sidebar asks once per row on every projection; resolve each key once per summary.
   // Lifetime: this summary's. It fills only past the no-draft/no-attention shortcuts below,
   // holds at most the session keys the sidebar asked about since the last outbox, draft or
@@ -348,7 +353,10 @@ function summarizeStoredChatOutboxes(
   const sessionScopeKey = (sessionKey: string) => {
     let scopeKey = scopeKeys.get(sessionKey);
     if (scopeKey === undefined) {
-      scopeKey = storedChatOutboxScopeKey(resolveStoredUiConversationIdentity(state, sessionKey));
+      const identity = resolveStoredUiConversationIdentity(state, sessionKey);
+      scopeKey = markedSessionKeys.has(identity.sessionKey)
+        ? storedChatOutboxScopeKey(identity)
+        : "";
       scopeKeys.set(sessionKey, scopeKey);
     }
     return scopeKey;

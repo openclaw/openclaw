@@ -1,11 +1,14 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
+import { collectConfigRuntimeEnvVars } from "../config/config-env-values.js";
+import { scanEnvTemplateTokens } from "../config/env-substitution.js";
 import { compareCatalogInputs } from "../config/model-runtime-inputs.js";
 import { serializeConfigResolutionFacts } from "../config/resolution-facts.js";
 import { projectSetupConfigChanges } from "../config/source-value-projection.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { parseSecretRef, type SecretRef } from "../config/types.secrets.js";
+import { SSH_MACHINE_CREDENTIALS } from "../config/ssh-machine-credentials.js";
+import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
+import { coerceSecretRef, parseSecretRef, type SecretRef } from "../config/types.secrets.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import { secretRefKey } from "./ref-contract.js";
 
@@ -35,6 +38,42 @@ export function hasSameSecretProviderDefinition(
   });
   const previous = dependency(configs[0]!);
   return configs.every((config) => isDeepStrictEqual(dependency(config), previous));
+}
+
+export function createSshCredentialChangeCheck(
+  snapshot: ConfigFileSnapshot,
+  next: OpenClawConfig,
+  execProviderEnvKeys?: ReadonlyMap<string, readonly string[]>,
+) {
+  const previous = snapshot.sourceConfig;
+  const before = collectConfigRuntimeEnvVars(previous);
+  const after = collectConfigRuntimeEnvVars(next);
+  const changed = (id: string) => before[id] !== after[id];
+  return (name: string) => {
+    const machine = (snapshot.authoredConfig ?? previous).gateway?.nodes?.ssh?.[name];
+    return SSH_MACHINE_CREDENTIALS.some((field) => {
+      const value = machine?.[field];
+      const ref = coerceSecretRef(value, previous.secrets?.defaults);
+      if (ref) {
+        if (
+          coerceSecretRef(value, next.secrets?.defaults)?.provider !== ref.provider ||
+          !hasSameSecretProviderDefinition(ref, [previous, next])
+        ) {
+          return true;
+        }
+        if (ref.source === "env") {
+          return changed(ref.id);
+        }
+        return ref.source === "exec" && execProviderEnvKeys?.get(ref.provider)?.some(changed);
+      }
+      return (
+        typeof value === "string" &&
+        scanEnvTemplateTokens(value).some(
+          (token) => token.kind === "substitution" && changed(token.name),
+        )
+      );
+    });
+  };
 }
 
 function listLocatedSecretRefs(

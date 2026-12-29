@@ -9,6 +9,7 @@ import {
   chatThreadDistanceFromBottom,
   waitForChatScrollIdle,
 } from "./chat-flow.test-support.ts";
+import { expectTranscriptFailure } from "./chat-presentation.test-support.ts";
 import {
   createControlUiE2eContextOptions,
   createControlUiE2eSuite,
@@ -132,23 +133,20 @@ async function verifyFooter(page: Page, width: number, height: number, touch: bo
   expect(await chatThreadDistanceFromBottom(page)).toBeGreaterThan(
     CHAT_TRANSCRIPT_END_THRESHOLD_PX,
   );
+  const historyReads = (await gateway.getRequests("chat.history")).length;
   await gateway.emitGatewayEvent("chat", {
     sessionKey,
     runId,
     state: "error",
     errorMessage: "The verification run failed. Please try again.",
   });
-  const notice = page.locator(".chat-error");
-  await notice.waitFor();
+  await gateway.waitForRequest("chat.history", { after: historyReads });
   await waitForChatScrollIdle(page);
   const detailsBounds = (await details.boundingBox())!;
-  const noticeBounds = (await notice.boundingBox())!;
-  if (touch) {
-    expect(noticeBounds.y + noticeBounds.height).toBeLessThanOrEqual(detailsBounds.y);
-    expect(detailsBounds.y + detailsBounds.height).toBeLessThanOrEqual(height);
-  } else {
-    expect(detailsBounds.y + detailsBounds.height).toBeLessThanOrEqual(noticeBounds.y);
-  }
+  expect(detailsBounds.y).toBeGreaterThanOrEqual(0);
+  expect(detailsBounds.y + detailsBounds.height).toBeLessThanOrEqual(height + 1);
+  expect(await body.isVisible()).toBe(true);
+  expect(await page.locator(".chat-footer .chat-error").count()).toBe(0);
   expect(await readerAnchor()).toEqual(beforeNotice);
   await closeChatDetails(page);
   const latest = page.locator('.chat-scroll-to-bottom[data-visible="true"]');
@@ -157,6 +155,14 @@ async function verifyFooter(page: Page, width: number, height: number, touch: bo
     .poll(() => chatThreadDistanceFromBottom(page))
     .toBeLessThanOrEqual(CHAT_TRANSCRIPT_END_THRESHOLD_PX);
   await waitForChatScrollIdle(page);
+  const notice = await expectTranscriptFailure(
+    page,
+    "The verification run failed. Please try again.",
+  );
+  const noticeBounds = (await notice.boundingBox())!;
+  const inputBounds = (await page.locator(".agent-chat__input").boundingBox())!;
+  expect(noticeBounds.y).toBeGreaterThanOrEqual((await thread.boundingBox())!.y - 1);
+  expect(noticeBounds.y + noticeBounds.height).toBeLessThanOrEqual(inputBounds.y + 1);
   const boundary = await thread.evaluate((element) => {
     const shell = document.querySelector(".chat-footer .agent-chat__composer-shell")!;
     const input = shell.querySelector(".agent-chat__input")!;
@@ -231,6 +237,19 @@ async function verifyFooter(page: Page, width: number, height: number, touch: bo
     await activate(latest, false);
     await waitForChatScrollIdle(page);
     await queue(["Review narrow footer", "Check short canvas"]);
+    const queueList = page.locator('.chat-queue__scroll[data-scrollable="true"]');
+    const queueOffset = () => queueList.evaluate((element) => element.scrollTop);
+    await queueList.hover();
+    await page.mouse.wheel(0, 160);
+    await expect.poll(queueOffset).toBeGreaterThan(0);
+    await waitForChatScrollIdle(page);
+    const beforeQueueScroll = await thread.evaluate((element) => element.scrollTop);
+    for (let step = 0; step < 3; step++) {
+      await page.mouse.wheel(0, -160);
+      await expect.poll(queueOffset).toBe(0);
+    }
+    await waitForChatScrollIdle(page);
+    expect(await thread.evaluate((element) => element.scrollTop)).toBe(beforeQueueScroll);
     await composer.fill(draft);
     for (const paneHeight of [248, 200]) {
       await page.setViewportSize({ width, height: paneHeight });

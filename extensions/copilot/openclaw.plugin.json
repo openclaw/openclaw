@@ -16,6 +16,9 @@
   ],
   "name": "GitHub Copilot agent runtime",
   "description": "Registers the GitHub Copilot agent runtime.",
+  "homepage": "https://github.com/features/copilot",
+  "privacyPolicyUrl": "https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement",
+  "termsOfServiceUrl": "https://docs.github.com/en/site-policy/github-terms/github-terms-for-additional-products-and-features#github-copilot",
   "version": "2026.6.2",
   "activation": {
     "onStartup": false,

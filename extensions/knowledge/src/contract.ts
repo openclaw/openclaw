@@ -212,6 +212,7 @@ const RevisionInput = Type.Object(
   { additionalProperties: false },
 );
 const RevisionOutput = Type.Object({
+  title: Type.Optional(Type.String()),
   raw: Type.Union([text(65536), Type.Null()]),
   content: Type.Union([TextWindowContent, Type.Null()]),
 });
@@ -435,7 +436,7 @@ export const contract = defineFeatureContract({
     correct: {
       kind: "action",
       description:
-        "Correct one active claim or relationship with authorization. Copy its search correctionRef unchanged and omit id and expected fields, or supply verified fields individually. A verbatim userExcerpt keeps kind and subjects. A date edit keeps text and evidence unless replaced. Use a full replacement for beliefs or structured fields. Read authored text at offset 0. Strip excerpt, excerptTruncated and verified from citations. Missing assertionOrigin means source. One write supersedes the original. Exact retries recover the receipt.",
+        "Correct one claim or relationship with authorization. Use correctionRef alone or id and verified expected fields from knowledge_record and knowledge_status. Read knowledge_record with includeEvidence=true and offset=0. If evidence lacks source, copy the full citation without excerpt, excerptTruncated or verified. Title defaults to body. claim_kind and assertion_origin carry over. Compact citations keep links. Pass entities with full citations. Set saved fields or list removals in clear. Supply attribution if citations differ. Use userExcerpt for direct statements, body and evidence for beliefs or structured fields.",
       input: CorrectAgentInput,
       output: receipt,
       tool: { name: "knowledge_correct", label: "Correct knowledge" },
@@ -478,7 +479,7 @@ export const contract = defineFeatureContract({
     recall: {
       kind: "action",
       description:
-        "Agent tool for explicit automatic-recall approval, in owner-private conversations or conversations an owner granted saves to private knowledge. Set a short summary plus optional trigger phrases, importance and host project keys on one exact active record; the service supplies approval identity/time. Source and agent-inference claims cannot be approved. Clear removes recall metadata. Revision/hash preconditions and exact request replay use the normal publication receipt and local Git checkpoint path. Corrections do not inherit approval.",
+        "Agent tool for explicit automatic-recall approval, in owner-private conversations or conversations an owner granted saves to private knowledge. Set a short summary plus trigger phrases, optional importance and project keys limiting the triggers on one exact active record; the service supplies approval identity/time. Source and agent-inference claims cannot be approved. Clear removes recall metadata. Revision/hash preconditions and exact request replay use the normal publication receipt and local Git checkpoint path. Corrections do not inherit approval.",
       input: RecallInput,
       output: receipt,
       tool: { name: "knowledge_recall", label: "Curate automatic recall" },

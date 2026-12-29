@@ -503,7 +503,11 @@ describe("google video generation provider", () => {
   });
 
   it.each([
-    ["exceeds the media cap", () => new Response("too-large"), "exceeds 1 bytes"],
+    [
+      "exceeds the media cap",
+      () => new Response("too-large", { headers: { "content-type": "video/mp4" } }),
+      "exceeds 1 bytes",
+    ],
     [
       "is not a video",
       () => Response.json({ error: "denied" }),

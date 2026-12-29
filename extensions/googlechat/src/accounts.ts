@@ -113,6 +113,11 @@ function parseServiceAccount(value: unknown): Record<string, unknown> | null {
   return safeParseWithSchema(JsonRecordSchema, value);
 }
 
+export const validateServiceAccountJson = (value: unknown) =>
+  coerceSecretRef(value) || parseServiceAccount(value)
+    ? null
+    : "The Google Chat service account isn't valid JSON. Paste the full contents of the key file.";
+
 function resolveCredentialsFile(file: string, source: "file" | "env", configPath: string) {
   const result = tryReadSecretFileSync(
     resolveUserPath(file),

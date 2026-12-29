@@ -296,6 +296,8 @@ describe.skipIf(!connection)("whole-archive PostgreSQL restore", () => {
                     } else if (store.family === "agent") {
                       source.exec(`PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION};
                 INSERT INTO schema_meta VALUES ('primary', 'agent', ${OPENCLAW_AGENT_SCHEMA_VERSION}, 'main', NULL, 1, 1);
+                ALTER TABLE schema_meta ADD COLUMN min_reader INTEGER;
+                UPDATE schema_meta SET min_reader = ${OPENCLAW_AGENT_SCHEMA_VERSION - 1};
                 INSERT INTO session_key_contract (id, main_key, updated_at) VALUES (1, 'main', 0);`);
                       source
                         .prepare(
@@ -445,6 +447,13 @@ describe.skipIf(!connection)("whole-archive PostgreSQL restore", () => {
                                 `SELECT "${store.column}" AS value FROM "${anchor.namespace}"."${store.table}"`,
                               ),
                             ).toEqual([{ value: store.value }]);
+                            if (store.family === "agent") {
+                              expect(
+                                await recoveryRows(
+                                  `SELECT min_reader::int FROM "${anchor.namespace}".openclaw_schema_meta`,
+                                ),
+                              ).toEqual([{ min_reader: OPENCLAW_AGENT_SCHEMA_VERSION - 1 }]);
+                            }
                           }
                         }
                         selectionPublished = true;

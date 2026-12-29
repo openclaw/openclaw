@@ -22,20 +22,20 @@ The bundled `visualize` skill teaches agents how to author widgets, and the `con
 
 ## How widgets work
 
-| Surface                                                           | Behavior                                                                                                                        |
-| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| Control UI                                                        | Inline in a sandboxed iframe. HTML and SVG widgets can start drawing while the model writes them; that preview runs no scripts. |
-| iOS, Android, macOS, Linux Quick Chat                             | Inline in an isolated web view. Quick Chat keeps the widget only for its active reply.                                          |
-| Discord with [Activities](/channels/discord-activities)           | An **Open widget** button that launches the widget as an Activity.                                                              |
-| [Public conversation links](/web/urls#public-session-transcripts) | Read-only, without prompts or host APIs. Anyone who can read the conversation can see its saved inline widgets.                 |
+| Surface                                                           | Behavior                                                                                                        |
+| ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| Control UI                                                        | Inline in a sandboxed iframe.                                                                                   |
+| iOS, Android, macOS, Linux Quick Chat                             | Inline in an isolated web view. Quick Chat keeps the widget only for its active reply.                          |
+| Discord with [Activities](/channels/discord-activities)           | An **Open widget** button that launches the widget as an Activity.                                              |
+| [Public conversation links](/web/urls#public-session-transcripts) | Read-only, without prompts or host APIs. Anyone who can read the conversation can see its saved inline widgets. |
 
-The agent gets `show_widget` only when the client declares the `inline-widgets` capability, or when one presenter for the current channel, such as Discord with Activities, matches the run. The Control UI and supported native apps declare it automatically. Linux Quick Chat stays text-only for Gateway connections that require a custom TLS leaf pin. HTTP `tools/invoke` requests and MCP callers without the capability cannot show inline widgets.
+The agent gets `show_widget` only when your client or channel can show widgets. The Control UI and native apps can, except Linux Quick Chat on a Gateway connection with a custom TLS leaf pin. Other Gateway clients must declare the `inline-widgets` capability.
 
-A widget with a script syntax error is rejected with the line and column of the first error. Runtime errors show a notice in the Control UI. For a recent widget, the error is also sent to the agent so it can reply with corrected code; this requires `operator.write`.
+A widget with a script syntax error is rejected with the line and column. Runtime errors show a notice in the Control UI. For a recent widget, the error also goes to the agent so it can send corrected code. This needs `operator.write`.
 
-Scheduled agent turns can use `show_widget` only when they are bound to a persistent session with an explicit scheduled tool policy that allows it. Every call there needs `pin: true` and cannot set `presentation.target`.
+Scheduled turns can use `show_widget` only in a persistent session whose scheduled tool policy allows it. Each call needs `pin: true` and cannot set `presentation.target`.
 
-A `status: "pinned"` result means the widget is on the session dashboard. Open that tab, or use `dashboard` with `action: "focus_tab"` and the widget's `tabId`. The dashboard copy has its own identity and grants; the inline widget never inherits them.
+A `status: "pinned"` result means that the widget is on the session dashboard. The dashboard copy has its own permissions.
 
 ## Design system
 
@@ -142,7 +142,7 @@ Optional fields:
 
 Pinned results report `capabilityState`: `none`, `pending`, `rejected`, or `granted`. For `pending`, the operator must review the dashboard permission card. For `rejected`, review the requested access and session permission policy before retrying.
 
-If the current channel cannot show the widget, it falls back inline when the client supports that. If pinning succeeded first, the result is partial and names the saved dashboard widget.
+If the current channel cannot show the widget, it appears inline when the client supports that.
 
 ## Native dashboard reports
 
@@ -228,6 +228,8 @@ In the Control UI, widget scripts can call the global `sendPrompt(text)` functio
 
 The widget cannot read the agent's reply.
 
+Links inside HTML widgets and embedded canvases in chat do not open a new tab. Ask the agent to put the link in its reply. If the card offers **Pin to dashboard**, you can also pin it and open the link from the [dashboard](/web/dashboards).
+
 ## Dashboard capabilities
 
 The [session permission mode](/gateway/permission-modes) decides how a pinned widget's declared capabilities are approved. Without one, the equivalent exec approval policy applies.
@@ -255,7 +257,7 @@ The tool schema lists active plugin read bindings and action verbs.
 
 Network access is separate. Put exact HTTPS origins in `capabilities.netOrigins`; wildcards, credentials, paths, and query strings are not allowed, and a port must be part of the declared origin.
 
-User-clicked links open in a new tab with `target="_blank"` or a middle click. Script-initiated `window.open` does not work.
+In pinned widgets, user-clicked links open in a new tab with `target="_blank"` or a middle click. Script-initiated `window.open` does not work.
 
 ### Read GitHub Actions runs
 

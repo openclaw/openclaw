@@ -28,6 +28,9 @@ read_when:
   - `OPENCLAW_LIVE_CLI_BACKEND_CACHE_PROBE=1` to run a fresh Claude CLI turn, a tool-bearing warmup resume, and a no-tool settlement resume before requiring at least 90% prompt-cache reuse on the following dirty-workspace resume. It also verifies that a thinking-level change rotates the live-session generation and that the next steady resume restores at least 90% reuse. This check disables the image, MCP, and model-switch checks.
   - `OPENCLAW_LIVE_CLI_BACKEND_MODEL_SWITCH_PROBE=1` to opt into the Claude Sonnet -> Opus same-session continuity check when the selected model supports a switch target. Off by default, including in Docker recipes.
   - `OPENCLAW_LIVE_CLI_BACKEND_MCP_PROBE=1` to opt into the MCP/tool loopback check. Off by default in Docker recipes.
+  - `OPENCLAW_MCP_LOOPBACK_PROBE_TIMEOUT_MS` sets the MCP loopback request timeout in milliseconds (default: 30,000).
+
+When the live test runner starts an OpenClaw CLI probe, it gives the Gateway request 30,000 ms by default. The parent waits up to 45,000 ms longer for the child process to exit. To change those waits, set `OPENCLAW_TIMEOUTS='{"gateway.live-probe":60000,"gateway.live-probe.child-grace":15000}'` in the test runner's environment. This example gives the request 60 seconds and the process 75 seconds total. An explicit `--timeout` on the probe takes precedence over the first value. These keys don't change ordinary CLI requests.
 
 Example:
 

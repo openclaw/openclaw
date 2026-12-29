@@ -24,6 +24,7 @@ import {
   type TelegramDraftPreview,
 } from "./draft-stream-message.js";
 import { escapeTelegramHtml, telegramHtmlToPlainTextFallback } from "./format.js";
+import { liveTelegramStopButtons, TELEGRAM_STOP_BUTTON } from "./native-command-callback-data.js";
 import {
   TelegramRequestNotStartedError,
   isRetryableTelegramApiError,
@@ -46,6 +47,8 @@ import {
 const DEFAULT_THROTTLE_MS = 1000;
 const MAX_CONSECUTIVE_PREVIEW_FAILURES = 3;
 const MIN_PREVIEW_DWELL_MS = 4_000;
+
+const STOP_KEYBOARD = { inline_keyboard: [[TELEGRAM_STOP_BUTTON]] };
 
 export type TelegramDraftStream = ReturnType<typeof createTelegramDraftStream>;
 
@@ -74,6 +77,7 @@ export function createTelegramDraftStream(params: {
   throttleMs?: number;
   linkPreview?: boolean;
   minInitialChars?: number;
+  stopButtonAccountId?: string;
   renderText?: (text: string) => TelegramDraftPreview;
   onRetainedPage?: (page: RetainedTelegramDraftPage) => void;
   validateProviderMessage?: (message: Message) => Promise<void> | void;
@@ -131,6 +135,13 @@ export function createTelegramDraftStream(params: {
   let streamMessageId: number | undefined;
   let streamMessageSnapshot: TelegramDraftMessageSnapshot | undefined;
   let streamProviderMessage: Message | undefined;
+  let stopButtonShown = false;
+  const stopButtonKey = (messageId: number | undefined) =>
+    `${params.stopButtonAccountId}:${chatId}:${messageId}`;
+  const setStopButtonShown = (shown: boolean) => {
+    stopButtonShown = shown;
+    liveTelegramStopButtons[shown ? "add" : "delete"](stopButtonKey(streamMessageId));
+  };
   let terminalDeliveryError: Error | undefined;
   const pendingProviderObservations = new Set<Promise<void>>();
   let streamVisibleSinceMs: number | undefined;
@@ -225,6 +236,7 @@ export function createTelegramDraftStream(params: {
     }
     const assertPlatformSendAuthorized = pendingPlatformSendAuthorization;
     assertPlatformSendAuthorized?.();
+    const showStopButton = params.stopButtonAccountId !== undefined && !streamState.final;
     const targetMessageId = streamMessageId;
     if (typeof targetMessageId === "number") {
       const acceptedSnapshot = await editTelegramDraftMessage({
@@ -233,16 +245,21 @@ export function createTelegramDraftStream(params: {
         messageId: targetMessageId,
         page,
         linkPreviewParams,
+        ...(showStopButton ? { replyMarkup: STOP_KEYBOARD } : {}),
         warn: params.warn,
         request: (send) => previewRequest(assertPlatformSendAuthorized, send),
       });
       streamMessageSnapshot = acceptedSnapshot;
+      if (streamMessageId === targetMessageId) {
+        setStopButtonShown(showStopButton);
+      }
       return true;
     }
     messageSendAttempted = true;
     const sendMessageParams = {
       ...reserveReplyTargetForSend(),
       ...(silent ? { disable_notification: true } : {}),
+      ...(showStopButton ? { reply_markup: STOP_KEYBOARD } : {}),
     };
     let sent: Awaited<ReturnType<typeof sendTelegramDraftMessage>>;
     try {
@@ -285,6 +302,7 @@ export function createTelegramDraftStream(params: {
       streamMessageId = normalizedMessageId;
       streamMessageSnapshot = sent.snapshot;
       streamProviderMessage = sent.message;
+      setStopButtonShown(showStopButton);
       streamVisibleSinceMs = Date.now();
     };
     try {
@@ -312,6 +330,7 @@ export function createTelegramDraftStream(params: {
       page.sourceText,
       page.richMessage?.skip_entity_detection === true,
       disableLinkPreview,
+      stopButtonShown && streamState.final,
     ]);
     if (renderedPreviewKey === lastSentPreviewKey) {
       return true;
@@ -350,6 +369,7 @@ export function createTelegramDraftStream(params: {
         settleAuthorization();
         consecutivePreviewFailures = 0;
         streamMessageSnapshot = toDraftSnapshot(page);
+        setStopButtonShown(params.stopButtonAccountId !== undefined && !streamState.final);
         return true;
       }
       lastSentPreviewKey = previousSentPreviewKey;
@@ -379,6 +399,31 @@ export function createTelegramDraftStream(params: {
       params.warn?.(`telegram stream preview failed: ${formatErrorMessage(err)}`);
       return false;
     }
+  };
+
+  const clearStopKeyboard = async (messageId: number) => {
+    liveTelegramStopButtons.delete(stopButtonKey(messageId));
+    try {
+      await params.api.editMessageReplyMarkup(chatId, messageId, {
+        reply_markup: { inline_keyboard: [] },
+      });
+    } catch (err) {
+      if (!isTelegramMessageNotModifiedError(err) && !isTelegramMessageAlreadyDeletedError(err)) {
+        params.warn?.(`telegram stop button removal failed: ${formatErrorMessage(err)}`);
+      }
+    }
+  };
+  const removeStopButton = async () => {
+    const messageId = streamMessageId;
+    if (!stopButtonShown || messageId === undefined) {
+      return;
+    }
+    setStopButtonShown(false);
+    await loop.waitForInFlight().catch(() => {});
+    if (streamMessageId === messageId) {
+      setStopButtonShown(false);
+    }
+    await clearStopKeyboard(messageId);
   };
 
   const retainCurrentPage = () => {
@@ -572,6 +617,7 @@ export function createTelegramDraftStream(params: {
       }
     }
     streamState.final = true;
+    await removeStopButton();
     observeCurrentProviderMessage();
     await Promise.all(pendingProviderObservations);
     pendingPlatformSendDispatch = undefined;
@@ -603,8 +649,10 @@ export function createTelegramDraftStream(params: {
   const resetStreamToNewMessage = (mode: "page" | "retain" | "replace") => {
     const continueFinalPagination = mode === "page";
     if (mode === "retain") {
+      void removeStopButton();
       observeCurrentProviderMessage();
     }
+    stopButtonShown = false;
     streamState.stopped = false;
     streamState.final = continueFinalPagination;
     messageSendAttempted = false;
@@ -633,6 +681,7 @@ export function createTelegramDraftStream(params: {
     visibleSince: number | undefined,
     minDelayMs = 0,
   ) => {
+    liveTelegramStopButtons.delete(stopButtonKey(messageId));
     const runDelete = async (retry: boolean) => {
       try {
         if (!(await params.api.deleteMessage(chatId, messageId))) {
@@ -767,6 +816,15 @@ export function createTelegramDraftStream(params: {
       endPreviewWork();
       observeCurrentProviderMessage();
       await Promise.all(pendingProviderObservations);
+    },
+    removeStopButton: async () => {
+      await removeStopButton();
+      if (params.stopButtonAccountId !== undefined) {
+        await Promise.all(supersededPreviews.map(({ messageId }) => clearStopKeyboard(messageId)));
+      }
+    },
+    markButtonsReplaced: () => {
+      setStopButtonShown(false);
     },
     remainingFinalContent,
     hasConsumedReplyTarget: () => replyTargetState.kind !== "available",

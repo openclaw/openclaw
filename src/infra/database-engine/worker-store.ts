@@ -8,7 +8,7 @@ import {
 } from "../sqlite-worker-contract.js";
 import {
   isSqliteWorkerStoreAvailable,
-  openSqliteWorkerStore,
+  openWorkerStoreForEngine,
   runSqliteWorkerStoreOperation,
   runSqliteWorkerStoreWrite,
 } from "../sqlite-worker-store.js";
@@ -38,7 +38,7 @@ class EngineWorkerStore<
       this.reopening ??= (async () => {
         await this.store.close();
         this.store = await observeDatabaseRequest(this.input ? "postgres" : "sqlite", () =>
-          openSqliteWorkerStore<Operations>(this.options),
+          openWorkerStoreForEngine<Operations>(this.options, this.input ? "postgres" : "sqlite"),
         );
       })().finally(() => {
         this.reopening = undefined;
@@ -93,7 +93,7 @@ export async function openEngineWorkerStore<Operations extends SqliteWorkerOpera
     input: deserialize(serialize(options.input)),
   };
   const store = await observeDatabaseRequest(input ? "postgres" : "sqlite", () =>
-    openSqliteWorkerStore<Operations>(captured),
+    openWorkerStoreForEngine<Operations>(captured, input ? "postgres" : "sqlite"),
   );
   return new EngineWorkerStore(captured, input, store);
 }

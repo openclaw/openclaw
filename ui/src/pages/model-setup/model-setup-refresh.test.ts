@@ -1,9 +1,10 @@
 /* @vitest-environment jsdom */
 import { createRoot } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { SystemAgentSetupDetectResult } from "../../api/types.ts";
 import { i18n } from "../../i18n/index.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import {
@@ -31,11 +32,7 @@ describe("Model setup refresh continuity", () => {
     vi.stubGlobal("localStorage", createStorageMock());
     await i18n.setLocale("en");
   });
-  afterEach(() => {
-    document.body.replaceChildren();
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-  });
+  useMockCleanup({ clearBody: true, unstubGlobals: true });
 
   it("keeps editable drafts and focus through a failed rescan and its retry", async () => {
     const warnings = vi.spyOn(console, "warn");
