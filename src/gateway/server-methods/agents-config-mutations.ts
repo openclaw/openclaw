@@ -210,12 +210,17 @@ export async function saveAgentIdentityEdit(
     if (resolveAgentWorkspaceDir(saved, agentId) !== dir) {
       return moved;
     }
-    if (resolveAgentConfig(gateway.getRuntimeConfig(), agentId)?.identity?.name !== name) {
+    const active = resolveAgentConfig(gateway.getRuntimeConfig(), agentId);
+    if (active?.identity?.name !== name) {
       return "The name was saved in settings. Restart the Gateway to apply it before confirming the live name.";
     }
-    return recovery
+    const notice = recovery
       ? "The new name is saved and live. Restart the Gateway to recover from a reload error."
       : "OpenClaw saved the new name in agent settings.";
+    const label = active.name?.trim();
+    return label && label !== name
+      ? `${notice} The agent list and terminal still show the separately configured label.`
+      : notice;
   };
   if (before === undefined || before === name) {
     return savedNotice(gateway.getAcceptedConfigSource?.());
