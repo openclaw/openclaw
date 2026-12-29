@@ -322,7 +322,49 @@ export function createMcpStartupBackoff(params: {
     catalog: JSON.stringify([...params.identity, "catalog-rate-limit"]),
     initialize: JSON.stringify([...params.identity, "initialize-rate-limit"]),
   };
+  let catalogCapture: { refusal?: AuthorizationObservation & { error: Error } } | undefined;
+  const clearCatalogCapture = () => {
+    const refusal = catalogCapture?.refusal;
+    catalogCapture = undefined;
+    refusal?.dispose();
+    return refusal !== undefined;
+  };
   return {
+    async observeCatalog<T>(request: () => Promise<T>): Promise<T> {
+      clearCatalogCapture();
+      const capture: NonNullable<typeof catalogCapture> = {};
+      catalogCapture = capture;
+      let capturing = true;
+      let retainRefusal = false;
+      try {
+        return await startupCapture.run(
+          {
+            authorization(error, kind, observe) {
+              if (kind === "scopeRefused" && capturing && catalogCapture === capture) {
+                capture.refusal?.dispose();
+                capture.refusal = { error, ...observe() };
+              }
+            },
+            initializeRetry() {},
+          },
+          request,
+        );
+      } catch (error) {
+        retainRefusal =
+          !params.signal.aborted &&
+          capture.refusal !== undefined &&
+          collectErrorGraphCandidates(error, readErrorCauses).includes(capture.refusal.error);
+        throw error;
+      } finally {
+        capturing = false;
+        if (!retainRefusal && catalogCapture === capture) {
+          clearCatalogCapture();
+        }
+      }
+    },
+    clearReplacedCatalogRefusal() {
+      return catalogCapture?.refusal?.isCurrent() === false && clearCatalogCapture();
+    },
     getCatalogBackoff: () => {
       const state = startups.get(rateLimitKeys.catalog);
       return state && monotonicNow() < state.retryAfterMs
@@ -376,8 +418,10 @@ export function createMcpStartupBackoff(params: {
       resetMcpStartupBackoff(authorizationKey);
       resetMcpStartupBackoff(rateLimitKeys.catalog);
       resetMcpStartupBackoff(rateLimitKeys.initialize);
+      return clearCatalogCapture();
     },
     dispose() {
+      clearCatalogCapture();
       if (params.runScoped) {
         resetMcpStartupBackoff(key);
       }

@@ -607,12 +607,15 @@ function createServerMcpRuntime(
         const capabilities = summarizeServerCapabilities(session.client.getServerCapabilities());
         let listedTools: Tool[];
         try {
-          listedTools = await initializeWithDiscoveryContext(session, () =>
-            listAllMcpTools(
-              session!.client,
-              getCatalogListTimeoutMs(rawServer, resolved.requestTimeoutMs),
-              lifecycleAbortController.signal,
-              runCatalogRequest,
+          const listingSession = session;
+          listedTools = await startup.observeCatalog(() =>
+            initializeWithDiscoveryContext(listingSession, () =>
+              listAllMcpTools(
+                listingSession.client,
+                getCatalogListTimeoutMs(rawServer, resolved.requestTimeoutMs),
+                lifecycleAbortController.signal,
+                runCatalogRequest,
+              ),
             ),
           );
         } catch (error) {
@@ -693,6 +696,7 @@ function createServerMcpRuntime(
   const getCatalog = async (discoveryContext?: NativeMcpClientContext): Promise<McpToolCatalog> => {
     failIfDisposed();
     if (
+      (!catalogInFlight && startup.clearReplacedCatalogRefusal()) ||
       startupFailure?.scopeRefusalIsCurrent?.() === false ||
       (startupFailure?.retryAfterMs === Infinity && !startup.get())
     ) {
@@ -783,8 +787,8 @@ function createServerMcpRuntime(
       return nativeViewCount;
     },
     resetStartupBackoff() {
-      startup.reset();
-      if (startupFailure || (catalogInFlight && !currentSession?.connected)) {
+      const hadCatalogRefusal = startup.reset();
+      if (hadCatalogRefusal || startupFailure || (catalogInFlight && !currentSession?.connected)) {
         startupFailure = undefined;
         invalidateCatalog();
       }

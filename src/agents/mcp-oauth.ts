@@ -177,7 +177,7 @@ export async function resolveMcpOAuthAccessToken(
           if (
             error instanceof McpOAuthScopeLimitError &&
             params.authorizationChallenge === true &&
-            store.tokens === undefined
+            tokens === undefined
           ) {
             if (params.resourceMetadataUrl && !store.codeVerifier && !store.lastAuthorizationUrl) {
               await mutateMcpOAuthStore(
@@ -710,19 +710,36 @@ export async function completeOAuthCallback(
       login?.assertCurrent();
       await lease.assertOwned();
       login?.assertCurrent();
-      if (readMcpOAuthAuthorizationState(store.lastAuthorizationUrl) !== input.state) {
+      const authorizationUrl = store.lastAuthorizationUrl;
+      if (!authorizationUrl || readMcpOAuthAuthorizationState(authorizationUrl) !== input.state) {
         return "expired";
       }
-      const result = await completeMcpOAuthAuthorizationUnderLease(
-        identity,
-        config,
-        input,
-        lease,
-        context,
-        login,
-      );
-      login?.assertCurrent();
-      return result;
+      try {
+        const result = await completeMcpOAuthAuthorizationUnderLease(
+          identity,
+          config,
+          input,
+          lease,
+          context,
+          login,
+        );
+        login?.assertCurrent();
+        return result;
+      } catch (error) {
+        if (error instanceof McpOAuthScopeLimitError) {
+          login?.assertCurrent();
+          const current = await readMcpOAuthStore(identity.storeKey, context);
+          await lease.assertOwned();
+          if (current.lastAuthorizationUrl === authorizationUrl) {
+            await mutateMcpOAuthStore(
+              { storeKey: identity.storeKey, lease, context },
+              { kind: "completeAuthorization" },
+              login ? { assertCurrent: login.assertCurrent } : undefined,
+            );
+          }
+        }
+        throw error;
+      }
     },
     login?.signal,
     context,
