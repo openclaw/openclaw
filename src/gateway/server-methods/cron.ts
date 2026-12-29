@@ -127,8 +127,10 @@ function changesWhatCronJobDoes(
     return true;
   }
   const next = structuredClone(job);
+  const preview = { ...patch };
+  keepPromptName(job, preview);
   try {
-    applyJobPatch(next, patch, options);
+    applyJobPatch(next, preview, options);
   } catch {
     return false;
   }
@@ -327,6 +329,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       return;
     }
     let keepExecutionSource = passiveHost;
+    let staleOwnerPause = false;
     let editorProfileId = editor;
     const definitionPatch: CronJobPatch = accountOnly ? {} : { ...patch };
     let expectedRevision =
@@ -353,7 +356,8 @@ export const cronHandlers: GatewayRequestHandlers = {
     const assigningSharedOwner = assigningSelf && transferTo === GATEWAY_OWNER_PROFILE_ID;
     const takingOwnership = Boolean(
       acceptingOwner ||
-      (assigningSelf && (assigningSharedOwner ? !currentJob.enabled : currentJob.enabled)),
+      (assigningSelf &&
+        (adminRewrite || (assigningSharedOwner ? !currentJob.enabled : currentJob.enabled))),
     );
     if (transferTo) {
       definitionPatch.ownerProfileId = transferTo;
@@ -619,15 +623,15 @@ export const cronHandlers: GatewayRequestHandlers = {
         keepExecutionSource = !changesExecution || savesPendingTransfer;
       }
       if (keepsOwnerSource) {
-        if (scriptExecutionChanged()) {
-          throw new AutomationEditError("takeOwnership");
-        }
-        keepExecutionSource = true;
         if (patch.name !== undefined) {
           keepPromptName(currentJob, definitionPatch, Boolean(callerScope));
           nextJob = await validateUpdate(currentJob);
           agentTurnRenamed = false;
         }
+        if (scriptExecutionChanged()) {
+          throw new AutomationEditError("takeOwnership");
+        }
+        keepExecutionSource = true;
       }
       operatorSourceExecutionRevision = resolveCronOperatorExecutionRevision(nextJob);
       if (
@@ -641,11 +645,14 @@ export const cronHandlers: GatewayRequestHandlers = {
       }
       const sealed = currentJob.operatorSource;
       if ((passiveHost || keepsOwnerSource) && sealed) {
-        if (
-          sealed.executionRevision !== resolveCronOperatorExecutionRevision(currentJob) &&
-          !(keepsOwnerSource && singleField && patch.enabled === false)
-        ) {
-          throw new AutomationEditError("changed");
+        if (sealed.executionRevision !== resolveCronOperatorExecutionRevision(currentJob)) {
+          if (!keepsOwnerSource) {
+            throw new AutomationEditError("changed");
+          }
+          if (!singleField || patch.enabled !== false) {
+            throw new AutomationEditError("ownerApproval");
+          }
+          staleOwnerPause = true;
         }
         expectedRevision = checkRevision(currentJob, expectedRevision);
       }
@@ -826,9 +833,10 @@ export const cronHandlers: GatewayRequestHandlers = {
         modelJobPolicy: { config: cfg, jobId, patch: normalizedPatch, applied: definitionPatch },
       },
     );
-    const operatorSource = keepExecutionSource
-      ? currentJob.operatorSource?.source
-      : operatorCapture?.operatorSource;
+    const operatorSource =
+      keepExecutionSource && !staleOwnerPause
+        ? currentJob.operatorSource?.source
+        : operatorCapture?.operatorSource;
     const operatorSourceCaptured =
       operatorCapture?.operatorSource !== undefined &&
       operatorCapture.operatorSource !== currentJob.operatorSource?.source;
