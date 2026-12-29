@@ -290,6 +290,34 @@ describe.skipIf(!connection)("PostgreSQL agent database owner", () => {
     expect(backend()).toBe(backend());
   });
 
+  it("revalidates a retained PostgreSQL reader after peer schema publication", async () => {
+    await createSession("reader-refresh");
+    const { OpenClawAgentDatabaseReadOnlyScope } =
+      await import("./openclaw-agent-db-readonly-scope.js");
+    const { publishSqliteDatabaseSchemaChange } =
+      await import("../infra/sqlite-database-admission.js");
+    admit(() => {
+      const scope = new OpenClawAgentDatabaseReadOnlyScope(true);
+      const options = { agentId: "actor" };
+      try {
+        const read = () =>
+          scope.read(
+            ({ db }) =>
+              db.prepare("SELECT agent_id FROM schema_meta WHERE meta_key = 'primary'").get()
+                ?.agent_id,
+            options,
+            { snapshot: true },
+          );
+        expect(read()).toEqual({ found: true, value: "actor" });
+        using peer = openNodeSqliteDatabase(resolveOpenClawAgentSqlitePath(options));
+        publishSqliteDatabaseSchemaChange(peer);
+        expect(read()).toEqual({ found: true, value: "actor" });
+      } finally {
+        scope.close();
+      }
+    });
+  });
+
   it("returns idle PostgreSQL backends without revoking logical readers or active borrowers", async () => {
     await createSession("readonly-scope-release");
     const { OpenClawAgentDatabaseReadOnlyScope } =

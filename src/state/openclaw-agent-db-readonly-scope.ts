@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
+import { getPostgresPhysicalFacts } from "../infra/database-engine/physical-facts.js";
 import { beginPostgresReadOnlyTransaction } from "../infra/postgres-sync/transaction.js";
 import { registerProcessExitCleanup } from "../infra/process-exit-cleanup.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
@@ -207,7 +208,11 @@ export class OpenClawAgentDatabaseReadOnlyScope {
       this.database &&
       ((this.retainedValidation &&
         Atomics.load(new Int32Array(this.retainedValidation.valid), 0) !== 1) ||
-        !isOpenClawAgentDatabasePathCurrent(this.database))
+        !isOpenClawAgentDatabasePathCurrent(this.database) ||
+        (this.borrowers === 0 &&
+          isPostgresSqlConnection(this.database.db) &&
+          !this.database.db.isTransaction &&
+          !getPostgresPhysicalFacts(this.database.db)))
     ) {
       this.discardConnection();
     }
