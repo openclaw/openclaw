@@ -59,6 +59,14 @@ import {
 } from "./remote-fs-bridge-pinned-frame.js";
 import { resolveReadOnlyWorkspaceSkillMounts } from "./workspace-mounts.js";
 
+const REMOTE_FILE_STAT_FUNCTION = [
+  'if LC_ALL=C stat -c "%i" -- / >/dev/null 2>&1; then',
+  '  file_stat() { LC_ALL=C stat "${1}c" "$2" -- "$4"; }',
+  "else",
+  '  file_stat() { LC_ALL=C stat "${1}f" "$3" -- "$4"; }',
+  "fi",
+].join("\n");
+
 type ResolvedRemotePath = SandboxResolvedPath & {
   writable: boolean;
   mountRootPath: string;
@@ -183,10 +191,11 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       'selected_root="$2"',
       "shift 2",
       'fatal() { printf "fatal\\0%s\\0" "$1"; exit; }',
+      REMOTE_FILE_STAT_FUNCTION,
       'identity_fatal() { fatal "Sandbox copy stopped because the sandbox could not verify source access. Select a readable source or ask the operator to check mount permissions: $source_path"; }',
       "path_status() {",
       '  path="$1"',
-      '  if out=$(LC_ALL=C stat -Lc "%d:%i" -- "$path" 2>&1); then printf "ok:%s" "$out";',
+      '  if out=$(file_stat -L "%d:%i" "%d:%i" "$path" 2>&1); then printf "ok:%s" "$out";',
       '  else case "$out" in *": No such file or directory"|*": Not a directory") printf "missing";; *) printf "error";; esac; fi',
       "}",
       "canon_with_suffix() {",
@@ -840,14 +849,19 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       signal: params.signal,
     });
     const result = await this.runtime.runRemoteShellScript({
-      script: 'set -eu\nLC_ALL=C stat -c "%F|%s|%y" -- "$1"',
+      script: [
+        "set -eu",
+        REMOTE_FILE_STAT_FUNCTION,
+        'file_stat - "%F|%s|%y" "%HT|%z|%m" "$1"',
+      ].join("\n"),
       args: [canonicalPath],
       signal: params.signal,
     });
     const output = result.stdout.toString("utf8").trim();
     const [kindRaw = "", sizeRaw = "0", mtimeRaw = "0"] = output.split("|");
+    const kind = kindRaw.toLowerCase();
     return {
-      type: kindRaw === "directory" ? "directory" : kindRaw === "regular file" ? "file" : "other",
+      type: kind === "directory" ? "directory" : kind === "regular file" ? "file" : "other",
       size: parseSandboxStatSize(sizeRaw),
       mtimeMs: parseSandboxStatMtimeMs(mtimeRaw),
     };
@@ -1070,7 +1084,8 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     const result = await this.runtime.runRemoteShellScript({
       script: [
         'if [ ! -e "$1" ] && [ ! -L "$1" ]; then exit 0; fi',
-        'stats=$(LC_ALL=C stat -c "%F|%h" -- "$1")',
+        REMOTE_FILE_STAT_FUNCTION,
+        'stats=$(file_stat - "%F|%h" "%HT|%l" "$1")',
         'printf "%s\\n" "$stats"',
       ].join("\n"),
       args: [params.containerPath],
@@ -1082,7 +1097,7 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       return;
     }
     const [kind = "", linksRaw = "1"] = output.split("|");
-    if (kind === "regular file" && hasMultipleHardlinks(linksRaw)) {
+    if (kind.toLowerCase() === "regular file" && hasMultipleHardlinks(linksRaw)) {
       throw new Error(
         `Hardlinked path is not allowed under sandbox mount root: ${params.containerPath}`,
       );

@@ -37,10 +37,10 @@ function createStatRuntime(
       if (command.script.includes('readlink -n -f -- "$cursor"')) {
         return shellResult(`${workspaceDir}/note.txt\0${workspaceDir}\0`);
       }
-      if (command.script.includes('stat -c "%F|%h"')) {
+      if (command.script.includes('"%F|%h"')) {
         return shellResult(`${outputs.hardlinks(command.script)}\n`);
       }
-      if (command.script.includes('stat -c "%F|%s|%y"')) {
+      if (command.script.includes('"%F|%s|%y"')) {
         return shellResult(`${outputs.stat(command.script)}\n`);
       }
       throw new Error(`unexpected remote script: ${command.script}`);
@@ -1176,6 +1176,49 @@ describe("remote sandbox fs bridge", () => {
       ).rejects.toThrow("Path escapes sandbox root");
       expect(calls).toHaveLength(before);
       expect(await fs.readFile(target, "utf8")).toBe("REMOTE_AGENT_MARKER");
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "runs read, write and edit with the guest's own stat",
+    async () => {
+      const { workspaceDir, remoteDir, runtime, put, at, contents } = await createFixture(true);
+      await put("a.txt", "hello\n");
+      const sandbox = createSandbox({
+        workspaceDir,
+        agentWorkspaceDir: workspaceDir,
+        containerWorkdir: remoteDir,
+      });
+      const bridge = createRemoteShellSandboxFsBridge({ sandbox, runtime });
+      sandbox.fsBridge = bridge;
+      const tools = createCoreCodingTools({
+        codingRoot: workspaceDir,
+        containmentRoot: workspaceDir,
+        includeBaseCodingTools: true,
+        shellTools: "disabled",
+        workspaceOnly: true,
+        readOnly: false,
+        sandbox,
+        applyPatchEnabled: false,
+        applyPatchWorkspaceOnly: true,
+        execDefaults: {},
+        processDefaults: {},
+      });
+      const run = (name: string, args: Record<string, unknown>) =>
+        tools.find((tool) => tool.name === name)!.execute(name, args);
+
+      expect(JSON.stringify((await run("read", { path: "a.txt" })).content)).toContain("hello");
+      await run("write", { path: "b.txt", content: "two" });
+      await run("edit", { path: "a.txt", edits: [{ oldText: "hello", newText: "bye" }] });
+      await contents("b.txt", "two");
+      await contents("a.txt", "bye\n");
+      await expect(bridge.stat({ filePath: "a.txt" })).resolves.toMatchObject({
+        type: "file",
+        size: 4,
+      });
+
+      await fs.link(at("b.txt"), at("b-link.txt"));
+      await expect(bridge.stat({ filePath: "b.txt" })).rejects.toThrow(/Hardlinked path/);
     },
   );
 
