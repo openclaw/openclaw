@@ -230,15 +230,14 @@ internal fun PreparedChatHistory.buildTimeline(
           var endOfTurn = historyStart
           for (index in historyStart until size) {
             val item = get(index)
-            if (!item.startsTurn()) continue
             val message = (item as? ChatTimelineItem.Message)?.message
-            val steersReply = replyRunId != null && message?.steerTargetRunId == replyRunId
             val sameSend = sendKey != null && message?.idempotencyKey?.trim() == sendKey
-            if (message?.role == "user" && (message.id == replyPrompt.id || sameSend || steersReply)) {
+            val samePrompt = message?.role == "user" && (message.id == replyPrompt.id || sameSend)
+            if (samePrompt || (replyRunId != null && item.continuesRun(replyRunId))) {
               add(endOfTurn, answer)
               break
             }
-            endOfTurn = index + 1
+            if (item.startsTurn()) endOfTurn = index + 1
           }
         }
       }
@@ -272,6 +271,26 @@ internal fun PreparedChatHistory.buildTimeline(
       },
   )
 }
+
+// A run can keep producing output after a history divider.
+private fun ChatTimelineItem.continuesRun(runId: String): Boolean =
+  when (this) {
+    is ChatTimelineItem.Message -> {
+      when (message.role) {
+        "user" -> message.steerTargetRunId == runId
+        "assistant" -> !message.isForwardedBoundary() && (message.runId ?: knownRunIds.singleOrNull()) == runId
+        else -> false
+      }
+    }
+
+    is ChatTimelineItem.ToolActivity -> {
+      runId in knownRunIds
+    }
+
+    else -> {
+      false
+    }
+  }
 
 // Gateway projects sessions_send user inputs as assistant rows; they still start a new turn.
 internal fun ChatMessage.isForwardedBoundary(): Boolean =

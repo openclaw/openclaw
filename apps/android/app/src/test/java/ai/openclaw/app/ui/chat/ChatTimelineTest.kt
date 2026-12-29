@@ -19,6 +19,26 @@ import org.junit.Test
 
 class ChatTimelineTest {
   @Test
+  fun finishedReplyFollowsItsRunAcrossCompaction() {
+    val prompt = textMessage("a", "user", "Route").copy(runId = "run-a")
+    val divider = textMessage("divider", "system", "Compaction").copy(transcriptMarker = ChatTranscriptMarker("compaction", "saved"))
+    val progress = textMessage("work", "assistant", "Checking trains").copy(phase = "commentary", runId = "run-a")
+    val next = textMessage("b", "user", "Tickets").copy(runId = "run-b")
+
+    fun order(work: ChatMessage): List<String> {
+      val history = prepareChatHistory(listOf(prompt, divider, work, next), "agent:main:reader", mainSessionKey = "main")
+      val timeline = history.buildTimeline(0, emptyList(), "Take the train", streamLive = false, replyPrompt = prompt, replyRunId = "run-a")
+      return timeline.items.asReversed().map(::chatTimelineItemKey)
+    }
+
+    assertEquals(listOf("message:a", "divider:compaction:saved", "message:work", "stream", "message:b"), order(progress))
+    assertEquals(listOf("message:a", "stream", "divider:compaction:saved", "message:work", "message:b"), order(progress.copy(runId = "run-b")))
+    val call = ChatToolActivity("lookup", "read", null, "Timetable", false)
+    val tool = ChatMessage("tool", "toolresult", listOf(ChatMessageContent(type = "toolResult", toolActivity = call)), 1, runId = "run-a")
+    assertEquals(listOf("message:a", "divider:compaction:saved", "tools:divider", "stream", "message:b"), order(tool))
+  }
+
+  @Test
   fun finishedReplyFollowsSteeringAndItsWorkButPrecedesAnotherRun() {
     val prompt = textMessage("a", "user", "Route").copy(runId = "run-a")
     val messages =
