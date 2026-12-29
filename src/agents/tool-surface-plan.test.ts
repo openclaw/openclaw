@@ -713,6 +713,11 @@ describe("applyAgentToolSurfaceCatalog", () => {
     { exclude: "knowledge_status", expected: ["knowledge_status"] },
     { exclude: "knowledge_record", client: true, expected: ["knowledge_record"] },
     { exclude: "unrelated", client: true, expected: ["knowledge_lookup"] },
+    {
+      exclude: "unrelated",
+      toolExecutionAllow: ["knowledge_lookup"],
+      expected: ["knowledge_lookup"],
+    },
     { exclude: "unrelated", refused: true, expected: ["knowledge_lookup"] },
     { exclude: "unrelated", directOnly: true, expected: ["knowledge_status"] },
     { exclude: "unrelated", pinned: true, expected: [] },
@@ -721,7 +726,7 @@ describe("applyAgentToolSurfaceCatalog", () => {
     { exclude: "unrelated", include: [{ name: "*" }], expected: [] },
   ])(
     "budgets routine tools with selectors %j",
-    ({ exclude, include, pinned, directOnly, client, refused, expected }) => {
+    ({ exclude, include, pinned, directOnly, client, refused, toolExecutionAllow, expected }) => {
       const config: OpenClawConfig = {
         tools: { toolSearch: { include, exclude: [{ name: exclude }] } },
       };
@@ -760,6 +765,7 @@ describe("applyAgentToolSurfaceCatalog", () => {
         config,
         catalogRef,
         ...resolveAgentToolSurfacePlan({ ...basePlanParams, config, codeModeOverride: false }),
+        toolExecutionAllow,
         tools: [
           ...controls,
           pluginTool("knowledge_record", 6000),

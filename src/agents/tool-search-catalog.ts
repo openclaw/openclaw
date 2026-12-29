@@ -31,7 +31,7 @@ import { readToolInputHint, readToolOutputHint } from "./published-tool-schema-h
 import type { ToolDefinition } from "./sessions/index.js";
 import { isCoreCodingSurfaceToolName } from "./tool-catalog.js";
 import { filterToolEntries } from "./tool-operation-policy.js";
-import { normalizeToolPolicyName } from "./tool-policy-shared.js";
+import { createToolExecutionMatcher, normalizeToolPolicyName } from "./tool-policy-shared.js";
 import { createFamilyVisibility, dispatchRepeatable } from "./tool-search-catalog-visibility.js";
 import {
   getToolSearchCatalogDescriptors,
@@ -756,13 +756,19 @@ export function applyToolCatalogCompaction(
     isRoutineKnowledgeTool(tool);
   let promoted: ReadonlySet<string> | undefined;
   if (params.selectDirectTools && !catalogRef.hasSessionToolListing) {
+    const executionAllowed = params.toolExecutionAllow
+      ? createToolExecutionMatcher(params.toolExecutionAllow)
+      : undefined;
     const unique = collectUniqueCatalogToolNames(tools);
     const isDirect = (tool: AnyAgentTool) =>
       !catalogsTool(tool) || isDirectVisible(tool) || pinnedMcpToolNames.has(tool.name);
     const eligible = tools.filter(
       (tool) =>
         isDirect(tool) ||
-        (isAgentToolExecutionAvailable(tool) && unique.has(tool.name) && !shadowedByClient(tool)),
+        (isAgentToolExecutionAvailable(tool) &&
+          (!executionAllowed || executionAllowed(tool.name)) &&
+          unique.has(tool.name) &&
+          !shadowedByClient(tool)),
     );
     promoted = new Set(params.selectDirectTools(eligible, isDirect));
   }

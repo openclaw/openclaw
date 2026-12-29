@@ -655,9 +655,9 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       const runGrantedTools = runGrantedToolsListed
         ? (params.runGrantedToolDirectory?.() ??
           buildRunGrantedToolDirectory(params.toolSearchCatalogRef))
-        : params.toolSearchCatalogRef && !params.isRawModelRun && !params.codeModeActive
-          ? NO_RUN_GRANTED_TOOLS
-          : undefined;
+        : params.isRawModelRun
+          ? undefined
+          : NO_RUN_GRANTED_TOOLS;
       if (runGrantedTools) {
         fragments.push({ kind: "runtime-instruction", text: runGrantedTools });
       }

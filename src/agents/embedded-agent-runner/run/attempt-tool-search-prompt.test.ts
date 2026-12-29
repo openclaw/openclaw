@@ -3,13 +3,16 @@ import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
 import { toToolDefinitions } from "../../agent-tool-definition-adapter.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
+import { omitCarriedSnapshots } from "../../runtime-facts-prompt.js";
 import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
+import { NO_RUN_GRANTED_TOOLS, RUN_GRANTED_TOOLS_HEADING } from "../../tool-search-directory.js";
 import { createToolSearchTools } from "../../tool-search.js";
 import { runEmbeddedAttemptPromptPhase } from "./attempt-prompt-phase.js";
 import { createAttemptSetupFixture } from "./attempt-setup.test-support.js";
 import { prepareEmbeddedAttemptSystemPrompt } from "./attempt-system-prompt-prepare.js";
 import { createEmptyPromptBootstrap } from "./attempt-system-prompt.test-support.js";
+import { buildRuntimeContextCustomMessage } from "./runtime-context-prompt.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 const { createFixture, createPromptAssemblyResult, mocks } = await vi.hoisted(
@@ -290,3 +293,20 @@ it.each([
     }
   },
 );
+
+it.each([false, true])("retires prior dispatch guidance with Code Mode %s", async (codeMode) => {
+  const { prepared } = await promptFixture(codeMode, codeMode ? "tools" : "direct");
+  const fragments = prepared.runtimeContextFragments;
+  const prior = buildRuntimeContextCustomMessage("ignored", [
+    {
+      kind: "runtime-instruction",
+      text: `${RUN_GRANTED_TOOLS_HEADING}\nUse dispatch_action for knowledge_remember`,
+    },
+  ]);
+  expect(omitCarriedSnapshots([prior])(fragments).map((f) => f.text)).toContain(
+    NO_RUN_GRANTED_TOOLS,
+  );
+  expect(omitCarriedSnapshots([])(fragments).map((f) => f.text)).not.toContain(
+    NO_RUN_GRANTED_TOOLS,
+  );
+});
