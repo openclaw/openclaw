@@ -1455,6 +1455,7 @@
     "native.android.b6a850f75a8ff0d7": "Collez un jeton Gateway partagé ou un jeton émis par un opérateur.",
     "native.android.b6b59c587196816e": "Avant",
     "native.android.b6cbb8ccb07243d6": "${thousands}k",
+    "native.android.b6d478bc81620948": "Voici le début de la réponse. %1$s",
     "native.android.b6d4a2bc10e2a8e9": "Actualiser la discussion",
     "native.android.b6fe88c88e3b6e43": "Le Gateway n’a pas identifié le fournisseur ${issue.target.title} actif",
     "native.android.b703bcf5f901c629": "Enregistrer une vidéo",
