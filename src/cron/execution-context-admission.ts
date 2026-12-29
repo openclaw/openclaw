@@ -247,10 +247,11 @@ export async function admitScheduledOccurrence(
       job.guestLimit,
       params.resolveGatewayContext?.(),
       startScope,
+      job.scopeLimit,
     );
   };
   const admitRequester = async (run: Parameters<ScheduledOccurrence["admitRequester"]>[0]) => {
-    if (run.operatorAuthority || (requester?.kind !== "channel" && requester?.kind !== "profile")) {
+    if (job.guestLimit || run.operatorAuthority || (requester?.kind !== "channel" && requester?.kind !== "profile")) {
       return undefined;
     }
     const admission = await admitScheduledRequesterGrant(
@@ -272,11 +273,7 @@ export async function admitScheduledOccurrence(
     ownerSender: () => ownerSender,
     admitGuest,
     async admitRequester(run) {
-      if (job.guestLimit) {
-        (await admitGuest(run.agentId))?.release();
-      } else {
-        await admitRequester(run);
-      }
+      await admitRequester(run);
     },
     async mint(input) {
       let run = input;

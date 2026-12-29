@@ -204,17 +204,22 @@ export async function admitCronGuest(
   ceiling: BoundParticipationCeiling,
   context: GatewayRequestContext | undefined,
   startScope: "operator.cron" | "operator.write",
+  scopeLimit: readonly string[] | undefined,
 ) {
   if (!context) {
     throw new GatewayOperatorAccessUnavailableError();
   }
   const facts = { kind: "person", snapshot: { profileId }, agentId } as const;
   const admitted = decideOperatorAdmission(facts, await prepareOperatorAdmission(facts, context));
-  if (!operatorScopeSatisfied(startScope, admitted.authority.scopes)) {
+  if (
+    ![admitted.authority.scopes, scopeLimit ?? admitted.authority.scopes].every((scopes) =>
+      operatorScopeSatisfied(startScope, scopes),
+    )
+  ) {
     admitted.release();
     throw new OperatorRefusalError("role-denies", { action: "run this automation" });
   }
-  return admitParticipation(admitted, ceiling, context);
+  return admitParticipation(admitted, ceiling, context, false, scopeLimit);
 }
 
 async function admitParticipation<T extends RestoredGatewayOperatorAuthority>(
@@ -222,6 +227,7 @@ async function admitParticipation<T extends RestoredGatewayOperatorAuthority>(
   ceiling: BoundParticipationCeiling,
   context: GatewayRequestContext | undefined,
   held?: boolean,
+  scopeLimit?: readonly string[],
 ) {
   try {
     if (!context) {
@@ -238,6 +244,7 @@ async function admitParticipation<T extends RestoredGatewayOperatorAuthority>(
         admitted,
         {
           participationCeiling: participation.ceiling,
+          scopeLimit,
           assertCurrent: participation.assertCurrent,
           assertFenceCurrent: participation.assertCurrent,
           release: participation.release,
