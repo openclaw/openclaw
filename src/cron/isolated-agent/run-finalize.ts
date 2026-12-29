@@ -436,6 +436,7 @@ export async function finalizeCronRun(params: {
     job: prepared.input.job,
     deliveryAttemptFence: prepared.input.deliveryAttemptFence,
     agentId: prepared.agentId,
+    workspaceDir: prepared.workspaceDir,
     agentSessionKey: prepared.agentSessionKey,
     sourceSessionKey: prepared.sourceSessionKey,
     sourceSessionGeneration: prepared.sourceSessionGeneration,
