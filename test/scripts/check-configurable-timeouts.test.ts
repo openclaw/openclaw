@@ -2292,6 +2292,45 @@ it("compares shell deadlines independently and blocks direct PowerShell download
       ["4 fixed -OperationTimeoutSeconds 032", "5 fixed -TimeoutSec 033"],
     ],
     [
+      "scripts/quoted-web-options.ps1",
+      [
+        "Invoke-RestMethod -Uri $uri -OperationTimeoutSeconds $budget -TimeoutSec 17",
+        "Invoke-WebRequest -Uri $uri -ConnectionTimeoutSeconds '018'",
+        "Write-Output '-TimeoutSec \"32\"' \"-OperationTimeoutSeconds '30'\" \"-TimeoutSec '31'\"",
+      ].join("\n"),
+      [
+        'Invoke-RestMethod -Uri $uri -ConnectionTimeoutSeconds:"017" `',
+        "  -oPeRaTiOnTiMeOuTsEcOnDs:`",
+        "  '030'",
+        "Invoke-WebRequest -TimeoutSec:18 -Uri $uri",
+        'Invoke-WebRequest -Uri $uri -tImEoUtSeC:"031"',
+        "Invoke-RestMethod $uri -OperationTimeoutSeconds '0' -TimeoutSec \"2147483648\"",
+        'Invoke-RestMethod $uri -TimeoutSec "$budget" -OperationTimeoutSeconds $budget',
+        "Invoke-WebRequest $uri -Headers @{ note = '-TimeoutSec \"32\"' } -Body \"-OperationTimeoutSeconds '30'\" # -TimeoutSec '31'",
+      ].join("\r\n"),
+      ["2 fixed -oPeRaTiOnTiMeOuTsEcOnDs '030'", '5 fixed -tImEoUtSeC "031"'],
+    ],
+    [
+      "scripts/common-option-targets.ps1",
+      [
+        "Invoke-WebRequest $uri -TimeoutSec 30",
+        "Invoke-WebRequest -ErrorAction Stop $uri -TimeoutSec 31",
+        "Invoke-RestMethod -Uri $uri -OperationTimeoutSeconds 32",
+        "Invoke-RestMethod -WarningAction Continue $uri -OperationTimeoutSeconds 33",
+        "Invoke-WebRequest -UnknownOption $first -TimeoutSec 34",
+        "Invoke-RestMethod @options $first -TimeoutSec 35",
+      ].join("\n"),
+      [
+        "Invoke-WebRequest -Verbose -ErrorAction Stop $URI -ConnectionTimeoutSeconds:030",
+        "Invoke-WebRequest -ErrorAction Stop $mirror -TimeoutSec 31",
+        "Invoke-RestMethod -OperationTimeoutSeconds 32 -WarningAction Continue $URI",
+        "Invoke-RestMethod -WarningAction Continue $mirror -OperationTimeoutSeconds 33",
+        "Invoke-WebRequest -UnknownOption $mirror -TimeoutSec 34",
+        "Invoke-RestMethod @options $mirror -TimeoutSec 35",
+      ].join("\n"),
+      ["2 fixed -TimeoutSec 31", "4 fixed -OperationTimeoutSeconds 33"],
+    ],
+    [
       "scripts/positional-controls.ps1",
       [
         "Invoke-RestMethod -Headers $first @request -TimeoutSec 35",

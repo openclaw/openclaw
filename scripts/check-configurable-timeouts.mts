@@ -1278,26 +1278,21 @@ function dockerfileArguments(text: string, scan: Awaited<ReturnType<typeof shell
 
 const powerShellTimeoutParameter =
   /-(?:(?<operation>OperationTimeoutSeconds)|ConnectionTimeoutSeconds|TimeoutSec)\b/iu;
+const powerShellSeconds = /(?:\d+(?:\.\d+)?|'\d+'|"\d+")/u;
 const powerShellTimeoutBinding = new RegExp(
-  `(?<parameter>${powerShellTimeoutParameter.source})` +
-    /(?:[ \t]+|:[ \t]*)(?<seconds>\d+(?:\.\d+)?)(?=$|[\s;|)"'])/u.source,
+  `(?<parameter>${powerShellTimeoutParameter.source})(?:[ \\t]+|:[ \\t]*)(?<seconds>${powerShellSeconds.source})(?=$|[\\s;|)"'])`,
   "gimu",
 );
-
-const powerShellPositionalUri = new RegExp(
-  String.raw`^(?:[ \t]+(?:-UseBasicParsing|(?:${powerShellTimeoutParameter.source}|-(?:Body|Headers|Method|OutFile))(?:[ \t]+|:[ \t]*)(?![-@])\S+))*[ \t]+(?<word>[^-@#\s]\S*)`,
-  "iu",
+const powerShellBoundSeconds = new RegExp(`^${powerShellSeconds.source}$`, "u");
+const powerShellWebOption = new RegExp(
+  String.raw`(?<!\S)(?:-(?:UseBasicParsing|Verbose|vb|Debug|db)(?::\S+)?|` +
+    String.raw`(?<parameter>(?<timeout>${powerShellTimeoutParameter.source})|-(?:Uri|Body|Headers|Method|OutFile|` +
+    String.raw`(?:Error|Information|Warning)(?:Action|Variable)|Out(?:Buffer|Variable)|PipelineVariable|ProgressAction|` +
+    String.raw`ea|ev|infa|iv|wa|wv|ob|ov|pv|proga))(?:[ \t]+|:[ \t]*)(?<word>[^-@\s]\S*))(?=$|\s)`,
+  "giu",
 );
 
-function powerShellRequestTarget(args: string, text: string, start: number) {
-  const uri =
-    /[ \t]-Uri(?:[ \t]+|:[ \t]*)(?<word>\S+)/iu.exec(args) ?? powerShellPositionalUri.exec(args);
-  if (!uri) {
-    return undefined;
-  }
-  const word = uri.groups!.word!;
-  const at = start + uri.index + uri[0].length - word.length;
-  const raw = text.slice(at, at + word.length);
+function powerShellTarget(raw: string) {
   const variable = /^\$(\w+)$/u.exec(raw) ?? /^"\$(\w+)"$/u.exec(raw);
   if (variable) {
     return "variable:" + variable[1]!.toLowerCase();
@@ -1315,45 +1310,66 @@ async function powerShellDownloadArguments(text: string) {
     "powershell",
   );
   const offsets = new Map<number, TimeoutHit>();
-  const direct =
-    /^[ \t]*(?:\$\w+[ \t]*=[ \t]*)?(Invoke-(?:WebRequest|RestMethod))(?:[ \t]+(?!--(?=[ \t]|$))(?:@\w+|[-\w$:/\\.~?=%+]+))*[ \t]+$/iu;
-  function scan(source: string, start: number, executable: boolean) {
-    for (const binding of source.matchAll(powerShellTimeoutBinding)) {
-      const at = start + binding.index;
-      if (offsets.has(at)) {
-        continue;
+  function record(
+    at: number,
+    parameter: string,
+    seconds: string,
+    operation?: string,
+    command?: string,
+    target?: string,
+  ) {
+    if (offsets.has(at)) {
+      return;
+    }
+    const value = Number(/^['"]/u.test(seconds) ? seconds.slice(1, -1) : seconds);
+    const floor = Math.floor(value);
+    const bound = value - floor === 0.5 && floor % 2 === 0 ? floor : Math.round(value);
+    if (!(bound > 0 && bound <= 2_147_483_647)) {
+      return;
+    }
+    offsets.set(at, {
+      line: 0,
+      api: (command?.toLowerCase() ?? "powershell") + (operation ? ".operation" : ".connection"),
+      consumers: target ? [{ api: target, advisory: false }] : undefined,
+      amount: String(bound),
+      label: parameter + " " + seconds,
+      advisory: !command,
+    });
+  }
+  function scan(source: string, start: number) {
+    const direct =
+      /^[ \t]*(?:\$\w+[ \t]*=[ \t]*)?(Invoke-(?:WebRequest|RestMethod))((?:[ \t]+(?!--(?=\s|$))(?:@\w+|[-\w$:/\\.~?=%+]+)(?=\s|$))*)/gimu;
+    for (const match of source.matchAll(direct)) {
+      const args = match[2]!;
+      const argsStart = start + match.index + match[0].length - args.length;
+      let afterNamedOptions = 0;
+      let uri: string | undefined;
+      const timeouts = [];
+      for (const option of args.matchAll(powerShellWebOption)) {
+        const end = option.index + option[0].length;
+        if (afterNamedOptions + args.slice(afterNamedOptions).search(/\S/u) === option.index) {
+          afterNamedOptions = end;
+        }
+        const { parameter, word, timeout, operation } = option.groups!;
+        if (!word || !parameter) {
+          continue;
+        }
+        const raw = text.slice(argsStart + end - word.length, argsStart + end);
+        if (parameter.toLowerCase() === "-uri") {
+          uri = raw;
+        } else if (timeout && powerShellBoundSeconds.test(raw)) {
+          timeouts.push({ at: argsStart + option.index, parameter, seconds: raw, operation });
+        }
       }
-      const lineStart = source.lastIndexOf("\n", binding.index) + 1;
-      const command = executable && direct.exec(source.slice(lineStart, binding.index))?.[1];
-      if (executable && !command) {
-        continue;
+      const first = /^[ \t]*([^-@#\s]\S*)/u.exec(args.slice(afterNamedOptions));
+      if (uri === undefined && first) {
+        const end = argsStart + afterNamedOptions + first[0].length;
+        uri = text.slice(end - first[1]!.length, end);
       }
-      const { parameter, seconds, operation } = binding.groups!;
-      const value = Number(seconds);
-      const floor = Math.floor(value);
-      const bound = value - floor === 0.5 && floor % 2 === 0 ? floor : Math.round(value);
-      if (!(bound > 0 && bound <= 2_147_483_647)) {
-        continue;
+      const target = uri && powerShellTarget(uri);
+      for (const { at, parameter, seconds, operation } of timeouts) {
+        record(at, parameter, seconds, operation, match[1], target);
       }
-      const end = source.indexOf("\n", binding.index);
-      const argsStart = command ? source.indexOf(command, lineStart) + command.length : lineStart;
-      const target =
-        command &&
-        powerShellRequestTarget(
-          source.slice(argsStart, end === -1 ? undefined : end),
-          text,
-          start + argsStart,
-        );
-      offsets.set(at, {
-        line: 0,
-        api:
-          (command ? command.toLowerCase() : "powershell") +
-          (operation ? ".operation" : ".connection"),
-        consumers: target ? [{ api: target, advisory: false }] : undefined,
-        amount: String(bound),
-        label: parameter + " " + seconds,
-        advisory: !command,
-      });
     }
   }
   const blocks: boolean[] = [];
@@ -1412,7 +1428,7 @@ async function powerShellDownloadArguments(text: string) {
         const parent = groups.pop();
         if (parent) {
           if (!table && parent.executable) {
-            scan(code, start, true);
+            scan(code, start);
           }
           code = parent.code + "~".repeat(code.length + 2);
           start = parent.start;
@@ -1453,8 +1469,15 @@ async function powerShellDownloadArguments(text: string) {
       statementStart = code.length;
     }
   }
-  scan(code, start, true);
-  scan(text, 0, false);
+  scan(code, start);
+  for (const binding of text.matchAll(powerShellTimeoutBinding)) {
+    record(
+      binding.index,
+      binding.groups!.parameter!,
+      binding.groups!.seconds!,
+      binding.groups!.operation,
+    );
+  }
   const ordered = new Map([...offsets].toSorted(([left], [right]) => left - right));
   let line = 0;
   let end = lines[0]!.length + 1;
