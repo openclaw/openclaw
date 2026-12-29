@@ -24,6 +24,19 @@ function hasUnescapedDynamicPattern(text: string): boolean {
   return false;
 }
 
+function hasDynamicConcatenationPattern(node: TreeSitterNode, parts: TreeSitterNode[]): boolean {
+  const text = node.text;
+  if (!text.includes("{")) {
+    return hasUnescapedDynamicPattern(text);
+  }
+  const pattern = parts.map((part) =>
+    part.type === "raw_string" || part.type === "string" || part.type === "ansi_c_string"
+      ? part.text.replaceAll(/[{}]/gu, "x")
+      : part.text,
+  );
+  return hasUnescapedDynamicPattern(pattern.join(""));
+}
+
 const ANSI_C_SIMPLE_ESCAPES: Record<string, string> = {
   "'": "'",
   '"': '"',
@@ -117,6 +130,7 @@ type ShellWordValue = { kind: "literal"; value: string } | { kind: "dynamic"; va
 
 const DYNAMIC_WORD_NODE_TYPES = new Set([
   "arithmetic_expansion",
+  "brace_expression",
   "command_substitution",
   "expansion",
   "process_substitution",
@@ -154,10 +168,11 @@ export function shellWordValue(node: TreeSitterNode): ShellWordValue {
   switch (node.type) {
     case "command_name":
     case "concatenation": {
-      const parts = node.namedChildren;
-      if (
-        node.type === "command_name" ? parts.length === 0 : hasUnescapedDynamicPattern(node.text)
-      ) {
+      const parts = node.children;
+      if (node.type === "concatenation" && hasDynamicConcatenationPattern(node, parts)) {
+        return { kind: "dynamic", value: decodeShellText(node.text) };
+      }
+      if (parts.length === 0) {
         return {
           kind: hasUnescapedDynamicPattern(node.text) ? "dynamic" : "literal",
           value: decodeShellText(node.text),
@@ -168,7 +183,11 @@ export function shellWordValue(node: TreeSitterNode): ShellWordValue {
       for (const part of parts) {
         const partValue = shellWordValue(part);
         value += partValue.value;
-        if (partValue.kind !== "literal") {
+        if (
+          partValue.kind !== "literal" ||
+          (part.type === "$" &&
+            (part.text === "$$" || (part.text === "$" && part.endIndex !== node.endIndex)))
+        ) {
           dynamic = true;
           if (node.type === "command_name") {
             break;

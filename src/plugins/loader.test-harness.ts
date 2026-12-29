@@ -268,6 +268,10 @@ export function expectTelegramLoaded(registry: ReturnType<typeof loadOpenClawPlu
   expect(registry.channels.map((entry) => entry.plugin.id)).toContain("telegram");
 }
 
+export function allowedPluginConfig(plugin: TempPlugin) {
+  return { plugins: { load: { paths: [plugin.file] }, allow: [plugin.id] } };
+}
+
 export function loadRegistryFromSinglePlugin(params: {
   plugin: TempPlugin;
   pluginConfig?: Record<string, unknown>;

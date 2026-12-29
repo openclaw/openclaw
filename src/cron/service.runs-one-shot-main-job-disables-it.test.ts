@@ -17,7 +17,7 @@ import { createHeldCronRunner } from "./service/ops.test-support.js";
 import type { CronServiceDeps } from "./service/state.js";
 import { onTimer } from "./service/timer.test-support.js";
 import { cronStoreKey } from "./store/key.js";
-import type { CronJobCreate } from "./types.js";
+import type { CronJobCreate, CronJobExecutionResult } from "./types.js";
 
 const { makeStorePath } = setupCronServiceSuite({ prefix: "cron-one-shot-" });
 const atMs = Date.parse("2025-12-13T00:00:02.000Z");
@@ -228,6 +228,63 @@ it.each(["scheduled", "manual", "paused manual", "manual enabled mid-run"] as co
     expect(await f.finished).toMatchObject({ jobId: job.id, status: "error" });
     expect(f.history(job.id).map((entry) => entry.status)).toEqual(["error"]);
     expect((await f.cron.update(job.id, { enabled: true })).state.nextRunAtMs).toBeUndefined();
+  },
+);
+
+it("keeps the re-enable attempt after Run now is skipped outside active hours", async () => {
+  let now = atMs;
+  const run = vi
+    .fn<CronServiceDeps["runIsolatedAgentJob"]>()
+    .mockResolvedValueOnce({ status: "error", error: "command failed" })
+    .mockResolvedValue({ status: "ok" });
+  await using f = await fixture({ nowMs: () => now, runIsolatedAgentJob: run });
+  const { job } = await f.run(
+    isolatedJob({
+      deleteAfterRun: false,
+      delivery: { mode: "none" },
+      activeHours: { start: "23:00", end: "01:00", timezone: "UTC" },
+    }),
+  );
+  now = atMs + 2 * 60 * 60_000;
+  await f.cron.run(job.id, "force");
+  now = atMs + 24 * 60 * 60_000;
+  const enabled = await f.cron.update(job.id, { enabled: true });
+  expect(enabled.state.nextRunAtMs).toBe(now);
+  await f.tick(now);
+  expect(run).toHaveBeenCalledTimes(2);
+  expect(f.cron.getJob(job.id)?.state.lastRunStatus).toBe("ok");
+});
+
+it.each(["enabled", "restarted"] as const)(
+  "does not replay a failed one-shot %s during its manual run",
+  async (mode) => {
+    let now = atMs;
+    const held = createDeferred<CronJobExecutionResult>();
+    const started = createDeferred();
+    const run = vi
+      .fn<CronServiceDeps["runIsolatedAgentJob"]>()
+      .mockResolvedValueOnce({ status: "error", error: "command failed" })
+      .mockImplementationOnce(() => {
+        started.resolve();
+        return held.promise;
+      })
+      .mockResolvedValue({ status: "ok" });
+    await using f = await fixture({ nowMs: () => now, runIsolatedAgentJob: run });
+    const { job } = await f.run(isolatedJob({ deleteAfterRun: false, delivery: { mode: "none" } }));
+    now += 60_000;
+    const running = f.cron.run(job.id, "force");
+    try {
+      await started.promise;
+      if (mode === "restarted") {
+        await f.restart(undefined, true);
+      }
+      expect((await f.cron.update(job.id, { enabled: true })).state.nextRunAtMs).toBeUndefined();
+    } finally {
+      held.resolve({ status: "ok" });
+      await running.catch(() => {});
+    }
+    await f.tick((now += 60_000));
+    expect(run).toHaveBeenCalledTimes(2);
   },
 );
 

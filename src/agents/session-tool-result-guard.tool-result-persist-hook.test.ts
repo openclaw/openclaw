@@ -227,6 +227,14 @@ describe("session persistence hooks", () => {
     expect(details.originalDetailKeys).toContain("debug_0");
   });
 
+  it("keeps how a verbose command ended and how long it took", () => {
+    const sm = createGuardedSession();
+    const outcome = { status: "failed", exitCode: null, durationMs: 21_000, timedOut: true };
+    appendToolResultDetails(sm, { ...outcome, aggregated: "x".repeat(10_000) });
+    expectPersistedToolResultDetailsCapped(sm);
+    expect(requirePersistedToolResult(sm).details).toMatchObject(outcome);
+  });
+
   it("caps oversized details returned by tool_result_persist", () => {
     const hookDetails = { aggregated: "x".repeat(20_000) };
     installHook("tool_result_persist", ({ message }) =>

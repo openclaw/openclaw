@@ -18,6 +18,7 @@ import {
   readSessionActorTransactionState,
   writableSessionActorMap,
 } from "./session-actor-transaction.js";
+import { matchesDeletedSessionStateKey } from "./session-deleted-state-key.js";
 import { createSessionTranscriptActiveFactsInserter } from "./session-transcript-active-facts.js";
 import {
   createSessionTranscriptFtsInserter,
@@ -769,6 +770,7 @@ function selectSessionsNeedingTranscriptIndexReconcile(db: EngineConnection) {
     )
     .leftJoin("session_transcript_index_state as st", "st.session_id", "session_windows.session_id")
     .select("session_windows.session_id")
+    .where((eb) => eb.not(matchesDeletedSessionStateKey(eb.ref("session_windows.session_key"))))
     .where((eb) =>
       eb.or([
         eb(eb.fn.coalesce("st.needs_rebuild", eb.val(1)), "!=", 0),

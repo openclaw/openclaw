@@ -41,6 +41,26 @@ struct ChatPullRequestLinksTests {
         #expect(self.resolve("openclaw-file:?path=README.md") == nil)
     }
 
+    @Test func linkTextNamesThePullRequestOnlyAfterItsNumber() throws {
+        let link = "https://github.com/openclaw/openclaw/pull/210798"
+        let url = try #require(URL(string: link))
+        for label in ["#210798 Fix [sic", "this fix", "#210798", "#21079 Other", "#2107981 Other"] {
+            #expect(ChatPullRequestLink.title(of: url, in: ["See [\(label)](\(link))."]) == nil, "\(label)")
+        }
+        for label in ["#210798 Keep the sheet still", "openclaw/openclaw#210798: Keep the sheet still"] {
+            #expect(ChatPullRequestLink.title(of: url, in: ["Hi", "See [\(label)](\(link))."]) ==
+                "Keep the sheet still", "\(label)")
+        }
+        let first = "[#210798 Keep the sheet still](\(link))"
+        #expect(ChatPullRequestLink.title(of: url, in: [first, "Again: \(first)"]) == "Keep the sheet still")
+        #expect(ChatPullRequestLink.title(of: url, in: [first, "[#210798 Keep the sheet still](\(link)/checks)"]) ==
+            "Keep the sheet still")
+        for other in ["[#210798 Another name](\(link))", "[#210798 Another name](\(link)/checks)", "\(link)."] {
+            #expect(ChatPullRequestLink.title(of: url, in: ["\(first) or \(other)"]) == nil, "\(other)")
+        }
+        #expect(ChatPullRequestLink.title(of: url, in: ["\(first), \(link)1"]) == "Keep the sheet still")
+    }
+
     @Test func unlinkedPullRequestFromSheetID() throws {
         let pr = try #require(ChatActivityPullRequest.unlinked(id: "openclaw/openclaw#210798"))
         #expect(pr.url == "https://github.com/openclaw/openclaw/pull/210798")

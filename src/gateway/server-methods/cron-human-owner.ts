@@ -14,7 +14,10 @@ import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { isOpenClawIdEnabled } from "../../shared/openclaw-id-policy.js";
 import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import { prepareUserProfileSelectionAuthority } from "../../state/user-channel-identity-operations.js";
-import { readResidentUserProfileId } from "../../state/user-profile-list.js";
+import {
+  isUserProfileCatalogReady,
+  readResidentUserProfileId,
+} from "../../state/user-profile-list.js";
 import { resolveOpenClawIdOwnerProfile } from "../openclaw-id/owner-account.js";
 import { sameScheduleLineage } from "../openclaw-id/schedule-lineage.js";
 import {
@@ -289,14 +292,43 @@ export function humanCronUpdatePatch(
   const patch: CronJobPatch = Object.fromEntries(
     Object.entries(submitted).filter(isPassiveControl),
   );
-  if (nameEntersPrompt(job) && patch.name !== undefined) {
-    const label = patch.name.trim();
-    if (label !== job.name && patch.displayName === undefined) {
-      patch.displayName = label;
-    }
-    delete patch.name;
-  }
+  keepPromptName(job, patch);
   return { patch, passiveHost };
+}
+
+export function keepPromptName(
+  job: CronStoredJob,
+  patch: CronJobPatch,
+  restoresName = false,
+): void {
+  if (!nameEntersPrompt(job) || patch.name === undefined) {
+    return;
+  }
+  const label = patch.name.trim();
+  if (patch.displayName === undefined && label !== job.name) {
+    patch.displayName = label;
+  } else if (restoresName && patch.displayName === undefined && job.displayName) {
+    patch.displayName = null;
+  }
+  delete patch.name;
+}
+
+export function isAnotherPersonsCronJob(
+  job: CronStoredJob,
+  editorProfileId: string | undefined,
+): boolean {
+  const owner = job.ownerProfileId;
+  if (!owner || owner === GATEWAY_OWNER_PROFILE_ID) {
+    return false;
+  }
+  const resolve = isUserProfileCatalogReady()
+    ? (id: string) => readResidentUserProfileId(id)
+    : (id: string) => id;
+  const resident = resolve(owner);
+  if (!resident) {
+    return false;
+  }
+  return !editorProfileId || (resolve(editorProfileId) ?? editorProfileId) !== resident;
 }
 
 export function assertHumanCronExecutionAccess(

@@ -741,15 +741,31 @@ describe("cron failure alert outcome write-back", () => {
     },
   );
 
-  it.each(["not-delivered", "delivered", "unknown"] as const)(
-    "settles a %s alert that returns after a quiet-hours skip",
-    async (status) => {
+  it.each([
+    ["not-delivered", "skipped"],
+    ["delivered", "skipped"],
+    ["unknown", "skipped"],
+    ["not-delivered", "error"],
+    ["delivered", "error"],
+    ["unknown", "error"],
+    ["not-delivered", "threshold reset"],
+  ] as const)(
+    "settles a pending alert (%s) after %s without a new notification",
+    async (status, intervening) => {
       const { storePath } = fixtures.makeStorePath();
       const job = createAlertJob({ id: crypto.randomUUID(), dueAt });
       delete job.state.runningAtMs;
       job.agentId = "main";
       job.delivery = { mode: "none" };
-      job.failureAlert = { mode: "webhook", to: "https://example.test/alert", after: 1 };
+      const rebuild = intervening === "threshold reset";
+      job.failureAlert = {
+        mode: "webhook",
+        to: "https://example.test/alert",
+        after: rebuild ? 2 : 1,
+      };
+      if (rebuild) {
+        job.trigger = { script: "return { fire: true }" };
+      }
       job.activeHours = { start: "15:01", end: "15:00", timezone: "UTC" };
       await saveCronStore(storePath, { version: 1, jobs: [job] });
       let now = dueAt - 2_500;
@@ -763,18 +779,41 @@ describe("cron failure alert outcome write-back", () => {
       });
       const state = createAlertState({ storePath, nowMs: () => now, sendCronFailureAlert: send });
       state.deps.runIsolatedAgentJob = async () => ({ status: "error", error: "report failed" });
+      let fire = true;
+      state.deps.evaluateCronTrigger = async () => ({ kind: "evaluated", fire });
       const run = () => forceCronRun(state, job.id, "force");
       try {
+        if (rebuild) {
+          await run();
+          expect(send).not.toHaveBeenCalled();
+          now += 500;
+        }
         await run();
         expect(send).toHaveBeenCalledOnce();
-        now = dueAt + 500;
+        if (rebuild) {
+          fire = false;
+          now += 500;
+          await forceCronRun(state, job.id, "force", { runId: "quiet-manual-run" });
+          expect((await loadCronStore(storePath)).jobs[0]?.state.consecutiveErrors).toBe(0);
+          fire = true;
+        }
+        now = intervening === "skipped" ? dueAt + 500 : dueAt - 1_000;
         await run();
-        expect((await loadCronStore(storePath)).jobs[0]?.state.lastRunStatus).toBe("skipped");
+        const middle = (await loadCronStore(storePath)).jobs[0]?.state;
+        expect(middle?.lastRunStatus).toBe(rebuild ? "error" : intervening);
+        if (rebuild) {
+          expect(middle?.consecutiveErrors).toBe(1);
+        }
+        expect(send).toHaveBeenCalledOnce();
         gate.resolve();
         await send.mock.results[0]?.value;
         expect(
           (await loadCronStore(storePath)).jobs[0]?.state.lastFailureNotificationDeliveryStatus,
         ).toBe(status);
+        expect(send).toHaveBeenCalledOnce();
+        expect(state.deps.enqueueSessionEvent).toHaveBeenCalledTimes(
+          status === "not-delivered" ? 1 : 0,
+        );
         now = dueAt + 61_000;
         await run();
         await Promise.all(send.mock.results.map(({ value }) => value));
@@ -786,7 +825,11 @@ describe("cron failure alert outcome write-back", () => {
           storeKey: state.deps.storeKey,
           jobId: job.id,
         });
-        expect(history.entries.map((entry) => entry.status)).toEqual(["error", "skipped", "error"]);
+        expect(history.entries.map((entry) => entry.status)).toEqual(
+          rebuild
+            ? ["error", "error", "skipped", "error", "error"]
+            : ["error", intervening, "error"],
+        );
         expect(history.entries[1]?.failureNotificationDelivery).toBeUndefined();
       } finally {
         gate.resolve();

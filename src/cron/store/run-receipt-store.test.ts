@@ -32,6 +32,7 @@ import { createCronServiceState } from "../service/state.js";
 import { loadCronStore, saveCronStore } from "../store.js";
 import type { CronJob, CronJobPatch, CronStoredJob, CronToolsAllowProvenance } from "../types.js";
 import { cronStoreKey } from "./key.js";
+import { countOneShotFailedAttemptsInDatabase } from "./run-finalization.worker.js";
 import { recordCronRunInDatabase } from "./run-history.kernel.js";
 import { settleCronDeliveryInDatabase } from "./run-receipt-delivery.js";
 import {
@@ -287,6 +288,46 @@ it("allocates portable cursors inside the claim and reuses a deleted maximum", a
       { receipt_id: first.receiptId, cursor_id: 1 },
       { receipt_id: third.receiptId, cursor_id: 2 },
     ]);
+  });
+});
+
+it("counts a one-shot's failed attempts from its own store's receipts since its scheduled time", async () => {
+  await withOpenClawTestState({ label: "cron-receipt-one-shot-attempts" }, async (fixture) => {
+    const storePath = fixture.statePath("cron", "jobs.json");
+    const otherStorePath = fixture.statePath("cron", "other-jobs.json");
+    const job = makeCronReceiptJob("dentist-reminder");
+    await saveCronStore(storePath, { version: 1, jobs: [job] });
+    await saveCronStore(otherStorePath, { version: 1, jobs: [job] });
+    const scheduledAtMs = 10_000;
+    const attempt = async (path: string, startedAtMs: number, status: "error" | "interrupted") => {
+      const handle = claimCronRunReceiptForTest(path, job, startedAtMs);
+      await finishCronRunReceiptAsync({ handle, status, finishedAtMs: startedAtMs + 1 });
+      return handle;
+    };
+    const count = (receiptId?: string, consecutiveErrors?: number) =>
+      runOpenClawStateWriteTransaction(({ db }) =>
+        countOneShotFailedAttemptsInDatabase({
+          database: db,
+          storeKey: cronStoreKey(storePath),
+          job: {
+            ...job,
+            schedule: { kind: "at", at: new Date(scheduledAtMs).toISOString() },
+            state: { ...job.state, consecutiveErrors },
+          },
+          receiptId,
+        }),
+      );
+    await attempt(storePath, scheduledAtMs - 1_000, "error");
+    await attempt(storePath, scheduledAtMs, "error");
+    await attempt(storePath, scheduledAtMs + 100, "interrupted");
+    await attempt(otherStorePath, scheduledAtMs + 200, "error");
+    const current = await attempt(storePath, scheduledAtMs + 300, "error");
+    expect(count(current.receiptId, 2)).toBe(1);
+    expect(count(current.receiptId, 3)).toBeUndefined();
+    for (let index = 0; index < 62; index += 1) {
+      await attempt(storePath, scheduledAtMs + 400 + index * 2, "error");
+    }
+    expect(count()).toBeUndefined();
   });
 });
 

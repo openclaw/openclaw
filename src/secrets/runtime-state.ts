@@ -47,6 +47,7 @@ import {
   setActiveDegradedSecretOwners,
   type DegradedSecretOwner,
 } from "./runtime-degraded-state.js";
+import type { PreparedConfigSecrets } from "./runtime-preflight.js";
 import {
   hasSameSecretProviderDefinition,
   canReusePreparedCredentials,
@@ -87,9 +88,34 @@ let activeSnapshotLineageAuthStores: PreparedSecretsRuntimeSnapshot["authStores"
 let activeSnapshotLineageAuthMutations: ReturnType<typeof captureAuthStoreMutationLineage> = {};
 let activeRefreshContext: SecretsRuntimeRefreshContext | null = null;
 const preparedSnapshotRefreshContext = new WeakMap<
-  PreparedSecretsRuntimeSnapshot,
+  PreparedConfigSecrets,
   SecretsRuntimeRefreshContext
 >();
+const verifiedSshWrites = new WeakMap<
+  object,
+  { snapshot: PreparedSecretsRuntimeSnapshot; expectedRevision: number }
+>();
+
+function isPreparedSnapshot(value: PreparedConfigSecrets): value is PreparedSecretsRuntimeSnapshot {
+  return preparedSnapshotRefreshContext.has(value);
+}
+
+export function rememberVerifiedSshWrite(
+  write: object,
+  snapshot: PreparedConfigSecrets,
+  expectedRevision: number,
+) {
+  if (isPreparedSnapshot(snapshot)) {
+    verifiedSshWrites.set(write, { snapshot, expectedRevision });
+  }
+}
+
+export function getVerifiedSshWrite(write: object | undefined) {
+  if (!write) {
+    return undefined;
+  }
+  return verifiedSshWrites.get(write);
+}
 
 type ProfileOwner = "absent" | "external" | "inherited" | "local";
 type ProfileOwnerMutationLineage = {

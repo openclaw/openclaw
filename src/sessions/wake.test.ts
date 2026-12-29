@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { captureExecRequestCancellation } from "../agents/bash-process-control.js";
+import { createAgentRunDirectAbortError } from "../agents/run-termination.js";
 import type {
   SessionEventOptions,
   SessionEventOutcome,
@@ -121,6 +122,7 @@ function owed(
     requester?: string;
     request?: ExecRequestOwner;
     sourceRunId?: string;
+    execDelivery?: SessionEventOptions["execDelivery"];
     mcpTask?: true;
   } = {},
 ) {
@@ -131,7 +133,11 @@ function owed(
       to: chatRef({ agentId: "main", sessionKey, storePath }),
       kind: "exec",
       text: id,
-      originFacts: { sourceRunId: options.sourceRunId, mcpTask: options.mcpTask },
+      originFacts: {
+        execDelivery: options.execDelivery,
+        sourceRunId: options.sourceRunId,
+        mcpTask: options.mcpTask,
+      },
     },
     requester: options.requester ?? "owner",
     options: options.request && withExecRequestOwners({}, [options.request]),
@@ -247,6 +253,48 @@ test("Stop finds a waiting result whose process record is gone", async () => {
   ]);
   await expect(second.settled).resolves.toBe(false);
   expect(captureExecRequestCancellation({ agentId: "main", sessionKey }).owners).toEqual([]);
+});
+
+test.each([
+  { first: "a Stop", reasons: [undefined, "authority-revoked"], cause: "user-stop" },
+  { first: "lost access", reasons: ["authority-revoked", undefined], cause: "revoked" },
+  {
+    first: "lost access, with its notice taken back,",
+    reasons: ["authority-revoked", undefined],
+    cause: "revoked",
+    takenBack: true,
+  },
+])("$first decides why a result ends when both come together", async (stop) => {
+  const request = createExecRequestOwner({ runId: "first", agentId: "main", sessionKey });
+  const result = owed("a", { request });
+  const stops = stop.reasons.map((reason) => ({
+    reason: reason ? createAgentRunDirectAbortError("authority-revoked") : undefined,
+    commands: captureExecRequestCancellation({ agentId: "main", sessionKey }),
+  }));
+  for (const { reason, commands } of stops) {
+    commands.cancel(undefined, reason);
+  }
+  if (stop.takenBack) {
+    expect(result.withdraw()).toBe(true);
+  }
+  await Promise.all(stops.map(({ commands }) => commands.settle()));
+  await vi.advanceTimersByTimeAsync(2_000);
+  await expect(result.settled).resolves.toBe(false);
+  expect(turns()).toEqual([]);
+  expect(new Set(withheld.map(([, cause]) => cause))).toEqual(new Set([stop.cause]));
+});
+
+test("a result whose queued turn was cleared without a Stop stays owed", async () => {
+  mocks.enqueue.mockImplementationOnce(() =>
+    turn({ status: "cancelled", executionStarted: false, admissionDeferred: true }),
+  );
+  const result = owed("a");
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(withheld).toEqual([]);
+  mocks.enqueue.mockImplementationOnce(readsRow);
+  await vi.advanceTimersByTimeAsync(2_000);
+  await expect(result.settled).resolves.toBe(true);
+  expect(turns()).toEqual(["a", "a"]);
 });
 
 test("Stop reaches a turn that already read a recovered result", async () => {
@@ -434,6 +482,15 @@ test.each([{ sessionId: "replacement" }, { lifecycleRevision: "second" }])(
   },
 );
 
+test("keeps a marked command separate from private results by the same requester", async () => {
+  const execDelivery = { visibility: "parent", reportRoute: "topic" } as const;
+  owed("requested", { execDelivery });
+  owed("internal", { execDelivery: { visibility: "parent" } });
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(turns()).toEqual(["requested", "internal"]);
+  expect(mocks.enqueue.mock.calls[0]?.[1].execDelivery).toEqual(execDelivery);
+});
+
 test("a finished MCP job gets its own turn beside finished commands", async () => {
   owed("command");
   owed("job", { mcpTask: true });
@@ -610,6 +667,22 @@ test("a result read while combining fails is withheld and the other still arrive
   expect(turns()).toEqual(["a"]);
   expect(withheld).toEqual([["b", "user-stop"]]);
   await expect(second.settled).resolves.toBe(false);
+});
+
+test("a restart during backoff keeps only the unread result after a failed withdrawal", async () => {
+  const admitted = createDeferredCore<{ target: SessionEventTarget }>();
+  const read = owed("read", { admit: () => admitted.promise });
+  const unread = owed("unread", { sourceRunId: "another" });
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(read.withdraw()).toBe(true);
+  vi.mocked(owedStore.withhold).mockRejectedValueOnce(new Error("storage unavailable"));
+  admitted.resolve({ target });
+  await vi.advanceTimersByTimeAsync(0);
+  gatewayWork.markGatewayRestartDraining();
+  await vi.advanceTimersByTimeAsync(0);
+  await expect(Promise.all([read.settled, unread.settled])).resolves.toEqual([false, false]);
+  expect(turns()).toEqual([]);
+  expect([...rows.keys()]).toEqual(["unread"]);
 });
 
 test("a restart leaves every result for the next start", async () => {

@@ -34,7 +34,7 @@ import type { AdmittedWebInboundMessage } from "../../inbound/types.js";
 import { formatError } from "../../session.js";
 import { deliverWebReply } from "../deliver-reply.js";
 import { whatsappInboundLog } from "../loggers.js";
-import { maybeSendAckReaction } from "./ack-reaction.js";
+import { maybeSendAckReaction, maybeSendJoinedReaction } from "./ack-reaction.js";
 import { hasWhatsAppAudioBody, transcribeWhatsAppAudioMessage } from "./audio-preflight.js";
 import {
   groupHistoryScope,
@@ -115,6 +115,7 @@ export async function processMessage(params: {
   ackAlreadySent?: boolean;
   ackReaction?: AckReactionHandle | null;
   statusReactionController?: StatusReactionController | null;
+  isBroadcast?: boolean;
   preflightAudioTranscript?: string | null;
   buildContext: typeof buildChannelInboundEventContext;
   dispatchReplyFromConfig?: NonNullable<ChannelInboundTurnPlan["dispatchReplyFromConfig"]>;
@@ -272,8 +273,9 @@ export async function processMessage(params: {
     void statusReactionController.setQueued();
   }
 
-  if (!statusReactionController && !params.ackReaction && params.ackAlreadySent !== true) {
-    await maybeSendAckReaction({
+  let ackReaction = params.ackReaction;
+  if (!statusReactionController && !ackReaction && params.ackAlreadySent !== true) {
+    ackReaction = await maybeSendAckReaction({
       cfg: params.cfg,
       msg: params.msg,
       agentId: params.route.agentId,
@@ -551,5 +553,21 @@ export async function processMessage(params: {
   if (turnResult.admission.kind === "dispatch" && conversationKind === "direct") {
     params.onDirectDispatch?.();
   }
-  return finalizeReply?.(turnResult.dispatchResult) ?? false;
+  const { dispatchResult } = turnResult;
+  if (
+    dispatchResult.deferredToActiveRun === "steer" &&
+    turnResult.admission.kind === "dispatch" &&
+    !dispatchResult.sendPolicyDenied &&
+    dispatchResult.sourceReplyDeliveryMode !== "message_tool_only" &&
+    !statusReactionController &&
+    !params.isBroadcast
+  ) {
+    void maybeSendJoinedReaction({
+      cfg: params.cfg,
+      msg: params.msg,
+      verbose: params.verbose,
+      ackReaction,
+    });
+  }
+  return finalizeReply?.(dispatchResult) ?? false;
 }

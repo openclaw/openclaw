@@ -19,6 +19,11 @@ import {
 } from "@modelcontextprotocol/core";
 import { z } from "zod";
 import {
+  captureMcpRequestTrace,
+  runWithRestoredMcpTrace,
+  withMcpToolResultTrace,
+} from "../infra/diagnostic-trace-propagation.js";
+import {
   captureGuardedFetchRequestAuthority,
   withGuardedFetchRequestAuthority,
 } from "../infra/net/fetch-request-authority.js";
@@ -41,6 +46,7 @@ type View = {
 };
 type ActiveRequest = {
   view: View;
+  restore: <T>(run: () => T) => T;
   signal: AbortSignal;
   assertCurrent: () => void;
   holdForHumanInput: () => () => void;
@@ -104,7 +110,7 @@ export function createNativeMcpClientBridge(params: {
     signal.throwIfAborted();
     const release = humanInput ? call.holdForHumanInput() : undefined;
     try {
-      const result = await call.view.restore(run, call.view, signal);
+      const result = await call.restore(() => run(call.view, signal));
       call.assertCurrent();
       signal.throwIfAborted();
       return result;
@@ -212,7 +218,7 @@ export function createNativeMcpClientBridge(params: {
         assertOpen();
         context.assertCurrent();
       },
-      restore: AsyncLocalStorage.snapshot(),
+      restore: runWithRestoredMcpTrace(undefined, () => AsyncLocalStorage.snapshot()),
       listeners: new Set(),
     };
     views.add(view);
@@ -221,6 +227,8 @@ export function createNativeMcpClientBridge(params: {
       request: (options: RequestOptions & { signal: AbortSignal }) => Promise<T>,
       method?: "tools/list",
     ): Promise<T> => {
+      const restoreTrace = captureMcpRequestTrace();
+      const restore = <R>(invoke: () => R) => view.restore(() => restoreTrace(invoke));
       const signal = AbortSignal.any([view.signal, options.signal]);
       const assertCurrent = () => {
         view.assertCurrent();
@@ -242,6 +250,7 @@ export function createNativeMcpClientBridge(params: {
             assertActive();
             const call = {
               view,
+              restore,
               signal: requestOptions.signal,
               assertCurrent: assertActive,
               holdForHumanInput,
@@ -256,14 +265,14 @@ export function createNativeMcpClientBridge(params: {
             };
             requestOptions.signal.addEventListener("abort", onAbort, { once: true });
             try {
-              return await view.restore(() =>
+              return await restore(() =>
                 withGuardedFetchRequestAuthority(assertActive, () =>
                   request({
                     ...requestOptions,
                     onprogress: options.onprogress
                       ? (progress) => {
                           assertActive();
-                          view.restore(options.onprogress!, progress);
+                          restore(() => options.onprogress!(progress));
                         }
                       : undefined,
                   }),
@@ -300,16 +309,22 @@ export function createNativeMcpClientBridge(params: {
       options: NativeMcpRequestOptions,
       validateResult?: (result: T) => void,
     ): Promise<NativeMcpResponse<T>> => {
-      const result = await run(options, (requestOptions) =>
-        params.transportType === "stdio"
-          ? client.request({ method, params: input }, withInputRequired(schema), {
-              ...requestOptions,
-              allowInputRequired: true,
-            })
-          : client.request({ method, params: input }, schema, requestOptions),
-      );
+      const result = await withMcpToolResultTrace(async (traceOptions) => {
+        const response = await run(options, (requestOptions) =>
+          params.transportType === "stdio"
+            ? client.request({ method, params: input }, withInputRequired(schema), {
+                ...requestOptions,
+                ...traceOptions,
+                allowInputRequired: true,
+              })
+            : client.request({ method, params: input }, schema, requestOptions),
+        );
+        if (!isInputRequiredResult(response)) {
+          validateResult?.(response);
+        }
+        return response;
+      });
       if (!isInputRequiredResult(result)) {
-        validateResult?.(result);
         return { kind: "complete", result };
       }
       let resumed = false;
@@ -379,7 +394,9 @@ export function createNativeMcpClientBridge(params: {
         params.validatorForCall(input.name);
         return {
           kind: "complete",
-          result: await run(options, (request) => client.callTool(input, request)),
+          result: await withMcpToolResultTrace((traceOptions) =>
+            run(options, (request) => client.callTool(input, { ...request, ...traceOptions })),
+          ),
         };
       },
       readResource: (input, options) =>

@@ -103,7 +103,7 @@ export function prepareSessionEventOccurrence(text: string, options: SessionEven
     agentId: context.agentId,
     route,
     execRequestOwners,
-    cancel: () => controller.abort(),
+    cancel: (abortReason?: Error) => controller.abort(abortReason),
   });
   let releaseOperatorAuthority: (() => void) | undefined;
   try {

@@ -72,11 +72,8 @@ openclaw-activity-page {
 
 .activity-feed__feedback {
   display: flex;
-  flex: 0 0 var(--settings-control-height);
-  min-height: var(--settings-control-height);
   align-items: center;
   gap: var(--space-2);
-  margin: 0 calc(var(--activity-inset) + var(--space-4));
 }
 
 .activity-feed__feedback > span {
@@ -240,12 +237,10 @@ openclaw-activity-page {
 .activity-feed__git {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  font-size: var(--control-ui-text-xs);
 }
 
 .activity-feed__note {
+  flex-wrap: wrap;
   color: var(--muted);
 }
 
@@ -254,25 +249,8 @@ openclaw-activity-page {
   border: 0;
   background: transparent;
   font: inherit;
-  color: var(--muted);
-  text-decoration: underline;
-  text-decoration-color: var(--border-strong);
   text-underline-offset: 2px;
   cursor: var(--cursor-action);
-}
-
-.activity-feed__note-action:hover,
-.activity-feed__note-action:focus-visible {
-  color: var(--text);
-}
-
-.activity-feed__note-action:disabled {
-  color: var(--muted);
-  text-decoration: none;
-}
-
-.activity-feed__git {
-  padding: 0 var(--space-4) var(--space-3) calc(var(--space-4) + 28px + var(--space-3));
 }
 
 .activity-feed__pr,
@@ -491,7 +469,6 @@ openclaw-activity-page {
   .activity-feed__feedback {
     position: relative;
     z-index: 1;
-    margin: 0 var(--activity-inset) calc(-1 * var(--settings-control-height));
     pointer-events: none;
   }
 
@@ -1050,21 +1027,10 @@ openclaw-activity-page {
 }
 
 .activity-profile__feedback {
-  display: flex;
   flex: 1;
-  min-height: 0;
-  margin: 0;
-  align-items: center;
-  gap: var(--space-2);
   min-width: 0;
   color: var(--muted);
   font-size: var(--control-ui-text-sm);
-}
-
-.activity-profile__feedback > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .activity-feed__period-compact {
@@ -1126,10 +1092,6 @@ openclaw-activity-page {
 .activity-feed .activity-feed__session {
   min-height: 0;
   padding: 0;
-}
-
-.activity-feed .activity-feed__git {
-  padding-inline: calc(32px + var(--space-3)) 0;
 }
 
 .activity-feed__session-meta:not(:has(.session-row__fact, .activity-feed__git)) {
@@ -1306,16 +1268,12 @@ openclaw-activity-page {
 .activity-feed__session-meta {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
   min-width: 0;
   color: var(--muted);
-  font-size: var(--control-ui-text-sm);
 }
 
 .activity-feed__session-meta .activity-feed__git {
-  flex-wrap: nowrap;
   gap: 0 10px;
-  padding: 0;
   font-size: 12px;
 }
 
@@ -1402,6 +1360,12 @@ openclaw-activity-page {
   font-size: 12px;
   line-height: 16px;
   mask-image: linear-gradient(90deg, black calc(100% - 28px), transparent);
+}
+
+.activity-feed__session-meta:has(.activity-feed__pr) {
+  overflow-x: auto;
+  scrollbar-width: none;
+  mask-image: none;
 }
 
 .activity-feed__session-meta > :not(:empty) ~ :not(:empty)::before {

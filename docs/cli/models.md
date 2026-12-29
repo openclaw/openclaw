@@ -24,7 +24,7 @@ openclaw models set-image <model-or-alias>
 openclaw models scan
 ```
 
-Bare `openclaw models` runs `openclaw models status`, with or without `--json`.
+`models [--json|--status-json|--status-plain] [--agent <id>]` runs `status`.
 
 `status`, `list`, and `auth` subcommands accept `--agent <id>`. Without it, status and list use `agents.defaults.systemAgent.agentId`, or the only configured agent. Commands that change credentials require `--agent <id>` when you have multiple agents.
 
@@ -213,7 +213,7 @@ openclaw models fallbacks remove <model-or-alias>
 openclaw models fallbacks clear
 ```
 
-These commands manage `agents.defaults.model.fallbacks`. `openclaw models image-fallbacks` has the same subcommands for `agents.defaults.imageModel.fallbacks`.
+Manage `agents.defaults.model.fallbacks`; `models image-fallbacks` manages `agents.defaults.imageModel.fallbacks`. Both accept `--json` for add/remove/clear.
 
 ## Personal model accounts
 
@@ -278,18 +278,18 @@ openclaw models auth order set --provider <id> <profileIds...>
 openclaw models auth order clear --provider <id>
 ```
 
-| Command                | Effect                                                                                                                                               |
-| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `add`                  | Interactive helper that starts the right sign-in or token flow.                                                                                      |
-| `list`                 | Lists saved profiles, with cooldowns and recovery actions. Never prints secrets.                                                                     |
-| `login`                | Runs a provider's sign-in flow. Options below.                                                                                                       |
-| `login-github-copilot` | Same as `login --provider github-copilot --method device`. `--yes` overwrites an existing profile.                                                   |
-| `activate`             | Tests a saved sign-in, then selects its model and account. A failed test changes nothing.                                                            |
-| `logout`               | Removes one profile and its entries in `auth.profiles` and `auth.order`. Prompts unless you pass `--yes`. Your default model stays the same.         |
-| `paste-api-key`        | Saves an API key. Updates the active saved key, or creates `<provider>:manual`. Use `--profile-id` for a named profile.                              |
-| `setup-token`          | Runs the provider's token sign-in. Needs an interactive terminal.                                                                                    |
-| `paste-token`          | Saves a token to `<provider>:manual` or `--profile-id`. `--expires-in <duration>` sets an expiry such as `365d` or `12h`.                            |
-| `order`                | Sets the profile priority for one agent and provider. It takes precedence over the `auth.order.<provider>` config key. `clear` removes the override. |
+| Command                | Effect                                                                                                                                       |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `add`                  | Interactive helper that starts the right sign-in or token flow.                                                                              |
+| `list`                 | Lists saved profiles, with cooldowns and recovery actions. Never prints secrets.                                                             |
+| `login`                | Runs a provider's sign-in flow. Options below.                                                                                               |
+| `login-github-copilot` | Same as `login --provider github-copilot --method device`. `--yes` overwrites an existing profile.                                           |
+| `activate`             | Tests a saved sign-in, then selects its model and account. A failed test changes nothing.                                                    |
+| `logout`               | Removes one profile and its entries in `auth.profiles` and `auth.order`. Prompts unless you pass `--yes`. Your default model stays the same. |
+| `paste-api-key`        | Saves an API key. Updates the active saved key, or creates `<provider>:manual`. Use `--profile-id` for a named profile.                      |
+| `setup-token`          | Runs the provider's token sign-in. Needs an interactive terminal.                                                                            |
+| `paste-token`          | Saves a token to `<provider>:manual` or `--profile-id`. `--expires-in <duration>` sets an expiry such as `365d` or `12h`.                    |
+| `order`                | Overrides `auth.order.<provider>` per agent. `set --json` and `clear --json` show the resulting order, including any inherited order.        |
 
 `login` options:
 

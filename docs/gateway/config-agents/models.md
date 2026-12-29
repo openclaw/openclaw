@@ -167,9 +167,23 @@ Without `--merge`, a change that would remove entries is refused unless you pass
 | `repetitionGuard`                  | `"standard"` (default) or `"aggressive"`, which stops loops earlier but can cut off intended repetition. Built-in agent loop only. See [repetition stops](/gateway/local-models#output-budgets-and-repetition-stops). |
 | `repetitionRecovery`               | `"stop"` (default) or `"continue-once"`, which makes one more request if the model starts repeating after its tools finish. Set it on a model entry only. It can cost another call.                                   |
 | `provider`                         | OpenRouter routing. Set a default at `models.providers.openrouter.params.provider`. See [OpenRouter](/providers/openrouter#advanced-configuration).                                                                   |
-| `extra_body` (or `extraBody`)      | JSON merged into `openai-completions` requests, for example a [safety identifier](/providers/openai/advanced#native-vs-openai-compatible-routes). It wins over generated keys.                                        |
+| `extra_body` (or `extraBody`)      | JSON merged into `openai-completions` requests, for example a [safety identifier](/providers/openai/advanced#native-vs-openai-compatible-routes). It overrides generated keys subject to provider limits.             |
 | `chat_template_kwargs`             | Chat template arguments for vLLM and compatible servers.                                                                                                                                                              |
 | `preserveThinking`                 | Z.AI only. Keeps earlier reasoning. See [Z.AI](/providers/zai#advanced-configuration).                                                                                                                                |
+
+For direct requests to the [Xiaomi MiMo](/providers/xiaomi#reasoning-models)
+V2.5 and V2.6 text models in the catalog, the resolved model capabilities
+can limit a saved `extra_body.reasoning_effort` of `"max"` on both native and
+custom URLs.
+
+- When the declared list excludes `max`, OpenClaw keeps `high` if the
+  list permits it and the request already selected it. Otherwise it omits
+  the field.
+- With an empty list or `compat.supportsReasoningEffort: false`, OpenClaw
+  omits the field.
+
+OpenClaw keeps the saved `max`. It applies again when the resolved model
+permits it or declares no effort restriction.
 
 Google does not receive `presencePenalty` or `frequencyPenalty`.
 

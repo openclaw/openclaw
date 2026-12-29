@@ -28,6 +28,7 @@ import {
   type CronCreatorToolAllowlistEntry,
 } from "../../agents/tools/cron-tool.js";
 import type { SessionEntry } from "../../config/sessions.js";
+import { resolveSessionLimitSource } from "../../config/sessions/session-entry-provenance.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
@@ -103,7 +104,7 @@ export async function resolveSkillDispatchTools(params: {
       sessionKey: params.sessionKey,
       subagentSessionKey: params.sessionKey,
       agentId: resolvedAgentId,
-      spawnedBy: params.sessionEntry?.spawnedBy,
+      spawnedBy: resolveSessionLimitSource(params.sessionEntry).sessionKey,
       requesterOrigin: params.requesterOrigin,
     }),
   );

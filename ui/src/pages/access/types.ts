@@ -132,7 +132,7 @@ export type Link = {
 export type StatusResult = {
   status: {
     state: "off" | "unconfigured" | "on" | "failed";
-    tunnel?: { state: string; relayUrl?: string };
+    tunnel?: { state: string; relayUrl?: string; relayOnline?: boolean };
   };
   link: Link;
   channel: "local_operator" | "tunnel" | null;

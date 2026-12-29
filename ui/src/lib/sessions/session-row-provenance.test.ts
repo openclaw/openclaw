@@ -203,6 +203,7 @@ describe("session row provenance", () => {
       const details = {
         thinkingLevels: [{ id: "high", label: "High" }],
         toolOverrides: { webSearch: false },
+        goalWaitingChildren: 3,
         ...(rowMode !== "compact" ? { model: "test-model", totalTokens: 123 } : {}),
       };
       const expectedDetails = structuredClone(details);
@@ -227,6 +228,7 @@ describe("session row provenance", () => {
       const next = provenance.mergeRow(merged, cleared);
       expect(next.thinkingLevels).toBeUndefined();
       expect(next.toolOverrides).toBeUndefined();
+      expect(next.goalWaitingChildren).toBeUndefined();
       expect(next.model).toBeUndefined();
       expect(next.totalTokens).toBeUndefined();
       expect(next.rowMode).toBeUndefined();

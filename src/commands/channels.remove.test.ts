@@ -321,6 +321,27 @@ describe("channelsRemoveCommand", () => {
     return scopedPlugin;
   }
 
+  it.each([
+    { deleteConfig: true, action: "delete", allowConfigSizeDrop: true },
+    { deleteConfig: false, action: "disable", allowConfigSizeDrop: undefined },
+  ])(
+    "allows an intentional size drop only when $action removes config",
+    async ({ deleteConfig, allowConfigSizeDrop }) => {
+      installWorkAccountChannel();
+
+      await channelsRemoveCommand(
+        { channel: "external-chat", account: "work", delete: deleteConfig },
+        runtime,
+        { hasFlags: true },
+      );
+
+      const writeOptions = configMocks.replaceConfigFile.mock.lastCall?.[0].writeOptions as
+        | { allowConfigSizeDrop?: boolean }
+        | undefined;
+      expect(writeOptions?.allowConfigSizeDrop).toBe(allowConfigSizeDrop);
+    },
+  );
+
   function expectNoRemoval(message: string) {
     expect(gatewayMocks.callGateway).not.toHaveBeenCalled();
     expect(configMocks.writeConfigFile).not.toHaveBeenCalled();

@@ -841,12 +841,28 @@ it.each(["direct", "dispatch_action", "code-mode", "direct-no-search"] as const)
     expect.soft(bobKeys.length).toBeGreaterThan(0);
     expect.soft(bobKeys).not.toContain(undefined);
     expect.soft(bobKeys).not.toContain(aliceKey);
-    expect.soft(bobSeries).toContain("restarted:requester-mcp-listing");
+    expect.soft(bobSeries).toContain("restarted:route:surface");
     for (const surface of ["tools", "system", "bobResults"] as const) {
       expect
         .soft(surfaces.map((request) => request[surface]).join("\n"), `Bob's ${surface}`)
         .not.toContain(marker);
     }
+
+    phase = "Alice's call after Bob joined";
+    const returnPromptStart = prompt.mock.results.length;
+    expect
+      .soft(await ask(gateway.client, sessionKey, "Which account am I using?"))
+      .toContain("signed in as alice-account");
+    expect
+      .soft(accounts.toolCallAccounts)
+      .toEqual(["alice-account", "bob-account", "alice-account"]);
+    expect
+      .soft(
+        prompt.mock.results
+          .slice(returnPromptStart)
+          .map((result) => (result.type === "return" ? result.value.seriesStatus : undefined)),
+      )
+      .toContain("restarted:requester-mcp-listing");
   },
 );
 

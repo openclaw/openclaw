@@ -296,7 +296,7 @@ extensions/google/embedding-batch.ts	3
 extensions/google/music-generation-provider.ts	1
 extensions/google/oauth-token-shared.ts	1
 extensions/google/provider-registration.ts	2
-extensions/google/realtime-voice-provider.ts	3
+extensions/google/realtime-voice-provider.ts	1
 extensions/google/transport-stream.ts	10
 extensions/google/vertex-adc.ts	3
 extensions/google/video-generation-provider.ts	1
@@ -755,7 +755,6 @@ extensions/telegram/src/probe.ts	3
 extensions/telegram/src/reply-parameters.ts	2
 extensions/telegram/src/request-timeouts.ts	1
 extensions/telegram/src/rich-message.ts	1
-extensions/telegram/src/security-audit.ts	3
 extensions/telegram/src/send-actions.ts	2
 extensions/telegram/src/send-context.ts	1
 extensions/telegram/src/send-edit.ts	1
@@ -1525,7 +1524,7 @@ src/config/mcp-config.ts	1
 src/config/merge-patch.ts	1
 src/config/model-input-normalization.ts	2
 src/config/model-input.ts	1
-src/config/mutate.ts	2
+src/config/mutate.ts	1
 src/config/official-external-channel-secret-schema.ts	3
 src/config/plugin-auto-enable.shared.ts	1
 src/config/plugin-install-record-map.ts	1

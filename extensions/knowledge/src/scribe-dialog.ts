@@ -1,3 +1,4 @@
+import { learningEstimate } from "./conversation-progress.js";
 import { t } from "./i18n/index.js";
 import { button, choice, el } from "./page-dom.js";
 import { mailFields } from "./scribe-mail-fields.js";
@@ -10,7 +11,8 @@ import {
   GRANOLA_SCHEDULE,
   REVIEW_NIGHTLY_SCHEDULE,
   REVIEW_WEEKLY_SCHEDULE,
-  runPrompt,
+  isLearningPrompt,
+  ongoingPrompt,
   scribeLabel,
   scribeSetup,
   setupPrompt,
@@ -570,6 +572,9 @@ export function openStartDialog(input: StartDialogInput) {
         : `knowledge.scribes.catalog.${scribe.id}.submit`,
     );
     effectSlot.replaceChildren(effectText(input, mode()));
+    if (mode() === "ongoing" && scribe.id === "conversations" && isLearningPrompt(prompt.value())) {
+      effectSlot.append(el("p", learningEstimate(), "knowledge-muted"));
+    }
     permission.textContent = !input.canWrite
       ? t("knowledge.scribes.needsWrite")
       : allowed()
@@ -578,7 +583,7 @@ export function openStartDialog(input: StartDialogInput) {
   };
   const setup = () => scribeSetup(scribe.id, mode(), options());
   const prompt = promptField(
-    () => (mode() === "once" ? setupPrompt(setup()) : runPrompt(setup())),
+    () => (mode() === "once" ? setupPrompt(setup()) : ongoingPrompt(setup())),
     refresh,
   );
   let shownMode = mode();

@@ -148,9 +148,7 @@ suite.define(() => {
       await waitForChatScrollIdle(page);
       const placement = await thread.evaluate(
         (element, { edge: placementEdge, sparse: isSparse }) => {
-          const rows = [
-            ...element.querySelectorAll<HTMLElement>(".chat-virtual-row:not([data-prepared-row])"),
-          ];
+          const rows = [...element.querySelectorAll<HTMLElement>(".chat-virtual-row")];
           const range = element
             .querySelector<HTMLElement>(".chat-thread-inner--virtual")!
             .getBoundingClientRect();

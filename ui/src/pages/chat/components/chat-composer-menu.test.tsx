@@ -270,8 +270,8 @@ it("retains the focused capability row and management link through catalog refre
         onOpenToolAccess: vi.fn(),
         skills: [
           { key: "focused", name: "Focused skill", enabled: true, baseEnabled: true },
-          { key: "broken", name: "Broken", enabled: false, baseEnabled: false, missingDeps: true },
-          { key: "private", name: "Private", enabled: false, baseEnabled: false, blocked: true },
+          { key: "broken", name: "Broken", enabled: false, baseEnabled: true, missingDeps: true },
+          { key: "private", name: "Private", enabled: false, baseEnabled: true, blocked: true },
         ],
         onNavigate,
       }),
@@ -963,6 +963,66 @@ it("keeps a learned skill on and locked in a chat that saved it as off", async (
   await waitForSolid(() => expect(view.getByText("2 custom settings")).not.toBeNull());
   expect(view.getByText(learned)).not.toBeNull();
   expect(view.getAllByText("Saved as off")).toHaveLength(1);
+});
+
+it("does not offer a skill turned off in config as switchable until the Gateway turns it on", async () => {
+  let diffsDisabled = true;
+  const skill = (name: string, disabled: boolean) => ({
+    name,
+    skillKey: name,
+    source: "openclaw-workspace",
+    disabled,
+    blockedByAllowlist: false,
+    blockedByAgentFilter: false,
+    missing: { anyBins: [], bins: disabled ? ["diff"] : [], env: [], config: [], os: [] },
+  });
+  const client = {
+    request: async () => ({ skills: [skill("diffs", diffsDisabled), skill("team-notes", false)] }),
+  } as unknown as GatewayBrowserClient;
+  const catalog = new ComposerSkillCatalog(() => {});
+  catalog.load(client, 1, "main", () => true);
+  await catalog.read("main");
+  const toolOverrides = { skills: { diffs: true } };
+  const patch = vi.fn();
+  const [selected, setSelected] = createSignal<Menu["view"]>("skills");
+  const [skills, setSkills] = createSignal(catalog.rows("main", toolOverrides));
+  const view = mountSolid(() => (
+    <ChatComposerPlusMenu
+      menu={makeMenu({
+        open: true,
+        view: selected(),
+        toolOverrides,
+        capabilityMenu: makeCapabilities({
+          skills: skills(),
+          skillsRead: catalog.read("main"),
+          onPatchToolOverrides: patch,
+        }),
+      })}
+    />
+  ));
+  await waitForMenuControl(view, "menuitemcheckbox", "team-notes");
+  expect(view.queryByRole("menuitemcheckbox", { name: "diffs", hidden: true })).toBeNull();
+  const row = view.getByRole("menuitem", { name: "diffs", description: "Disabled", hidden: true });
+  expect(row.getAttribute("aria-disabled")).toBe("true");
+  row.click();
+  expect(patch).not.toHaveBeenCalled();
+
+  setSelected("session-tools");
+  await waitForSolid(() =>
+    expect(view.getByText("Saved as on, currently unavailable")).not.toBeNull(),
+  );
+
+  diffsDisabled = false;
+  catalog.load(client, 1, "main", () => true);
+  await waitForSolid(() => expect(catalog.rows("main", toolOverrides)?.[0]?.enabled).toBe(true));
+  setSkills(catalog.rows("main", toolOverrides));
+  setSelected("skills");
+  await waitForMenuControl(view, "menuitemcheckbox", "diffs");
+  expect(
+    view
+      .getByRole("menuitemcheckbox", { name: "diffs", hidden: true })
+      .getAttribute("aria-checked"),
+  ).toBe("true");
 });
 
 it("does not call a saved skill off while skill status is loading or failed", async () => {

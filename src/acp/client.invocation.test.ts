@@ -27,7 +27,7 @@ const stopBeforeHandshake = new Error("fixture stops at the ACP spawn boundary")
 function standalone(argv1?: string) {
   vi.stubGlobal(
     "__openclawStandaloneRootUrl",
-    pathToFileURL(tempDirs.make("openclaw-acp-standalone-")).href,
+    pathToFileURL(path.resolve("synthetic-openclaw-standalone")).href,
   );
   process.argv = argv1 ? [process.execPath, argv1] : [process.execPath];
 }
