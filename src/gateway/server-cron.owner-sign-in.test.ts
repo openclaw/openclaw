@@ -298,7 +298,7 @@ it.each(["command", "reminder", "watched command"] as const)(
             resolveGatewayContext: () => context,
           });
           context.cron = cron;
-          const save = async (senderId?: string, at?: string) =>
+          const save = async (senderId?: string, at?: string, channel = "telegram") =>
             (
               await cron.add(
                 {
@@ -326,7 +326,7 @@ it.each(["command", "reminder", "watched command"] as const)(
                       ? {
                           channelRequester: {
                             version: 1,
-                            channel: "telegram",
+                            channel,
                             accountId: "default",
                             senderId,
                           },
@@ -357,8 +357,12 @@ it.each(["command", "reminder", "watched command"] as const)(
           try {
             const id = await save("42");
             const older = await save();
+            const second = await save("99", undefined, "discord");
             expect(await run(id)).toMatchObject({ status: "ok" });
-            allow(["telegram:7"]);
+            allow(["telegram:42", "discord:99"]);
+            expect(await run(second)).toMatchObject({ status: "ok" });
+            allow(["telegram:7", "discord:99"]);
+            expect(await run(second)).toMatchObject({ enabled: true, status: "ok" });
             expect(await run(id)).toMatchObject(refused);
             expect(await run(older)).toMatchObject({ status: "ok" });
             linkUserChannelIdentity(linked.id, {
