@@ -1,11 +1,11 @@
-import type { EmbeddedRunAttemptParams } from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 
 export function resolveScheduledCodexAppGrant(
   params: Pick<
-    EmbeddedRunAttemptParams,
+    CodexRunAttemptParams,
     "scheduledRuntimeAuthority" | "pluginHarnessSenderToolPolicyRestricted"
   >,
-): EmbeddedRunAttemptParams["scheduledRuntimeAuthority"] {
+): CodexRunAttemptParams["scheduledRuntimeAuthority"] {
   return params.pluginHarnessSenderToolPolicyRestricted === true
     ? undefined
     : params.scheduledRuntimeAuthority;

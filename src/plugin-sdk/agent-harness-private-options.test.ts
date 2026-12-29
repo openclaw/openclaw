@@ -27,7 +27,10 @@ import {
 import { createOpenClawCodingTools, createOpenClawCodingToolsAsync } from "./agent-harness.js";
 import type { createAgentHarnessHostCapabilitiesForTest } from "./plugin-test-runtime.js";
 
-type PrivateControls = "disableToolSearch" | "sessionReadScopeKey";
+type PrivateControls =
+  | "disableToolSearch"
+  | "sessionReadScopeKey"
+  | "pluginHarnessSenderToolPolicyRestricted";
 type Options<F extends (...args: never[]) => unknown> = NonNullable<Parameters<F>[0]>;
 type Tools = Options<typeof createOpenClawCodingTools>;
 type AsyncTools = Options<typeof createOpenClawCodingToolsAsync>;
