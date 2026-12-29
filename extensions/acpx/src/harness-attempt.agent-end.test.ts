@@ -1944,7 +1944,7 @@ describe("runAcpHarnessAttempt assistant segments", () => {
         chunk("line."),
         usage,
         chunk("\n"),
-        thought,
+        usage,
         chunk("Second line."),
       ],
       text: "First line.\nSecond line.",
