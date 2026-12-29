@@ -29,6 +29,7 @@ export async function expectSandboxWorkspaceRecovery(operation: Promise<unknown>
   });
   expect(formatErrorMessageWithCode(error)).not.toMatch(detail);
   expect(String(recovery?.administratorError)).toMatch(detail);
+  return error;
 }
 
 export function acquireSandboxGatewayOwner(configRoot: string) {

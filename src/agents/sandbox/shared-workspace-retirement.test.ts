@@ -235,12 +235,10 @@ it("keeps a shared directory creation failure out of verbose group replies", asy
         }
       : selected;
   });
-  const error: unknown = await resolveSandboxContext({
-    config,
-    sessionKey: "agent:main:shared",
-    workspaceDir,
-  }).catch((failure: unknown) => failure);
-  await expectSandboxWorkspaceRecovery(Promise.reject(error), /EACCES: permission denied, mkdir/u);
+  const error = await expectSandboxWorkspaceRecovery(
+    resolveSandboxContext({ config, sessionKey: "agent:main:shared", workspaceDir }),
+    /EACCES: permission denied, mkdir/u,
+  );
   const reply = buildKnownAgentRunFailureReplyPayload({
     err: error,
     sessionCtx: { Provider: "discord", Surface: "discord", ChatType: "group" },
@@ -267,12 +265,10 @@ it.each(["readRegistry", "readBrowserRegistry", "trial"] as const)(
     } else {
       vi.spyOn(await import("./registry.js"), stage).mockRejectedValueOnce(error);
     }
-    const failure: unknown = await resolveSandboxContext({
-      config,
-      sessionKey: "agent:main:private",
-      workspaceDir,
-    }).catch((cause: unknown) => cause);
-    await expectSandboxWorkspaceRecovery(Promise.reject(failure), /private admission path/u);
+    const failure = await expectSandboxWorkspaceRecovery(
+      resolveSandboxContext({ config, sessionKey: "agent:main:private", workspaceDir }),
+      /private admission path/u,
+    );
     expect(classifyGatewayStorageFailure(failure)).toBe(
       stage === "readBrowserRegistry" ? "session_actor_reconciliation" : undefined,
     );

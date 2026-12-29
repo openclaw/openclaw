@@ -17,7 +17,6 @@ import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-work
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
 import type { SandboxWorkspaceAdmissionConfig } from "./config.js";
 import type { SandboxContainerEngine } from "./container-engine.js";
-import { SandboxWorkspaceRecoveryError } from "./provisioning-error.js";
 import { withSandboxRegistryPublication } from "./registry-publication.js";
 import type { SandboxRegistryCleanupOperations } from "./registry.kernel.js";
 import type { SandboxRegistryEntry } from "./registry.types.js";
@@ -210,6 +209,8 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
               if (hasErrnoCode(error, "GATEWAY_STATE_OWNER_REQUIRED")) {
                 throw error;
               }
+              const { SandboxWorkspaceRecoveryError } = await import("./provisioning-error.js");
+              assertCheckCurrent();
               return {
                 error:
                   error instanceof SandboxWorkspaceRecoveryError
@@ -265,14 +266,16 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
           signal?.throwIfAborted();
           assertCurrent();
           check.assertCurrent();
-          if (
-            maintenance ||
-            hasErrnoCode(error, "GATEWAY_STATE_OWNER_REQUIRED") ||
-            error instanceof SandboxWorkspaceRecoveryError
-          ) {
+          if (maintenance || hasErrnoCode(error, "GATEWAY_STATE_OWNER_REQUIRED")) {
             throw error;
           }
-          throw new SandboxWorkspaceRecoveryError(error);
+          const { SandboxWorkspaceRecoveryError } = await import("./provisioning-error.js");
+          signal?.throwIfAborted();
+          assertCurrent();
+          check.assertCurrent();
+          throw error instanceof SandboxWorkspaceRecoveryError
+            ? error
+            : new SandboxWorkspaceRecoveryError(error);
         }
         assertCurrent();
         if (failure) {
