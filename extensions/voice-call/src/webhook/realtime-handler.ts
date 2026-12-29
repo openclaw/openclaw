@@ -212,6 +212,7 @@ type RealtimeCallEndCause = "completed" | "disconnect" | "shutdown" | "inactivit
 type RealtimeTelephonyBinding = {
   bridge: ActiveRealtimeVoiceBridge;
   acknowledgeCarrierMark: (markName?: string) => void;
+  sendDtmf: (digits: string) => Promise<void>;
   close: (cause?: RealtimeCallEndCause) => Promise<void>;
   endCall: () => void;
   noteMediaActivity: () => void;
@@ -537,6 +538,10 @@ export class RealtimeCallHandler {
       return { success: false, error: "This realtime provider cannot speak a mid-call prompt." };
     }
     return speakOnRealtimeBridge(this.activeBridgesByCallId, callId, instructions);
+  }
+
+  sendDtmf(callId: string, digits: string): Promise<void> | undefined {
+    return this.activeTelephonyBindingsByCallId.get(callId)?.sendDtmf(digits);
   }
 
   playVoicemail(callId: string, instructions: string): Promise<void> | undefined {
@@ -1435,6 +1440,21 @@ export class RealtimeCallHandler {
     };
     const telephonyBinding: RealtimeTelephonyBinding = {
       bridge: session,
+      sendDtmf: (digits) =>
+        new Promise((resolve, reject) => {
+          if (
+            bindingClosed ||
+            !/^[0-9A-D*#wW]+$/.test(digits) ||
+            ws.readyState !== WebSocket.OPEN
+          ) {
+            throw new Error("DTMF stream unavailable or invalid digits; do not retry.");
+          }
+          ws.send(JSON.stringify({ event: "dtmf", streamSid, dtmf: { digits } }), (error) =>
+            error
+              ? reject(new Error("DTMF outcome unknown; do not retry.", { cause: error }))
+              : resolve(),
+          );
+        }),
       acknowledgeCarrierMark: (markName) => {
         audioPacer.acknowledgeMark(markName);
         if (!markName) {
