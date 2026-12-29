@@ -1193,24 +1193,13 @@ describe("Ollama non-interactive onboarding", () => {
             ollama: {
               baseUrl: "http://127.0.0.1:11434",
               models: [
-                {
-                  ...buildOllamaModelDefinition("small-allocation", 32_768),
-                  contextTokens: 2_048,
-                },
-                {
-                  ...buildOllamaModelDefinition("small-global", 32_768),
-                  params: { temperature: 0.2 },
-                },
-                {
-                  ...buildOllamaModelDefinition("small-native", 32_768),
-                  params: { num_ctx: 2_048 },
-                },
-                {
-                  ...buildOllamaModelDefinition("qwen2.5-coder:7b", 32_768),
-                  contextTokens: 4_000,
-                  params: { num_ctx: 4_000 },
-                },
-              ],
+                { id: "small-allocation", contextTokens: 2_048 },
+                { id: "small-global", params: { temperature: 0.2 } },
+                { id: "small-native", params: { num_ctx: 2_048 } },
+                { id: "qwen2.5-coder:7b", contextTokens: 4_000, params: { num_ctx: 4_000 } },
+              ].map(({ id, ...limits }) =>
+                Object.assign(buildOllamaModelDefinition(id, 32_768), limits),
+              ),
             },
           },
         },

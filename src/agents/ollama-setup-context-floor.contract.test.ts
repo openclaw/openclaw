@@ -56,8 +56,8 @@ it.each([CONTEXT_WINDOW_HARD_MIN_TOKENS - 1, CONTEXT_WINDOW_HARD_MIN_TOKENS])(
       nextConfig: {},
       opts: { customBaseUrl: "http://127.0.0.1:11434", customModelId: "missing-model" },
       runtime: {
-        log: vi.fn(),
-        error: vi.fn(),
+        log: () => undefined,
+        error: () => undefined,
         exit: (code) => {
           throw new Error(`Unexpected runtime exit: ${code}`);
         },
