@@ -9,6 +9,7 @@ import { after, it } from "node:test";
 import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
 import { isMainThread } from "node:worker_threads";
 import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
+import { runWithAgentToolExecutionContext } from "../../packages/agent-core/src/tool-execution-context.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { loadTranscriptEvents } from "../config/sessions/session-accessor.js";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
@@ -79,7 +80,6 @@ import {
   markProcessAwaitedByYield,
   retireExecYieldWake,
   settleNotifyOnExit,
-  prepareSessionPoll,
   processSessionInstanceId,
   type ProcessSession,
   setExitWakeRecorder,
@@ -96,6 +96,7 @@ import { resolveOwnSpillFile } from "./sessions/tools/private-temp-file.js";
 import { readChildCompletionFindings } from "./subagents/announce/subagent-announce-output.js";
 import { subagentRuns } from "./subagents/registry/subagent-registry-memory.js";
 import { seedSubagentRunForReadTest } from "./subagents/registry/subagent-registry.test-helpers.js";
+import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
 assert.equal(isMainThread, true, "Durable exec requires the host SQLite writer broker");
@@ -938,29 +939,36 @@ void it(
   },
 );
 
-void it("returns only unacknowledged output on the first poll after restart", async () => {
+void it("returns only output no acknowledged poll returned on the first poll after restart", async () => {
   await scenario(async (state) => {
-    const restart = async () => {
-      await disposeDurableProcesses();
-      resetProcessRegistryForTests();
-      await initializeDurableProcesses();
-    };
     await initializeDurableProcesses();
     const { id } = await launch(state, false);
-    await getSession(id)!.durable!.observe();
-    assert.match(prepareSessionPoll(getSession(id)!, {}).output, /worker ready/);
-    await restart();
-    await getSession(id)!.durable!.observe();
-    const delivery = prepareSessionPoll(getSession(id)!, {});
-    assert.match(delivery.output, /worker ready/);
-    delivery.acknowledge();
+    const tool = createProcessTool({ agentId: "main", sessionKey, scopeKey: sessionKey });
+    const poll = (callId: string) => {
+      const args = { action: "poll", sessionId: id };
+      const toolCall = { type: "toolCall" as const, id: callId, name: "process", arguments: args };
+      const assistantMessage = makeAgentAssistantMessage({
+        content: [toolCall],
+        stopReason: "toolUse",
+      });
+      return runWithAgentToolExecutionContext({ toolCall, assistantMessage }, () =>
+        tool.execute(callId, args),
+      );
+    };
+    assert.match(JSON.stringify((await poll("unacknowledged")).content), /worker ready/);
+    await disposeDurableProcesses();
+    resetProcessRegistryForTests();
     const [record] = await createDurableProcessStore().list();
+    assert.equal(record?.readOffset, undefined);
+    await initializeDurableProcesses();
+    const acknowledged = await poll("acknowledged");
+    assert.match(JSON.stringify(acknowledged.content), /worker ready/);
+    acknowledgeInternalToolResult(acknowledged);
     await disposeDurableProcesses();
     resetProcessRegistryForTests();
     await fs.appendFile(record!.logPath, "while down\n");
     await initializeDurableProcesses();
-    const tool = createProcessTool({ agentId: "main", sessionKey, scopeKey: sessionKey });
-    const restored = await tool.execute("restored", { action: "poll", sessionId: id });
+    const restored = await poll("restored");
     assert.match(JSON.stringify(restored.content), /while down/);
     assert.doesNotMatch(JSON.stringify(restored.content), /worker ready/);
     const log = await tool.execute("log", { action: "log", sessionId: id });

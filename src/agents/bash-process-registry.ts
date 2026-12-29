@@ -656,10 +656,7 @@ export function prepareSessionPoll(session: ProcessSession, scope: object | unde
     if (delivery && typeof session.pendingOutput === "string") {
       delivery.recovery = undefined;
     }
-    const markRead = delivery ? undefined : session.durable?.markRead?.();
-    const drained = drainSession(session);
-    markRead?.();
-    return { ...drained, acknowledge() {} };
+    return { ...drainSession(session), acknowledge() {} };
   }
   if (delivery) {
     if (delivery.scope === scope) {
@@ -679,6 +676,7 @@ export function prepareSessionPoll(session: ProcessSession, scope: object | unde
     const markRead = session.durable?.markRead?.();
     const drained = drainSession(session);
     if (drained.output.length === 0 && !drained.outputDropped) {
+      markRead?.();
       return { ...drained, acknowledge() {} };
     }
     delivery = {

@@ -623,6 +623,7 @@ function bind(
     terminal = false,
     stopReason: TerminationReason | undefined;
   let cgroupDirectory: string | undefined;
+  let savedReadOffset = record.readOffset ?? 0;
   let survivors: ReleasedProcess[] = [];
   const decoder = new StringDecoder("utf8"),
     sanitize = createStreamingBinaryOutputSanitizer();
@@ -698,7 +699,7 @@ function bind(
       record.endedAt = endedAt;
     }
     session.endedAt = record.endedAt;
-    appendOutput(session, "stdout", sanitize(decoder.end()));
+    appendOutput(session, "stdout", sanitize(decoder.end()), (record.readOffset ?? 0) > offset);
     terminal = true;
     session.cleanupUncertain = false;
     stopMemoryWatch();
@@ -837,14 +838,18 @@ function bind(
       return pending;
     },
     markRead: () => {
-      const readTo = offset;
+      const readTo = terminal ? offset + 1 : offset;
       return () =>
         void enqueue(async () => {
-          if (removal || evictedBeforeNotification || readTo <= (record.readOffset ?? 0)) {
+          if (removal || evictedBeforeNotification) {
             return;
           }
-          await persistence.upsert({ ...record, readOffset: readTo });
-          record.readOffset = readTo;
+          const readOffset = Math.max(record.readOffset ?? 0, readTo);
+          record.readOffset = readOffset;
+          if (readOffset > savedReadOffset) {
+            await persistence.upsert(record);
+            savedReadOffset = readOffset;
+          }
         }).catch(warn);
     },
   };
