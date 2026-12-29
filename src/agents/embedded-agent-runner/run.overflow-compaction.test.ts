@@ -11,6 +11,8 @@ import type {
   ContextEngineSessionTarget,
 } from "../../context-engine/types.js";
 import { getAgentRunLifecycleGeneration } from "../../infra/agent-run-registry.js";
+import { createHookRunner } from "../../plugins/hooks.js";
+import { createMockPluginRegistry } from "../../plugins/hooks.test-helpers.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
@@ -456,6 +458,7 @@ describe("createEmbeddedRunCompactionRuntime", () => {
   async function createRuntime(
     sessionTarget?: ContextEngineSessionTarget,
     isTurnTainted?: () => boolean,
+    storedHooks?: ReturnType<typeof createHookRunner>,
   ) {
     const hookRunner = {
       hasHooks: vi.fn(() => true),
@@ -484,8 +487,10 @@ describe("createEmbeddedRunCompactionRuntime", () => {
       ...baseRunParams,
       onAgentEvent,
       admittedRunContext,
-      sessionTarget: currentTarget,
-      sessionManager: SessionManager.inMemory(baseRunParams.workspaceDir),
+      sessionTarget: storedHooks
+        ? { ...currentTarget, expectedWriterRunId: baseRunParams.runId }
+        : currentTarget,
+      sessionManager: storedHooks ? undefined : SessionManager.inMemory(baseRunParams.workspaceDir),
     };
     const sessionPromptState = await createEmbeddedRunSessionPromptState({
       runParams,
@@ -497,7 +502,7 @@ describe("createEmbeddedRunCompactionRuntime", () => {
     const runtime = createEmbeddedRunCompactionRuntime({
       runParams,
       contextEngine: makeContextEngine(),
-      hookRunner: hookRunner as never,
+      hookRunner: storedHooks ?? (hookRunner as never),
       hookContext: {
         agentId: "main",
         sessionKey: "agent:main:session-1",
@@ -551,6 +556,21 @@ describe("createEmbeddedRunCompactionRuntime", () => {
         sessionFile: baseRunParams.sessionKey,
       }),
       expect.objectContaining({ sessionId: "rotated-session" }),
+    );
+  });
+
+  it("offers stored history before context-engine compaction", async () => {
+    const handler = vi.fn();
+    const hooks = createHookRunner(
+      createMockPluginRegistry([
+        { hookName: "before_compaction", handler, conversationAccessAllowed: true },
+      ]),
+    );
+    const { runtime } = await createRuntime(undefined, undefined, hooks);
+    await runtime.runOwnsCompactionBeforeHook("overflow recovery");
+    expect(handler).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ history: expect.objectContaining({ available: true }) }),
     );
   });
 

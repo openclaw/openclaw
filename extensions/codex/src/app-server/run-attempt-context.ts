@@ -102,7 +102,7 @@ export async function prepareCodexAttemptContext(
       : {}),
   };
   const hookContext = {
-    historyTarget: params.sessionTarget,
+    historyAuthority: params.hostCapabilities.assertActive,
     historySignal: connection.runAbortController.signal,
     runId: params.runId,
     config: params.config,

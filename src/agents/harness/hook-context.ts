@@ -1,8 +1,5 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import {
-  agentHookHistoryContextField,
-  type AgentHookHistoryTarget,
-} from "../../gateway/agent-hook-history-reader.js";
+import { harnessHookHistoryContextField } from "../../gateway/agent-hook-history-reader.js";
 import { carriedAgentHookHistorySourceField } from "../../plugins/agent-hook-history.js";
 import { buildAgentHookContextIdentityFields } from "../../plugins/hook-agent-context.js";
 import type { PluginHookAgentContext } from "../../plugins/hook-types.js";
@@ -22,7 +19,7 @@ export type AgentHarnessHookContext = Omit<
   | "history"
 > & {
   config?: OpenClawConfig;
-  historyTarget?: AgentHookHistoryTarget;
+  historyAuthority?: () => void;
   historySignal?: AbortSignal;
 };
 
@@ -84,8 +81,8 @@ export function buildAgentHookContext(params: AgentHarnessHookContext): PluginHo
       ...params,
       approvalReviewerDeviceId: params.requesterDeviceId,
     }),
-    ...(params.historyTarget
-      ? agentHookHistoryContextField(params.historyTarget, params.historySignal)
+    ...(params.historyAuthority
+      ? harnessHookHistoryContextField(params, params.historyAuthority)
       : carriedAgentHookHistorySourceField(params)),
   };
 }

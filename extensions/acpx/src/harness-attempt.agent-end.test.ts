@@ -16,6 +16,7 @@ import {
   resetGlobalHookRunner,
 } from "openclaw/plugin-sdk/hook-runtime";
 import {
+  createAgentHarnessHostCapabilitiesForTest,
   createMockPluginRegistry,
   runInHarnessToolAuthorityForTest,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
@@ -728,23 +729,38 @@ it("closes the turn's tools when it refuses a prompt-hook tool restriction", asy
 it("gives prompt hooks the admitted current message, not the previous turn", async () => {
   const promptBuild = vi.fn(() => ({}));
   initializeGlobalHookRunner(
-    createMockPluginRegistry([{ hookName: "before_prompt_build", handler: promptBuild }]),
+    createMockPluginRegistry([
+      { hookName: "before_prompt_build", handler: promptBuild, conversationAccessAllowed: true },
+    ]),
   );
   const admitted = { role: "user", content: "what changed today?", timestamp: 2 } as const;
   const recorder = Object.assign(makeRecorder(), {
     message: admitted,
     resolveMessage: async () => ({ ...admitted, idempotencyKey: "turn-2" }),
   });
-  await runAttempt(
-    makeInput({ prompt: "what changed today?", userTurnTranscriptRecorder: recorder }),
-  );
+  const input = makeInput({ prompt: "what changed today?", userTurnTranscriptRecorder: recorder });
+  input.sessionTarget = {
+    agentId: input.agentId,
+    sessionKey: input.sessionKey,
+    sessionId: input.sessionId,
+    storePath: path.join(testState.workspaceDir, "sessions.json"),
+  };
+  const host = await createAgentHarnessHostCapabilitiesForTest({
+    attempt: { ...input.sessionTarget, runId: input.runId, sessionTarget: input.sessionTarget },
+    pluginId: "acpx",
+  });
+  try {
+    await runAttempt({ ...input, hostCapabilities: host.capabilities });
+  } finally {
+    host.close();
+  }
   expect(promptBuild).toHaveBeenCalledTimes(1);
   expect(promptBuild.mock.calls[0]).toEqual([
     expect.objectContaining({
       currentUserMessage: "what changed today?",
       currentUserMessageId: "turn-2",
     }),
-    expect.anything(),
+    expect.objectContaining({ history: expect.objectContaining({ available: true }) }),
   ]);
 });
 

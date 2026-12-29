@@ -4,6 +4,7 @@ import { getRuntimeConfigCapture } from "../../config/runtime-config-capture-sta
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { resolveSessionFullAccessConsent } from "../../config/sessions/permission-selection.js";
 import { findTranscriptEvent } from "../../config/sessions/session-transcript-match.js";
+import { bindHarnessHookHistory } from "../../gateway/agent-hook-history-reader.js";
 import { buildActiveNodeContextText } from "../../infra/active-node-context.js";
 import { emitAgentRunOutputTokens } from "../../infra/agent-events.js";
 import { getActiveDiagnosticTraceContext } from "../../infra/diagnostic-trace-context.js";
@@ -818,6 +819,14 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     },
     waitForApproval: approvalBroker.waitForApproval,
   });
+  const historyTarget = attempt.preparedSessionTarget?.target ?? attempt.sessionTarget;
+  if (
+    historyTarget &&
+    attempt.sessionPersistence !== "detached" &&
+    (!attempt.sessionManager || attempt.sessionManager.getSessionTarget())
+  ) {
+    bindHarnessHookHistory(assertActive, historyTarget, lifetime.signal, attemptSignal);
+  }
   registerAgentHarnessScheduledToolProjectionCapability({
     hostCapabilities: capabilities,
     ownerPluginId: params.pluginId,

@@ -73,9 +73,10 @@ async function executeAgentHarnessAgentEndHook(
     return;
   }
   try {
+    const context = buildAgentHookContext(params.ctx);
     const event = loadMessages ? { ...params.event, messages: await loadMessages() } : params.event;
     loadMessages = undefined;
-    await hookRunner.runAgentEnd(event, buildAgentHookContext(params.ctx), {
+    await hookRunner.runAgentEnd(event, context, {
       unrefTimeout: params.unrefTimeout ?? false,
     });
   } catch (error) {

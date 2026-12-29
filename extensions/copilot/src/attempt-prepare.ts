@@ -100,8 +100,7 @@ export function prepareCopilotAttemptContext(
   };
   const hookContext = {
     runId: input.runId,
-    historyTarget: input.sessionTarget,
-    historySignal: input.abortSignal,
+    historyAuthority: input.hostCapabilities?.assertActive,
     jobId: input.jobId,
     agentId: sessionAgentId,
     sessionKey: readNonEmptyString(input.sessionKey) ?? sandboxSessionKey,

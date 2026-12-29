@@ -20,6 +20,7 @@ import {
   type ContextEngine,
   type ContextEngineSessionTarget,
 } from "../../../context-engine/types.js";
+import { agentHookHistoryContextField } from "../../../gateway/agent-hook-history-reader.js";
 import { emitAgentEvent } from "../../../infra/agent-events.js";
 import { acknowledgeReplySessionTransition } from "../../../sessions/session-controller.session-reader.js";
 import {
@@ -679,7 +680,13 @@ export function createEmbeddedRunCompactionRuntime(input: {
       } else {
         await hookRunner.runBeforeCompaction(
           { messageCount: -1, sessionFile: sessionPromptState.sessionFile },
-          resolveActiveHookContext(),
+          {
+            ...resolveActiveHookContext(),
+            ...agentHookHistoryContextField(
+              memoryManager || detached ? undefined : sessionPromptState.sessionTarget,
+              abortSignal,
+            ),
+          },
         );
       }
     } catch (error) {

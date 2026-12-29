@@ -570,7 +570,15 @@ export async function runAcpHarnessAttempt(params: {
     (exec?.mode ?? "full") === "full" &&
     (exec?.security ?? "full") === "full" &&
     (exec?.ask ?? "off") === "off";
+  const controller = new AbortController();
+  const signal = AbortSignal.any([
+    controller.signal,
+    params.generationSignal,
+    ...(input.abortSignal ? [input.abortSignal] : []),
+  ]);
   const turnContext = {
+    historyAuthority: input.hostCapabilities.assertActive,
+    historySignal: signal,
     runId: input.runId,
     config: input.config,
     agentId,
@@ -581,16 +589,8 @@ export async function runAcpHarnessAttempt(params: {
     modelId: input.modelId,
     trigger: input.trigger,
   };
-  const controller = new AbortController();
-  const signal = AbortSignal.any([
-    controller.signal,
-    params.generationSignal,
-    ...(input.abortSignal ? [input.abortSignal] : []),
-  ]);
   const hookContext = {
     ...turnContext,
-    historyTarget: input.sessionTarget,
-    historySignal: signal,
     inputProvenance: input.inputProvenance,
     ...buildAgentHookContextChannelFields(input),
     channelContext: input.channelContext,

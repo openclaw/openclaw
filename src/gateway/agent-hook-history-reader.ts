@@ -95,7 +95,7 @@ function createAgentHookHistorySource(
   };
 }
 
-export type AgentHookHistoryTarget = {
+type AgentHookHistoryTarget = {
   agentId?: string;
   sessionId?: string;
   sessionKey?: string;
@@ -112,6 +112,48 @@ function resolveTarget(target: AgentHookHistoryTarget | undefined) {
   return agentId && sessionId && sessionKey && storePath
     ? { agentId, sessionId, sessionKey, storePath }
     : undefined;
+}
+
+const harnessHistory = new WeakMap<
+  () => void,
+  { target: SessionTranscriptRuntimeTarget; signal?: AbortSignal; lifetime: AbortSignal }
+>();
+
+export function bindHarnessHookHistory(
+  assertActive: () => void,
+  target: AgentHookHistoryTarget,
+  lifetime: AbortSignal,
+  signal?: AbortSignal,
+) {
+  const resolved = resolveTarget(target);
+  if (resolved) {
+    harnessHistory.set(assertActive, { target: resolved, signal, lifetime });
+  }
+}
+
+export function harnessHookHistoryContextField(
+  context: { sessionKey?: string; sessionId?: string; historySignal?: AbortSignal },
+  assertActive: () => void,
+) {
+  const binding = harnessHistory.get(assertActive);
+  if (
+    !binding ||
+    binding.lifetime.aborted ||
+    binding.target.sessionKey !== context.sessionKey ||
+    binding.target.sessionId !== context.sessionId
+  ) {
+    return {};
+  }
+  try {
+    assertActive();
+  } catch {
+    return {};
+  }
+  const signal =
+    context.historySignal && binding.signal
+      ? AbortSignal.any([binding.signal, context.historySignal])
+      : (binding.signal ?? context.historySignal);
+  return agentHookHistorySourceField(createAgentHookHistorySource(binding.target, signal));
 }
 
 export function agentHookHistoryContextField(

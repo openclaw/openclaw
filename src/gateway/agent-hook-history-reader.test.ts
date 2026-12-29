@@ -1,5 +1,6 @@
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished } from "vitest";
 import { buildAgentHookContext } from "../agents/harness/hook-context.js";
+import { createAdmittedHostCapabilityTestFixture } from "../agents/harness/host-capability.test-support.js";
 import {
   appendTranscriptMessage,
   replaceSessionEntry,
@@ -47,16 +48,27 @@ it("keeps pages in order across an append and flags only the oversized message",
       __openclaw: { id: "m122", seq: 123, transcriptPosition: { rawSeq: expect.any(Number) } },
     });
     const run = new AbortController();
-    const context = buildAgentHookContext({
-      sessionKey: target.sessionKey,
-      historyTarget: target,
-      historySignal: run.signal,
+    const host = await createAdmittedHostCapabilityTestFixture({
+      ...target,
+      sessionTarget: target,
+      runId: "history",
+      abortSignal: run.signal,
     });
-    const { history } = projectAgentHookHistoryContext(
-      "agent_end",
-      { conversationAccessAllowed: true, handler: () => undefined },
-      context,
-    ).context;
+    onTestFinished(() => {
+      host.closeHost();
+      host.closeAdmission();
+    });
+    const identity = { sessionKey: target.sessionKey, sessionId: target.sessionId };
+    const hook = { conversationAccessAllowed: true, handler: () => undefined } as const;
+    const addressOnly = { ...identity, historyTarget: target };
+    const unbound = buildAgentHookContext(addressOnly);
+    const project = (ctx: typeof unbound) => projectAgentHookHistoryContext("agent_end", hook, ctx);
+    expect(project(unbound).context.history).toBeUndefined();
+    const admitted = { ...identity, historyAuthority: host.hostCapabilities.assertActive };
+    const dispatch = project(buildAgentHookContext(admitted));
+    const { history } = dispatch.context;
+    host.closeHost();
+    expect(project(buildAgentHookContext(admitted)).context.history).toBeUndefined();
     if (!history?.available) {
       throw new Error("history reader missing");
     }
@@ -93,6 +105,7 @@ it("keeps pages in order across an append and flags only the oversized message",
     const stopped = new Error("Run stopped");
     run.abort(stopped);
     await expect(history.readPage({ maxMessages: 1, maxBytes: 1024 })).rejects.toBe(stopped);
+    dispatch.dispose();
   });
 });
 

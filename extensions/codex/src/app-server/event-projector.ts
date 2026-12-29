@@ -448,7 +448,9 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
         sessionFile: this.params.sessionFile,
         messages,
         ctx: this.options.agentHookContext ?? {
-          historyTarget: this.params.sessionTarget,
+          sessionKey: this.params.sessionKey,
+          sessionId: this.params.sessionId,
+          historyAuthority: this.params.hostCapabilities.assertActive,
           historySignal: this.options.runAbortSignal,
         },
       });
