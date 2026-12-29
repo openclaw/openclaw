@@ -3,8 +3,10 @@ import type { ModelProviderConfig } from "../../config/types.models.js";
 import { makeEmptyPluginMetadataOwners } from "../../plugins/plugin-metadata-empty.test-support.js";
 import type { PluginMetadataSnapshotOwnerMaps } from "../../plugins/plugin-metadata-snapshot.types.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
-import { resolveConfiguredProviderLocalServiceTarget } from "../provider-local-service-target.js";
-import { getModelProviderLocalService } from "../provider-local-service.js";
+import {
+  getModelProviderLocalService,
+  resolveConfiguredProviderLocalServiceTarget,
+} from "../provider-local-service.js";
 import { applyConfiguredProviderOverrides } from "./model.configured-overrides.js";
 import { createProviderRuntimeTestMock } from "./model.provider-runtime.test-support.js";
 
@@ -35,7 +37,7 @@ it.each([
   ["other", 45_000, undefined, undefined],
 ] as const)(
   "uses the %s startup budget for configured services and chat (root %s, provider %s)",
-  (provider, root, explicit, expected) => {
+  async (provider, root, explicit, expected) => {
     const baseUrl = "http://127.0.0.1:19432/v1";
     const service = {
       command: "/example/server",
@@ -51,7 +53,7 @@ it.each([
       models: { providers: { [provider]: providerConfig } },
       ...(root === undefined ? {} : { timeouts: { "plugin.llama-cpp.server-ready": root } }),
     };
-    const target = resolveConfiguredProviderLocalServiceTarget(cfg, {
+    const target = await resolveConfiguredProviderLocalServiceTarget(cfg, {
       providerId: provider,
       baseUrl,
     });
