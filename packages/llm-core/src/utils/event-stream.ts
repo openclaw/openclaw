@@ -254,13 +254,14 @@ export function prepareAssistantTextProjection(
     }
   }
   if (!observeTiming && !times.trackTextAppends) {
-    if (times.firstTextLength < event.delta.length) {
-      assistantEventTimes.set(event, {
-        ...unverifiedArrival(times),
-        last: times.last,
-        pendingOutput: times.pendingOutput,
-      });
-    }
+    const arrival =
+      times.firstTextLength < event.delta.length ? unverifiedArrival(times) : textArrival(times);
+    assistantEventTimes.set(event, {
+      ...arrival,
+      last: times.last,
+      lastOrder: times.lastOrder,
+      pendingOutput: times.pendingOutput,
+    });
     return undefined;
   }
   if (

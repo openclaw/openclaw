@@ -180,7 +180,6 @@ function rewrittenPrefixLength(
     typeof from === "string"
       ? undefined
       : replacementOffsets(context ?? text.slice(0, length), from);
-  const verifyPrefix = length < text.length;
   let cursor = 0;
   let retained = 0;
   for (const spans of replacementOffsets(text, from)) {
@@ -195,20 +194,8 @@ function rewrittenPrefixLength(
     retained += start - cursor;
     const standalone = initial?.next();
     if (start < sourceStart && end <= sourceStart) {
-      const prior = verifyPrefix ? standalone : undefined;
-      const sameMatch =
-        !prior || (!prior.done && prior.value[0]?.[0] === start && prior.value[0]?.[1] === end);
-      const width = replacementWidth(
-        spans,
-        prior?.value ?? spans,
-        text,
-        prior ? length : text.length,
-        to,
-      );
-      if (
-        (!sameMatch && width.retained !== end - start) ||
-        (prior && (width.partial || (reconstructed && width.unresolvedSubstitution)))
-      ) {
+      const width = replacementWidth(spans, spans, text, text.length, to);
+      if (reconstructed && length < text.length && width.unresolvedSubstitution) {
         return 0;
       }
       retained += width.retained;
@@ -253,6 +240,7 @@ export function applyPluginTextReplacements(
   }
   let next = text;
   const independent = queuedPrefix?.standalone ? copyReplacementState(replacements) : undefined;
+  let standaloneStart = independent ? queuedPrefix?.sourceStart : undefined;
   let index = 0;
   for (const { from, to } of replacements) {
     if (queuedPrefix?.liveRange) {
@@ -284,6 +272,11 @@ export function applyPluginTextReplacements(
     }
     if (independent && queuedPrefix?.standalone !== undefined) {
       const step = independent[index++]!;
+      if (standaloneStart) {
+        const bounds = [standaloneStart, standaloneStart, queuedPrefix.standalone.length];
+        mapSnapshotRanges(queuedPrefix.standalone, bounds, step.from, step.to);
+        standaloneStart = bounds[0];
+      }
       queuedPrefix.standalone = queuedPrefix.standalone.replace(step.from, step.to);
     }
     if (!dataRanges?.length || to.includes("$")) {
@@ -317,6 +310,9 @@ export function applyPluginTextReplacements(
       shift += delta;
       return to;
     });
+  }
+  if (queuedPrefix && standaloneStart) {
+    queuedPrefix.sourceStart = Math.max(queuedPrefix.sourceStart ?? 0, standaloneStart);
   }
   return next;
 }

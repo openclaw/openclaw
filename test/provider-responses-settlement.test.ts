@@ -5003,6 +5003,160 @@ it.each(
 );
 
 it.each(
+  [
+    {
+      name: "same width but different source",
+      chunks: ["A", "A"],
+      rules: [
+        { from: /^A(?=A!)/u, to: "#" },
+        { from: "#", to: "" },
+        { from: /A$/u, to: "?" },
+      ],
+      expected: "A!",
+      exact: false,
+    },
+    {
+      name: "later replacement covers both prefixes",
+      chunks: ["#", "answer"],
+      rules: [
+        { from: /^#(?=answer!)/u, to: "" },
+        { from: /^#?answer/u, to: "ready" },
+      ],
+      expected: "ready!",
+      exact: true,
+    },
+    {
+      name: "both prefixes removed",
+      chunks: ["#", "answer"],
+      rules: [
+        { from: /^#(?=answer!)/u, to: "" },
+        { from: /^#/u, to: "" },
+      ],
+      expected: "answer!",
+      exact: true,
+    },
+    {
+      name: "repeated word at distinct offsets",
+      chunks: ["tag", "tag"],
+      rules: [
+        { from: /^tag(?=tag!)/u, to: "XYZ" },
+        { from: "XYZ", to: "" },
+        { from: /tag$/u, to: "other" },
+      ],
+      expected: "tag!",
+      exact: false,
+    },
+  ].flatMap(({ name, chunks, rules, expected, exact }) =>
+    [false, true].map((tracked) => ({ name, chunks, rules, expected, exact, tracked })),
+  ),
+)(
+  "queued source alignment: $name tracked=$tracked",
+  async ({ chunks, rules, expected, exact, tracked }) => {
+    const start = 1_800_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const source = createAssistantMessageEventStream();
+    const model = makeCompletionsModel();
+    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+      wrapStreamFnTextTransforms({ streamFn: () => source, output: rules }),
+      {
+        runId: "alignment",
+        provider: model.provider,
+        model: model.id,
+        api: model.api,
+        trace: createDiagnosticTraceContext(),
+        nextCallId: () => "alignment",
+      },
+    )(model, { messages: [] });
+    for (const [index, delta] of [...chunks, "!"].entries()) {
+      clock.mockReturnValue(start + 20 * (index + 1));
+      source.push(
+        {
+          type: "text_delta",
+          contentIndex: 0,
+          delta,
+          ...(!tracked && index === 2 ? { buffered: true } : {}),
+        },
+        tracked ? { trackTextAppends: true } : undefined,
+      );
+    }
+    clock.mockReturnValue(start + 100);
+    const message = createAssistantOutput(model);
+    message.content = [{ type: "text", text: chunks.join("") + "!" }];
+    finalizeTransportStream({ stream: source, output: message, terminalAt: start + 100 });
+    const seen = [];
+    for await (const event of stream) {
+      if (event.type === "text_delta") {
+        seen.push([event.delta, Boolean(event.buffered)]);
+      }
+    }
+    expect(seen).toEqual([[expected, false]]);
+    expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
+    expect(await exportedTiming()).toEqual(
+      exact
+        ? { first: 40, bound: undefined, generation: 60 }
+        : { first: undefined, bound: 60, generation: undefined },
+    );
+  },
+);
+
+it.each(["H", "a longer header"])(
+  "forwarded single arrival after rewriting header to %s",
+  async (replacement) => {
+    const start = 1_800_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const source = createAssistantMessageEventStream();
+    const queue = createAssistantMessageEventStream();
+    const model = makeCompletionsModel();
+    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+      wrapStreamFnTextTransforms({
+        streamFn: () => queue,
+        output: [{ from: replacement, to: "" }],
+      }),
+      {
+        runId: "forward",
+        provider: model.provider,
+        model: model.id,
+        api: model.api,
+        trace: createDiagnosticTraceContext(),
+        nextCallId: () => "forward",
+      },
+    )(model, { messages: [] });
+    clock.mockReturnValue(start + 20);
+    for (const delta of ["", "header"]) {
+      source.push({ type: "text_delta", contentIndex: 0, delta, buffered: true });
+    }
+    const inner = await wrapStreamFnTextTransforms({
+      streamFn: () => source,
+      output: [{ from: /header/u, to: replacement }],
+    })(model, { messages: [] });
+    const forwarded = await inner[Symbol.asyncIterator]().next();
+    if (forwarded.done || forwarded.value.type !== "text_delta") {
+      throw new Error("missing header");
+    }
+    expect([forwarded.value.delta, forwarded.value.buffered]).toEqual([replacement, true]);
+    queue.push(forwarded.value);
+    clock.mockReturnValue(start + 80);
+    queue.push(
+      { type: "text_delta", contentIndex: 0, delta: "answer" },
+      { trackTextAppends: true },
+    );
+    clock.mockReturnValue(start + 100);
+    const message = createAssistantOutput(model);
+    message.content = [{ type: "text", text: replacement + "answer" }];
+    finalizeTransportStream({ stream: queue, output: message, terminalAt: start + 100 });
+    const seen = [];
+    for await (const event of stream) {
+      if (event.type === "text_delta") {
+        seen.push([event.delta, Boolean(event.buffered)]);
+      }
+    }
+    expect(seen).toEqual([["answer", false]]);
+    expect((await stream.result()).content).toMatchObject([{ type: "text", text: "answer" }]);
+    expect(await exportedTiming()).toEqual({ first: 80, bound: undefined, generation: 20 });
+  },
+);
+
+it.each(
   ["tracked", "last tracked", "mixed"].flatMap((schedule) =>
     [
       "before",
