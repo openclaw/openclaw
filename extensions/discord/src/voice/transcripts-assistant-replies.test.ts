@@ -220,7 +220,7 @@ defineDiscordVoiceTests((harness) => {
     await selection.changeVoice("cedar", { assertCurrent: () => {} });
     const replacement = lastRealtimeBridgeParams();
     expect(replacement).not.toBe(provider);
-    return { replacement, replies: () => rows().filter(([speaker]) => speaker === "Assistant") };
+    return { f, replacement, replies: () => rows().filter(([speaker]) => speaker === "Assistant") };
   }
 
   it("saves an unspoken answer once after a voice change", async () => {
@@ -248,6 +248,37 @@ defineDiscordVoiceTests((harness) => {
     expect(replies()).toEqual([]);
     replacement.onTranscript?.("assistant", "Thursday at two.", true);
     await vi.waitFor(() => expect(replies()).toEqual([["Assistant", "Thursday at two."]]));
+  });
+
+  it("keeps an answer in its original recording across a voice change", async () => {
+    const answer = createDeferred<{ payloads: Array<{ text: string }> }>();
+    agentCommandMock.mockReturnValueOnce(answer.promise);
+    let consult: Promise<unknown> | undefined;
+    const { replacement, replies, f } = await askThenChangeVoice(({ provider }) => {
+      consult = Promise.resolve(
+        provider.onToolCall?.(
+          {
+            itemId: "review-item",
+            callId: "review-call",
+            name: "openclaw_agent_consult",
+            args: { question: "When is the review?" },
+          },
+          lastRealtimeBridge().session,
+        ),
+      );
+    });
+    const nextSink = vi.fn();
+    await startTranscripts(f.manager, nextSink, "notes-2");
+    answer.resolve({ payloads: [{ text: "Thursday at two." }] });
+    await consult;
+    expect(sentUserMessages(lastRealtimeBridge().session)).toEqual([
+      expect.stringContaining("Thursday at two."),
+    ]);
+    expect(replies()).toEqual([]);
+    replacement.onTranscript?.("assistant", "Thursday at two.", true);
+    await stopTranscripts();
+    expect(nextSink).not.toHaveBeenCalled();
+    expect(replies()).toEqual([]);
   });
 
   it("changes voice while an earlier reply is still being saved", async () => {

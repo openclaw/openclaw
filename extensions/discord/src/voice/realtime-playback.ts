@@ -39,7 +39,7 @@ type DiscordRealtimeVoiceConfig = NonNullable<DiscordAccountConfig["voice"]>["re
 /**
  * An answer to speak. `saved` is the outcome of recording it, so speaking it again is not saved
  * twice. A voice change sets `recordable`, because the question stayed behind, and `capture` is
- * then the recording that runs when the answer is spoken.
+ * the original recording, not the one active when playback resumes.
  */
 export type RetainedSpeech = {
   text: string;
@@ -208,9 +208,13 @@ export class DiscordRealtimePlayback<TState> {
     const pending = this.queuedExactSpeechMessages;
     this.queuedExactSpeechMessages = [];
     for (const speech of pending) {
-      const { text, saved, recordable } = speech;
+      const { text, saved, recordable, capture } = speech;
       if (saved || recordable !== undefined) {
-        target.deliverRetainedSpeech(text, saved, recordable);
+        target.deliverRetainedSpeech(
+          text,
+          saved,
+          recordable === undefined ? undefined : (capture ?? null),
+        );
       } else {
         target.deliverRetainedSpeech(text);
       }
@@ -408,13 +412,17 @@ export class DiscordRealtimePlayback<TState> {
     this.drainQueuedExactSpeechMessages();
   }
 
-  deliverRetainedSpeech(text: string, saved?: Promise<boolean>, recordable?: boolean): void {
+  deliverRetainedSpeech(
+    text: string,
+    saved?: Promise<boolean>,
+    capture?: RetainedSpeech["capture"] | null,
+  ): void {
     if (this.retainedSpeechClosed) {
       return;
     }
     if (this.speechSuccessor) {
-      this.speechSuccessor.deliverRetainedSpeech(text, saved, recordable);
-    } else if (this.retainExactSpeechMessage(text, saved, recordable)) {
+      this.speechSuccessor.deliverRetainedSpeech(text, saved, capture);
+    } else if (this.retainExactSpeechMessage(text, saved, capture)) {
       this.drainQueuedExactSpeechMessages();
     }
   }
@@ -422,7 +430,7 @@ export class DiscordRealtimePlayback<TState> {
   private retainExactSpeechMessage(
     text: string,
     saved?: Promise<boolean>,
-    recordable?: boolean,
+    capture?: RetainedSpeech["capture"] | null,
   ): boolean {
     if (!text.trim()) {
       return false;
@@ -446,7 +454,12 @@ export class DiscordRealtimePlayback<TState> {
       );
       return false;
     }
-    this.queuedExactSpeechMessages.push({ text, saved, recordable });
+    this.queuedExactSpeechMessages.push({
+      text,
+      saved,
+      recordable: capture === undefined ? undefined : capture !== null,
+      capture: capture ?? undefined,
+    });
     return true;
   }
 
@@ -659,7 +672,6 @@ export class DiscordRealtimePlayback<TState> {
     const direct = this.directOutput
       ? { clock: this.directOutput.clock, epoch: ++this.nextExactSpeechEpoch }
       : undefined;
-    message.capture = message.recordable ? this.params.entry.transcripts : undefined;
     this.exactSpeechState = { status: "active", message, direct };
     if (direct) {
       Atomics.store(direct.clock, DISCORD_CONTINUOUS_EXACT_SPEECH, direct.epoch);

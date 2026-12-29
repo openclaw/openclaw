@@ -205,9 +205,9 @@ export class DiscordRealtimeRecording {
     });
   }
 
-  /** Whether the speech being answered may be recorded. */
-  acceptsReplies(): boolean {
-    return this.latestInputs.find((input) => input.hasAudio)?.replyCapture !== undefined;
+  /** Capture that owns the question, even when another voice speaks the answer. */
+  replyCapture(): Capture {
+    return this.latestInputs.find((input) => input.hasAudio)?.replyCapture;
   }
 
   /** Speaking a saved answer again records it only if the first save failed. */
