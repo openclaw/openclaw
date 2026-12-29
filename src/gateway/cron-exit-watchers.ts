@@ -1,3 +1,4 @@
+import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
 import { CronHostRefusalError } from "../cron/host-refusal.js";
@@ -331,7 +332,7 @@ export function createCronExitWatchers(
         } catch (err) {
           await closeScope();
           if (
-            err instanceof CronHostRefusalError ||
+            (err instanceof CronHostRefusalError && !isOperatorAuthorityUnavailable(err)) ||
             (err instanceof CronHumanOwnerUnavailableError && !err.retryable)
           ) {
             if (owns() && !slot.cancelled) {

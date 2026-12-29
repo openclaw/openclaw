@@ -117,7 +117,13 @@ it.each(["cron.add", "cron.update"] as const)(
         const params =
           method === "cron.add"
             ? { ...definition, payload: { kind: "systemEvent", text: "Report" } }
-            : { id: job.id, patch: { payload: { kind: "systemEvent", text: "Report" } } };
+            : {
+                id: job.id,
+                patch: {
+                  sessionTarget: "main",
+                  payload: { kind: "systemEvent", text: "Report" },
+                },
+              };
         const identity = client.internal!.agentRuntimeIdentity!;
         const scope = createCronCreatorAuthorityRunScope(
           identity.operationalRunInstance.runId,

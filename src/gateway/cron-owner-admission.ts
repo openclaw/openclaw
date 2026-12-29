@@ -8,7 +8,7 @@ import {
 } from "../cron/human-owner.js";
 import type { CronStoredJob } from "../cron/types.js";
 import { isAbortError } from "../infra/abort-signal.js";
-import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
+import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
 import { admitScheduledHostRequester, assertProfileSignInRemains } from "./operator-admission.js";
 import { OperatorRefusalError } from "./operator-refusal.js";
@@ -40,7 +40,7 @@ export async function admitCronHostRun(params: {
   }
   try {
     if (!context) {
-      throw new Error("Automation host access requires its live Gateway.");
+      throw new GatewayOperatorAccessUnavailableError();
     }
     assertCurrent();
     await assertCronOccurrenceHumanOwner(job);
@@ -57,7 +57,6 @@ export async function admitCronHostRun(params: {
     return { ...admission, config };
   } catch (error) {
     if (
-      isOperatorAuthorityUnavailable(error) ||
       error instanceof CronHumanOwnerUnavailableError ||
       (error instanceof GatewayDispatchUnavailableError && error.retryable) ||
       params.signal?.aborted ||

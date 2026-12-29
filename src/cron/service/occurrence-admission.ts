@@ -1,5 +1,4 @@
-import { formatErrorMessage } from "../../infra/errors.js";
-import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
+import { CronHostRefusalError, cronHostRefusal } from "../host-refusal.js";
 import {
   buildScheduledParentPauseNotice,
   type ScheduledOccurrence,
@@ -32,14 +31,7 @@ export async function refuseGuestOccurrence(
     (await occurrence.admitGuest?.(agentId))?.release();
     return undefined;
   } catch (error) {
-    return {
-      status: "error",
-      error: formatErrorMessage(error),
-      executionStarted: false,
-      errorClassification: {
-        kind: isOperatorAuthorityUnavailable(error) ? "transient-preflight" : "permanent",
-      },
-    };
+    return cronHostRefusal(new CronHostRefusalError(error));
   }
 }
 

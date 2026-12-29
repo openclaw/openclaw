@@ -1,7 +1,10 @@
 import { CronHumanOwnerUnavailableError } from "../cron/human-owner.js";
 import { ownsStreamSource } from "../cron/stream-schedule.js";
 import type { CronStoredJob } from "../cron/types.js";
-import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
+import {
+  GatewayOperatorAccessUnavailableError,
+  isOperatorAuthorityUnavailable,
+} from "../infra/operator-authority-error.js";
 import { admitCronHostRun } from "./cron-owner-admission.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 
@@ -35,7 +38,7 @@ export async function prepareCronStreamSourceAuthority(params: {
   try {
     const context = params.resolveGatewayContext?.();
     if (!context) {
-      throw new Error("Native stream requires its live Gateway.");
+      throw new GatewayOperatorAccessUnavailableError();
     }
     const assertCurrent = () => {
       params.assertCurrent();
