@@ -465,6 +465,15 @@ describe("self-woken continuation projection", () => {
       row("next", 3, "next", { role: "user", content: "Also check the docs" }),
     ];
     expect(blocks(steered, "Command finished.")).toHaveLength(2);
+
+    const answeredNext = [
+      ...steered,
+      row("reply", 4, "next", { content: "Docs are fine", stopReason: "stop" }),
+    ];
+    const savedLate = [...answeredNext, wake("exec", 5, "late"), result(6, "late")];
+    const settled = blocks(savedLate, null);
+    expect(settled).toHaveLength(2);
+    expect(blocks(answeredNext, "Command finished.")).toEqual(settled);
   });
 
   it("opens an agent turn for a completion that arrives after the answer", () => {
