@@ -25,6 +25,13 @@ const REPOSITORY = "openclaw/openclaw";
 const PARENT_WORKFLOW = ".github/workflows/openclaw-release-publish.yml";
 const PARENT_APPROVAL_JOB = "Publish plugins, then OpenClaw";
 const PARENT_RECEIPT_STEP = "Write release approval receipt";
+const CLAWHUB_AUTHORIZATION_STEPS = [
+  ["Authorize exact ClawHub package transactions", "Upload immutable ClawHub parent authorization"],
+  [
+    "Authorize original-byte ClawHub package transactions",
+    "Upload original-byte ClawHub parent authorization",
+  ],
+];
 const APPROVAL_ENVIRONMENT = "npm-release";
 const MAX_RECEIPT_BYTES = 8 * 1024;
 const SHA = /^[a-f0-9]{40}$/u;
@@ -463,6 +470,56 @@ export async function downloadReleaseApprovalReceipt(params) {
   return { receipt, artifact, ...(approvedAt === undefined ? {} : { approvedAt }) };
 }
 
+function failedClawHubAuthorization({ parentRunId, parentRunAttempt, toolingSha, runGhJson }) {
+  let inventory;
+  try {
+    inventory = runGhJson(
+      `actions/runs/${parentRunId}/attempts/${parentRunAttempt}/jobs?per_page=100`,
+    );
+  } catch {
+    return;
+  }
+  if (!Array.isArray(inventory?.jobs) || inventory.total_count !== inventory.jobs.length) {
+    return;
+  }
+  const jobs = inventory.jobs.filter((job) => job?.name === PARENT_APPROVAL_JOB);
+  if (jobs.length !== 1) {
+    return;
+  }
+  const [job] = jobs;
+  if (
+    job.head_sha !== toolingSha ||
+    String(job.run_id) !== parentRunId ||
+    job.run_attempt !== Number(parentRunAttempt) ||
+    !["in_progress", "completed"].includes(job.status) ||
+    !Array.isArray(job.steps)
+  ) {
+    return;
+  }
+  const routes = [];
+  for (const [producerName, uploadName] of CLAWHUB_AUTHORIZATION_STEPS) {
+    const producers = job.steps.filter((step) => step?.name === producerName);
+    const uploads = job.steps.filter((step) => step?.name === uploadName);
+    if (
+      producers.length !== 1 ||
+      uploads.length !== 1 ||
+      producers[0].status !== "completed" ||
+      uploads[0].status !== "completed"
+    ) {
+      return;
+    }
+    routes.push({ producer: producers[0], upload: uploads[0] });
+  }
+  const active = routes.filter(({ producer }) => producer.conclusion !== "skipped");
+  if (
+    active.length === 1 &&
+    active[0].producer.conclusion === "failure" &&
+    routes.every(({ upload }) => upload.conclusion === "skipped")
+  ) {
+    return active[0].producer.name;
+  }
+}
+
 export async function awaitParentAuthorization({
   parentRunId,
   parentRunAttempt,
@@ -483,6 +540,12 @@ export async function awaitParentAuthorization({
   ]) {
     pattern(value, ID, label);
   }
+  const clawhubAuthorization =
+    !requireInProgress &&
+    new RegExp(
+      `^openclaw-clawhub-parent-authorization-v2-${parentRunId}-${parentRunAttempt}-[1-9][0-9]*-[1-9][0-9]*$`,
+      "u",
+    ).test(name);
   const deadline = Date.now() + deadlineMs;
   for (;;) {
     const listed = runGhJson(`actions/runs/${parentRunId}/artifacts?name=${name}&per_page=100`);
@@ -512,6 +575,24 @@ export async function awaitParentAuthorization({
     }
     if (artifact) {
       return artifact;
+    }
+    if (
+      clawhubAuthorization &&
+      listed.total_count === 0 &&
+      Array.isArray(listed.artifacts) &&
+      artifacts.length === 0
+    ) {
+      const failed = failedClawHubAuthorization({
+        parentRunId,
+        parentRunAttempt,
+        toolingSha,
+        runGhJson,
+      });
+      if (failed) {
+        throw new Error(
+          `Release parent ${parentRunId}/${parentRunAttempt} cannot authorize ClawHub publication: ${failed} failed and its authorization upload was skipped.`,
+        );
+      }
     }
     if (Date.now() >= deadline) {
       throw new Error(`Release parent authorization ${name} did not appear before the deadline.`);
