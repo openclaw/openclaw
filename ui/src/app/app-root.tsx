@@ -720,8 +720,9 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
                     currentGatewayUrl: context.gateway.connection.gatewayUrl,
                     linkCarriesToken: Boolean(runtime.pendingGatewayConnection?.token),
                     onConfirm: () => {
-                      runtime.confirmPendingGatewayConnection();
-                      setPendingGatewayUrl(null);
+                      if (runtime.confirmPendingGatewayConnection() !== false) {
+                        setPendingGatewayUrl(null);
+                      }
                     },
                     onCancel: cancelPendingGatewayConnection,
                   }}

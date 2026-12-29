@@ -589,10 +589,11 @@ describe("pending Gateway credentials", () => {
     captureGatewayClients((_client, options) => {
       seen.push(options);
     });
+    const routeGatewayUrl = "wss://gateway.example/openclaw//";
     window.history.replaceState(
       {},
       "",
-      `/settings/appearance#nativeControlAuth=${encodeURIComponent("wss://gateway.example")}`,
+      `/openclaw/settings/appearance#nativeControlAuth=${encodeURIComponent(routeGatewayUrl)}`,
     );
     runtime = bootstrapApplication();
     vi.spyOn(runtime.router, "start").mockResolvedValue(undefined);
@@ -604,7 +605,7 @@ describe("pending Gateway credentials", () => {
         new MessageEvent("message", {
           data: JSON.stringify({
             type: "openclaw.native-control-auth",
-            gatewayUrl: "wss://gateway.example",
+            gatewayUrl: routeGatewayUrl,
           }),
           origin: "",
           ports: [channel.port2 as unknown as MessagePort],
@@ -612,11 +613,31 @@ describe("pending Gateway credentials", () => {
       );
       await vi.waitFor(() => expect(seen).toHaveLength(1));
       expect(seen[0]?.nativeConnectAuth).toBeTypeOf("function");
-      expect(seen[0]?.url).toBe("wss://gateway.example");
+      expect(seen[0]?.url).toBe(routeGatewayUrl);
     } finally {
       channel.port1.close();
       channel.port2.close();
     }
+  });
+
+  it("retains a pending Gateway confirmation while native admission is deferred", () => {
+    vi.stubGlobal("navigator", {
+      language: "en-US",
+      platform: "Linux armv8l",
+      userAgent:
+        "Mozilla/5.0 (Linux; Android 10; Pixel 8; wv) AppleWebKit/537.36 Version/4.0 Chrome/153.0.0.0 Mobile Safari/537.36",
+    });
+    window.history.replaceState(
+      {},
+      "",
+      `/settings/appearance?gatewayUrl=${encodeURIComponent("wss://other-gateway.example")}#nativeControlAuth=${encodeURIComponent("wss://gateway.example")}`,
+    );
+    runtime = bootstrapApplication();
+    expect(runtime.pendingGatewayConnection?.gatewayUrl).toBe("wss://other-gateway.example");
+    expect(runtime.confirmPendingGatewayConnection()).toBe(false);
+    expect(runtime.pendingGatewayConnection?.gatewayUrl).toBe("wss://other-gateway.example");
+    runtime.stop();
+    runtime = undefined;
   });
 
   it("pauses connection attempts until deferred native admission releases", () => {
@@ -624,6 +645,20 @@ describe("pending Gateway credentials", () => {
     store.gateway.connect();
     expect(store.clients).toHaveLength(0);
     store.gateway.releaseDeferredConnection?.();
+    store.gateway.connect();
+    expect(store.clients).toHaveLength(1);
+  });
+
+  it("surfaces a failure and releases the guard when deferred admission times out", () => {
+    const store = createGatewayStoreTestStore({ deferConnectionStart: true });
+    store.gateway.connect();
+    expect(store.clients).toHaveLength(0);
+    store.gateway.failDeferredConnection?.("Native app connection timed out.");
+    expect(store.gateway.snapshot).toMatchObject({
+      phase: "offline",
+      lastError: "Native app connection timed out.",
+    });
+    expect(store.gateway.isConnectionDeferred?.()).toBe(false);
     store.gateway.connect();
     expect(store.clients).toHaveLength(1);
   });

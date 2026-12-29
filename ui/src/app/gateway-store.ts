@@ -769,6 +769,14 @@ export function createApplicationGateway(
     releaseDeferredConnection: () => {
       connectionDeferred = false;
     },
+    isConnectionDeferred: () => connectionDeferred,
+    failDeferredConnection: (message: string) => {
+      if (!connectionDeferred) {
+        return;
+      }
+      connectionDeferred = false;
+      setSnapshot({ phase: "offline", lastError: message });
+    },
     defer: deferredIntents.defer,
     setSessionKey: (sessionKey) => {
       const nextSessionKey = sessionKey.trim();

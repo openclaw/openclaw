@@ -16,7 +16,7 @@ export type ApplicationRuntime = {
     readonly gatewayUrl: string;
     readonly token: string | null;
   } | null;
-  readonly confirmPendingGatewayConnection: () => void;
+  readonly confirmPendingGatewayConnection: () => boolean | void;
   readonly cancelPendingGatewayConnection: () => void;
   readonly navigateAppLink: (url: URL) => boolean;
   readonly setShell: (shell: MountedApplicationShell | undefined) => void;

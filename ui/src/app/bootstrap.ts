@@ -1,5 +1,8 @@
 import "./boot-capabilities.ts";
-import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
+import {
+  DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS,
+  gatewayCredentialScope,
+} from "@openclaw/gateway-client/browser";
 import type { RouteLocation, RouterHistory } from "@openclaw/uirouter";
 import { ConnectErrorDetailCodes } from "../../../packages/gateway-protocol/src/connect-error-details.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
@@ -182,11 +185,31 @@ export function bootstrapApplication(
     : undefined;
   const agents = createAgentCapability(gateway);
   const startupLifecycle = createStartupLifecycle();
+  let pendingNativeAbandoned = false;
   if (pendingNativeControlAuth) {
     const pending = pendingNativeControlAuth;
+    const timeout = pending.deferBrowserStart
+      ? setTimeout(() => {
+          if (pendingNativeAbandoned || startupLifecycle.signal.aborted) {
+            return;
+          }
+          pendingNativeAbandoned = true;
+          gateway.failDeferredConnection?.(
+            "Native app connection timed out. Reopen this page from the app.",
+          );
+        }, DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS)
+      : null;
+    startupLifecycle.addDisposer(() => {
+      if (timeout !== null) {
+        clearTimeout(timeout);
+      }
+    });
     void pending.admitted.then((admittedGatewayUrl) => {
-      if (startupLifecycle.signal.aborted || !connectionClientOptions) {
+      if (startupLifecycle.signal.aborted || pendingNativeAbandoned || !connectionClientOptions) {
         return;
+      }
+      if (timeout !== null) {
+        clearTimeout(timeout);
       }
       connectionClientOptions.nativeConnectAuth = pending.nativeConnectAuth;
       setNativeControlHost(true);
@@ -513,7 +536,10 @@ export function bootstrapApplication(
   const confirmPendingGatewayConnection = () => {
     const pending = pendingGatewayConnection;
     if (!pending) {
-      return;
+      return false;
+    }
+    if (gateway.isConnectionDeferred?.()) {
+      return false;
     }
     pendingGatewayConnection = null;
     const credentials = resolveGatewayCredentialsForUrlEdit(
@@ -528,6 +554,7 @@ export function bootstrapApplication(
       bootstrapToken: pending.bootstrapToken,
       bootstrapProfile: pending.bootstrapProfile,
     });
+    return true;
   };
   const cancelPendingGatewayConnection = () => {
     pendingGatewayConnection = null;

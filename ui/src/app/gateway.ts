@@ -102,6 +102,8 @@ export type ApplicationGateway = {
   readonly eventLogRevision: number;
   connect: (connection?: ApplicationGatewayConnectOptions) => void;
   releaseDeferredConnection?: () => void;
+  isConnectionDeferred?: () => boolean;
+  failDeferredConnection?: (message: string) => void;
   defer: (intent: ApplicationGatewayDeferredIntent) => boolean;
   setSessionKey: (sessionKey: string) => void;
   start: () => void;
