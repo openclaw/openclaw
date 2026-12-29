@@ -85,17 +85,10 @@ export function readBoundedRetentionRanges(
       }
     }
   }
-  const ids = [...positions.keys()].toSorted((a, b) => sequences.get(a)! - sequences.get(b)!);
-  const reordered = ids.some((id, i) => positions.get(id)! < (positions.get(ids[i - 1]!) ?? 0));
   const ranges: SessionTranscriptBoundedActiveContext["firstKeptRanges"] = new Map();
   for (const cut of cuts) {
     const firstSeq = sequences.get(cut.firstKeptEntryId);
-    const truncated = omittedPosition >= (positions.get(cut.firstKeptEntryId) ?? 0);
-    if (
-      firstSeq === undefined ||
-      (projection.hasUnindexedPrefix && firstSeq >= cut.seq) ||
-      (reordered && !truncated)
-    ) {
+    if (firstSeq === undefined || (projection.hasUnindexedPrefix && firstSeq >= cut.seq)) {
       continue;
     }
     let start = cut.endIndex > 0 && rows[0]!.seq >= firstSeq ? 0 : Math.min(1, cut.endIndex);
@@ -114,7 +107,9 @@ export function readBoundedRetentionRanges(
     ranges.set(cut.id, {
       startIndex: start + headerOffset,
       endIndex: cut.endIndex + headerOffset,
-      ...(truncated ? { truncated: true as const } : {}),
+      ...(omittedPosition >= (positions.get(cut.firstKeptEntryId) ?? 0)
+        ? { truncated: true as const }
+        : {}),
     });
   }
   return ranges;

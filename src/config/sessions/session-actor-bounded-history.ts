@@ -169,7 +169,6 @@ export function readSessionActorBoundedHistory(
     opaqueParents.set(navigation.leafId, previousId ?? null);
   }
   const headerOffset = header ? 1 : 0;
-  const reordered = active.some((row, index) => row.rawSeq < (active[index - 1]?.rawSeq ?? 0));
   const firstKeptRanges: SessionTranscriptBoundedActiveContext["firstKeptRanges"] = new Map();
   for (const [endIndex, row] of rows.entries()) {
     const event = row.event;
@@ -181,7 +180,7 @@ export function readSessionActorBoundedHistory(
       continue;
     }
     const first = active.find((candidate) => candidate.node.id === event.firstKeptEntryId);
-    if (!first || (reordered && omittedPosition < first.activePosition)) {
+    if (!first) {
       continue;
     }
     let startIndex = endIndex > 0 && rows[0]!.rawSeq >= first.rawSeq ? 0 : Math.min(1, endIndex);
