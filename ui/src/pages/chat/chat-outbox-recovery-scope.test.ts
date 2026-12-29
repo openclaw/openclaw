@@ -297,8 +297,10 @@ it.each([false, true])(
     expect(entry?.session.draft).toBe("Unassigned");
     expect(entry?.session.queue).toBeUndefined();
     expect(loadChatComposerState(host, recoverySecond).snapshot?.draft).toBeFalsy();
-    const scope = { sessionKey: queued ? "agent:main:review" : recoveryFirst };
-    host.sessionKey = scope.sessionKey;
+    const scope = { sessionKey: recoveryFirst };
+    if (queued) {
+      expect(before[0]?.queue[0]?.routingSessionKey).toBe(recoveryFirst);
+    }
     expect(persistChatComposerState(host, scope.sessionKey, { draft: "Occupied" })).toBe(true);
     const occupied = captureChatOutboxRecoveryDestination(host, scope)!;
     expect(restoreChatOutboxRecovery(host, entry!, occupied)).toBe("conflict");
@@ -316,6 +318,39 @@ it.each([false, true])(
     expect(listStoredChatOutboxes(host)).toEqual(before);
   },
 );
+
+it("preserves an occupied shared outbox for draft recovery but refuses another queue", () => {
+  const host = makeChatHost({
+    requestHandlers: {},
+    sessionKey: "agent:main:review",
+    agentsList: { defaultId: "main", mainKey: "main", scope: "per-sender", agents: [] },
+  });
+  const scope = { sessionKey: host.sessionKey };
+  const item = { id: "prior", text: "Submitted", createdAt: 1 };
+  expect(
+    admitStoredChatComposerQueueItemResult(
+      host,
+      captureChatOutboxAdmission(host, host.sessionKey),
+      item,
+    ),
+  ).toBe("admitted");
+  const before = listStoredChatOutboxes(host);
+  const entry = seedRecordedRecovery(host, recoveryFirst, recoveryFirst);
+  const destination = captureChatOutboxRecoveryDestination(host, scope)!;
+  expect(restoreChatOutboxRecovery(host, entry, destination)).toBe("conflict");
+  const target = storageTargetForComposer(host);
+  const store = readStoredOutboxStore(sessionStorage, target);
+  store.recovery.draft = {
+    sourceVersion: 4,
+    sourceScopeKey: "saved",
+    session: { updatedAt: 2, draft: "Kept" },
+  };
+  sessionStorage.setItem(target.key, JSON.stringify(store));
+  const draft = readChatOutboxRecovery(host).entries.find((row) => row.id === "draft")!;
+  expect(restoreChatOutboxRecovery(host, draft, destination)).toBe("restored");
+  expect(loadChatComposerState(host, host.sessionKey).snapshot?.draft).toBe("Kept");
+  expect(listStoredChatOutboxes(host)).toEqual(before);
+});
 
 function seedRecordedRecovery(
   host: ReturnType<typeof makeChatHost>,

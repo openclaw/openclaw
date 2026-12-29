@@ -223,45 +223,63 @@ it("keeps a storage error visible until a background refresh succeeds", async ()
   }
 });
 
-it("holds both copies of a folded Matrix draft until mirror cleanup succeeds", async () => {
+it.each([false, true])("retries Matrix cleanup (cleared: %s)", async (cleared) => {
   const { host, element } = await mountRecovery();
   const target = storageTargetForComposer(host);
   const key = "agent:main:main:thread:$ab\u0000agent:main";
-  const caption = "Original Matrix caption";
+  const caption = "Updated caption";
+  const tabText = "Old caption";
   const queue = [{ id: "prior", text: "Submitted", createdAt: 1 }];
   const state = readStoredOutboxStore(sessionStorage, target);
   state.sessions[key] = {
-    draft: caption,
+    draft: tabText,
     draftRevision: 1,
     draftAttachmentVersion: "file",
     updatedAt: 1,
     queue,
   };
+  state.sessions["agent:main:main:thread:$cd\u0000agent:main"] = {
+    draft: "Independent edit",
+    draftRevision: 3,
+    draftAttachmentVersion: "other",
+    updatedAt: 3,
+  };
   sessionStorage.setItem(target.key, JSON.stringify(state));
   const draft = {
     owner: { gatewayOwner: target.gatewayOwner, recoveryScope: target.recoveryScope! },
     scopeKey: `chat:v3:${key}`,
-    revision: 1,
+    revision: 2,
     writeId: "saved",
-    attachmentVersion: "file",
     updatedAt: 1,
     text: caption,
     attachmentNames: ["image.png"],
   };
-  recoveryIo.prepare.mockResolvedValue({ status: "ready", entries: [draft] });
+  recoveryIo.prepare.mockResolvedValue({
+    status: "ready",
+    entries: cleared ? [] : [draft],
+    mirrored: new Set([draft.scopeKey]),
+  });
   const before = sessionStorage.getItem(target.key);
   vi.spyOn(sessionStorage, "setItem").mockImplementationOnce(() => {
     throw new Error("quota");
   });
   notifyStoredChatOutboxChanges();
   await waitForSolid(() => expect(element.querySelector('[role="alert"]')).not.toBeNull());
+  expect(recoveryIo.prepare.mock.calls.at(-1)?.[1]?.folded.get(key)).toMatchObject({
+    draft: tabText,
+    draftRevision: 1,
+    draftAttachmentVersion: "file",
+  });
   expect(sessionStorage.getItem(target.key)).toBe(before);
   expect(element.textContent).not.toContain(caption);
+  expect(element.textContent).not.toContain(tabText);
 
   notifyStoredChatOutboxChanges();
   await waitForSolid(() => expect(element.querySelector('[role="alert"]')).toBeNull());
   const previews = [...element.querySelectorAll(".chat-outbox-recovery__preview")];
-  expect(previews.filter((row) => row.textContent === caption)).toHaveLength(1);
+  expect(previews.filter((row) => row.textContent === caption)).toHaveLength(cleared ? 0 : 1);
+  expect(element.textContent).not.toContain("Old caption");
+  expect(element.textContent).toContain("Independent edit");
   expect(readStoredOutboxStore(sessionStorage, target).sessions[key]?.queue).toMatchObject(queue);
 });
 
@@ -400,6 +418,43 @@ it.each(["restore", "discard"] as const)(
     );
     expect(fixture.restored).not.toHaveBeenCalled();
     expect(fixture.request).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["none", "account", "draft", "queue"])(
+  "reviews a draft beside a submitted message (change: %s)",
+  async (change) => {
+    const { host, restored, button, request } = await mountRecovery(
+      "draft",
+      "agent:main:main:thread:$Ab",
+    );
+    const item = { id: "submitted", text: "Pending", createdAt: 1 };
+    host.chatQueue = [item];
+    const source = readChatOutboxRecovery(host).entries;
+    const confirmation = createDeferred<boolean>();
+    recoveryIo.confirm.mockReturnValue(confirmation.promise);
+    button("restore").click();
+    await waitForSolid(() => expect(recoveryIo.confirm).toHaveBeenCalledOnce());
+    if (change === "account") {
+      Object.defineProperty(host.client, "recoveryScope", { value: "other" });
+    } else if (change === "draft") {
+      host.chatMessage = "New input";
+    } else if (change === "queue") {
+      host.chatQueue = [];
+    }
+    confirmation.resolve(true);
+    if (change === "none") {
+      await waitForSolid(() => expect(restored).toHaveBeenCalledOnce());
+      expect(host.chatQueue).toEqual([item]);
+      expect(readChatOutboxRecovery(host).entries).toEqual([]);
+    } else {
+      await waitForSolid(() => expect(button("restore").disabled).toBe(false));
+      expect(restored).not.toHaveBeenCalled();
+      expect(readChatOutboxRecovery(host).entries.map((entry) => entry.session)).toEqual(
+        source.map((entry) => entry.session),
+      );
+    }
+    expect(request).not.toHaveBeenCalled();
   },
 );
 

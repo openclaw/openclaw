@@ -759,9 +759,12 @@ it("keeps question drafts scoped, bounded, and retired with their conversation",
   const parent = {
     gatewayOwner: `${namespace}:question-fixture`,
     recoveryScope: "person-a",
-    scopeKey: "chat:v3:agent:main:one\u0000agent:main",
+    scopeKey: `chat:v3:${scopes.storedChatDraftScopeKey({ sessionKey: "agent:main:main:thread:$Ab" })}`,
   };
-  const scope = { ...parent, scopeKey: `questions:v1:${parent.scopeKey}` };
+  const scope = {
+    ...parent,
+    scopeKey: "questions:v1:chat:v3:agent:main:main:thread:$ab\u0000agent:main",
+  };
   const payload = {
     text: "",
     attachments: [],

@@ -1,8 +1,14 @@
 import { getSafeSessionStorage } from "../../local-storage.ts";
-import { outboxPayloadCanRecover } from "./outbox-store-scope.ts";
+import type { StoredComposerSession } from "./outbox-store-codec.ts";
+import {
+  CHAT_DRAFT_PREFIX,
+  needsSeparateDraftKey,
+  outboxPayloadCanRecover,
+} from "./outbox-store-scope.ts";
 import type { ComposerStorageTarget } from "./outbox-store-scope.ts";
 import {
   hasStoredComposerDraftInput,
+  parseStoredChatOutboxScope,
   readStoredOutboxStore,
   storageTargetForGateway,
   storageTargetForComposer,
@@ -68,7 +74,10 @@ export function transferClaims(
   );
 }
 
+export type FoldedDraftSources = ReadonlyMap<string, StoredComposerSession | "deferred">;
+
 export function readChatOutboxRecovery(state: ChatComposerScope): {
+  folded?: FoldedDraftSources;
   entries: ChatOutboxRecoveryEntry[];
   blocked: boolean;
 } {
@@ -93,8 +102,25 @@ export function readChatOutboxRecovery(state: ChatComposerScope): {
     }
     recovery[key] = entry;
   };
+  const folded = new Map<string, StoredComposerSession | "deferred">();
   for (const [id, entry] of Object.entries(store.recovery)) {
     add(id, entry);
+    if (id.startsWith("draft:") && !entry.session.queue?.length) {
+      folded.set(entry.sourceScopeKey, entry.session);
+    }
+  }
+  for (const [key, session] of Object.entries(store.sessions)) {
+    if (!key.includes("$") || key.startsWith(CHAT_DRAFT_PREFIX)) {
+      continue;
+    }
+    const scope = parseStoredChatOutboxScope(key);
+    if (scope && needsSeparateDraftKey(scope.sessionKey)) {
+      if (hasStoredComposerDraftInput(session)) {
+        folded.set(key, "deferred");
+      } else if (session.draftAttachmentVersion !== undefined) {
+        folded.set(key, session);
+      }
+    }
   }
   if (legacy) {
     const claims = transferClaims(
@@ -118,6 +144,7 @@ export function readChatOutboxRecovery(state: ChatComposerScope): {
     }
   }
   return {
+    ...(folded.size ? { folded } : {}),
     entries: Object.entries(recovery)
       .filter(
         ([, entry]) =>

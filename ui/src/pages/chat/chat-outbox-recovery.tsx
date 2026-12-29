@@ -45,20 +45,6 @@ type RecoveryProps = {
   onRestored?: () => void;
 };
 
-function isMirroredDraft(entry: ChatOutboxRecoveryEntry, draft: DurableComposerRecoveryEntry) {
-  return (
-    entry.id.startsWith("draft:") &&
-    !entry.session.queue?.length &&
-    entry.owner.gatewayOwner === draft.owner.gatewayOwner &&
-    entry.owner.recoveryScope === draft.owner.recoveryScope &&
-    draft.scopeKey === `chat:v3:${entry.sourceScopeKey}` &&
-    draft.revision === entry.session.draftRevision &&
-    draft.attachmentVersion !== undefined &&
-    draft.attachmentVersion === entry.session.draftAttachmentVersion &&
-    draft.text === (entry.session.draft ?? "")
-  );
-}
-
 function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLElement) {
   const [entries, setEntries] = createSignal<ChatOutboxRecoveryEntry[]>([]);
   const [drafts, setDrafts] = createSignal<DurableComposerRecoveryEntry[]>([]);
@@ -172,7 +158,10 @@ function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLEleme
     const preparingDrafts = (async () => {
       try {
         const store = await loadExistingComposerStore();
-        const result = await store?.prepareDurableComposerRecovery(owner);
+        const source = recovery;
+        const result = source?.folded
+          ? await store?.prepareDurableComposerRecovery(owner, { folded: source.folded, isCurrent })
+          : await store?.prepareDurableComposerRecovery(owner);
         if (!isCurrent()) {
           return;
         }
@@ -180,22 +169,15 @@ function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLEleme
           storageFailed = true;
         } else {
           const stored = result?.entries ?? [];
-          const unavailable = new Set<string>();
-          const mirrors = recovery?.entries.filter((entry) =>
-            stored.some((draft) => isMirroredDraft(entry, draft)),
-          );
-          if (host && mirrors?.length) {
-            const { discardChatOutboxRecovery } =
+          let unavailable = new Set<string>();
+          if (host && source && result?.mirrored) {
+            const { retireMirroredDrafts } =
               await import("../../lib/chat/outbox-recovery-mutations.runtime.ts");
             if (!isCurrent()) {
               return;
             }
-            for (const mirror of mirrors) {
-              if (discardChatOutboxRecovery(host, mirror, isCurrent) !== "discarded") {
-                unavailable.add(`chat:v3:${mirror.sourceScopeKey}`);
-                storageFailed = true;
-              }
-            }
+            unavailable = retireMirroredDrafts(host, source.entries, result.mirrored, isCurrent);
+            storageFailed ||= unavailable.size > 0;
             recovery = readChatOutboxRecovery(host);
           }
           blocked = unavailable;
@@ -249,6 +231,7 @@ function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLEleme
     const sessionId = host.currentSessionId;
     const connectionEpoch = host.connectionEpoch;
     const restoring = operation === "restore";
+    const restoresQueue = "id" in entry && Boolean(entry.session.queue?.length);
     const isCurrent = () =>
       isConnected() &&
       props.host === host &&
@@ -262,7 +245,7 @@ function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLEleme
           !host.chatGoalDraftMode &&
           !host.chatReplyTarget &&
           !host.chatAttachments.length &&
-          !host.chatQueue.length));
+          (!restoresQueue || !host.chatQueue.length)));
     changeInFlight = true;
     setBusy(true);
     setError("");

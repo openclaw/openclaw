@@ -461,6 +461,7 @@ export function readStoredOutboxStore(
     ) {
       throw new Error("Chat outbox owner or version mismatch");
     }
+    let remainingRecoveries: number | undefined;
     for (const [key, value] of Object.entries(store.sessions)) {
       const scope = parseStoredChatOutboxScope(key);
       const session = normalizeStoredSession(value, scope ?? undefined);
@@ -475,13 +476,22 @@ export function readStoredOutboxStore(
         needsSeparateDraftKey(scope.sessionKey) &&
         hasStoredComposerDraftInput(session)
       ) {
-        const { queue: _, ...draft } = session;
-        holdComposerRecovery(store, `draft:${key}:${session.draftRevision}`, 4, key, draft);
-        if (!session.queue?.length) {
-          delete store.sessions[key];
-          continue;
+        if (remainingRecoveries === undefined) {
+          retireEmptyComposerRecovery(store);
+          remainingRecoveries = MAX_RECOVERY_ROWS - Object.keys(store.recovery).length;
         }
-        clearStoredComposerDraftInput(session);
+        if (remainingRecoveries <= 0) {
+          store.recoveryBlocked = true;
+        } else {
+          const { queue: _, ...draft } = session;
+          holdComposerRecovery(store, `draft:${key}:${session.draftRevision}`, 4, key, draft);
+          remainingRecoveries--;
+          if (!session.queue?.length) {
+            delete store.sessions[key];
+            continue;
+          }
+          clearStoredComposerDraftInput(session);
+        }
       }
       store.sessions[key] = session;
       observeDraftRevision(session.draftRevision);

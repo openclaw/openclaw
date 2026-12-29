@@ -22,8 +22,17 @@ import {
   transactionComplete,
 } from "./control-ui-database.runtime.ts";
 import { restoreGoalDraft, storeGoalDraft } from "./goal-draft.ts";
-import { CHAT_DRAFT_PREFIX, needsSeparateDraftKey } from "./outbox-store-scope.ts";
-import { parseStoredChatOutboxScope, storedChatOutboxScopeKey } from "./outbox-store.ts";
+import type { FoldedDraftSources } from "./outbox-recovery.ts";
+import {
+  CHAT_DRAFT_PREFIX,
+  needsSeparateDraftKey,
+  storedQuestionDraftScopeKey,
+} from "./outbox-store-scope.ts";
+import {
+  hasStoredComposerDraftInput,
+  parseStoredChatOutboxScope,
+  storedChatOutboxScopeKey,
+} from "./outbox-store.ts";
 
 export type {
   DurableChatDraftPresence,
@@ -103,8 +112,11 @@ function nextFenceRevision(baseline: number): number {
   return revision;
 }
 
-function tombstone(record: StoredDurableComposerDraft, now: number): StoredDurableComposerDraft {
-  const revision = nextFenceRevision(record.revision);
+function tombstone(
+  record: StoredDurableComposerDraft,
+  now: number,
+  revision = nextFenceRevision(record.revision),
+): StoredDurableComposerDraft {
   return {
     ...record,
     revision,
@@ -293,11 +305,15 @@ function isFoldedChatDraft(record: StoredDurableComposerDraft): boolean {
   return Boolean(scope && needsSeparateDraftKey(scope.sessionKey));
 }
 
-function isRecoverableChatDraft(record: StoredDurableComposerDraft): boolean {
+function isRecoverableChatDraft(
+  record: StoredDurableComposerDraft,
+  folded?: FoldedDraftSources,
+): boolean {
   return (
     isLegacyChatDraft(record) ||
     (isFoldedChatDraft(record) &&
-      isActiveDraft(record) &&
+      (isActiveDraft(record) ||
+        folded?.has(record.scopeKey.slice(CHAT_SCOPE_PREFIX.length)) === true) &&
       record.updatedAt > Date.now() - DRAFT_EXPIRY_MS)
   );
 }
@@ -307,7 +323,6 @@ export type DurableComposerRecoveryEntry = {
   scopeKey: string;
   revision: number;
   writeId: string;
-  attachmentVersion?: string;
   updatedAt: number;
   text: string;
   goalMode?: ChatGoalDraftMode;
@@ -317,8 +332,10 @@ export type DurableComposerRecoveryEntry = {
 
 export async function prepareDurableComposerRecovery(
   owner: Pick<DurableComposerDraftScope, "gatewayOwner" | "recoveryScope">,
+  context?: { folded: FoldedDraftSources; isCurrent: () => boolean },
 ): Promise<
-  { status: "ready"; entries: DurableComposerRecoveryEntry[] } | { status: "storage-failed" }
+  | { status: "ready"; entries: DurableComposerRecoveryEntry[]; mirrored?: ReadonlySet<string> }
+  | { status: "storage-failed" }
 > {
   return withDraftStore(async (store) => {
     const sources: string[] = [];
@@ -329,7 +346,7 @@ export async function prepareDurableComposerRecovery(
       store.index(OWNER_INDEX).openCursor(ownerKey(owner)),
       store.transaction,
       (record) => {
-        if (isRecoverableChatDraft(record)) {
+        if (isRecoverableChatDraft(record, context?.folded)) {
           sources.push(record.key);
         }
         if (isActiveDraft(record) && !isLegacyChatDraft(record)) {
@@ -338,9 +355,10 @@ export async function prepareDurableComposerRecovery(
       },
     );
     const entries: DurableComposerRecoveryEntry[] = [];
+    const mirrored = new Set<string>();
     let changed = false;
     for (const key of sources) {
-      const record = parseStoredDraft(await requestResult(store.get(key)));
+      let record = parseStoredDraft(await requestResult(store.get(key)));
       if (!record) {
         throw new Error("Recovery draft disappeared during migration");
       }
@@ -349,6 +367,58 @@ export async function prepareDurableComposerRecovery(
         record.recoveryScope !== owner.recoveryScope
       ) {
         throw new Error("Composer recovery owner mismatch");
+      }
+      const tab =
+        context && isFoldedChatDraft(record)
+          ? context.folded.get(record.scopeKey.slice(CHAT_SCOPE_PREFIX.length))
+          : undefined;
+      if (tab === "deferred") {
+        continue;
+      }
+      if (!isActiveDraft(record)) {
+        if (
+          tab?.draftRevision &&
+          record.revision > tab.draftRevision &&
+          hasStoredComposerDraftInput(tab)
+        ) {
+          mirrored.add(record.scopeKey);
+        }
+        continue;
+      }
+      if (tab?.draftRevision && tab.draftRevision > record.revision && tab.draftAttachmentVersion) {
+        if (!context?.isCurrent()) {
+          store.transaction.abort();
+          return { status: "storage-failed" };
+        }
+        changed = true;
+        if (tab.draftAttachmentVersion !== (record.attachmentVersion ?? record.writeId)) {
+          store.put(tombstone(record, Date.now(), tab.draftRevision));
+          continue;
+        }
+        record = {
+          ...record,
+          revision: tab.draftRevision,
+          writeId: `reconciled:${tab.draftRevision}`,
+          attachmentVersion: tab.draftAttachmentVersion,
+          text: tab.draft ?? "",
+          mentions: tab.draftMentions,
+          goalMode: tab.goalMode,
+          previousInput: tab.previousInput,
+          replyTarget: tab.replyTarget,
+        };
+        store.put(record);
+        if (!isActiveDraft(record)) {
+          continue;
+        }
+      }
+      if (
+        tab?.draftRevision &&
+        hasStoredComposerDraftInput(tab) &&
+        tab.draftAttachmentVersion === (record.attachmentVersion ?? record.writeId) &&
+        (record.revision > tab.draftRevision ||
+          (record.revision === tab.draftRevision && record.text === (tab.draft ?? "")))
+      ) {
+        mirrored.add(record.scopeKey);
       }
       const originalScope = record.scopeKey.startsWith(CHAT_SCOPE_PREFIX)
         ? null
@@ -393,7 +463,6 @@ export async function prepareDurableComposerRecovery(
           scopeKey: record.scopeKey,
           revision: record.revision,
           writeId: record.writeId,
-          ...(record.attachmentVersion ? { attachmentVersion: record.attachmentVersion } : {}),
           updatedAt: record.updatedAt,
           text: record.text,
           ...(record.goalMode ? { goalMode: restoreGoalDraft(record) } : {}),
@@ -406,7 +475,7 @@ export async function prepareDurableComposerRecovery(
     if (changed) {
       notifyDurableComposerDraftChanges();
     }
-    return { status: "ready", entries };
+    return { status: "ready", entries, ...(mirrored.size ? { mirrored } : {}) };
   }, true);
 }
 
@@ -709,7 +778,7 @@ async function retireDurableDraftInStore(
   if (scope.scopeKey.startsWith(CHAT_SCOPE_PREFIX)) {
     await retireDurableDraftInStore(
       store,
-      { ...scope, scopeKey: `questions:v1:${scope.scopeKey}` },
+      { ...scope, scopeKey: storedQuestionDraftScopeKey(scope.scopeKey) },
       minimumRevision,
       retireBeforeRevision,
       now,

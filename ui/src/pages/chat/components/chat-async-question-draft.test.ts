@@ -3,6 +3,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import { t } from "../../../i18n/index.ts";
 import type { DurableQuestionDraft } from "../../../lib/chat/composer-draft-store.runtime.ts";
+import { storedChatDraftScopeKey } from "../../../lib/chat/outbox-store-scope.ts";
 import { mountSolid } from "../../../test-helpers/solid-render.tsx";
 import { untimedMessage } from "../chat-thread-fixtures.test-support.ts";
 import { AsyncQuestionSummary } from "./chat-async-question-summary.tsx";
@@ -108,6 +109,22 @@ it("preserves an edited draft across reconnect and session navigation without re
       ],
     }),
     expect.objectContaining({ expectedRevision: 0 }),
+  );
+});
+
+it("keeps the saved answer to a Matrix question when the composer gets a new draft key", async () => {
+  const sessionKey = "agent:main:main:thread:$Ab";
+  const scopeKey = `chat:v3:${storedChatDraftScopeKey({ sessionKey })}`;
+  storage.read.mockImplementation(async (scope) =>
+    scope.scopeKey === "questions:v1:chat:v3:agent:main:main:thread:$ab\u0000agent:main"
+      ? foundDraft(saved)
+      : { status: "not-found" },
+  );
+  const current = state();
+  present(current, { sessionKey, asyncQuestionStorage: { ...owner, scopeKey } });
+  await settled(current);
+  expect(current.asyncQuestionDrafts.get(question.itemId)?.answers.get("0")?.freeText).toBe(
+    "Saved answer",
   );
 });
 

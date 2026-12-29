@@ -162,6 +162,27 @@ export function discardChatOutboxRecovery(
   return result === "completed" ? "discarded" : result;
 }
 
+export function retireMirroredDrafts(
+  host: RecoveryHost,
+  entries: readonly ChatOutboxRecoveryEntry[],
+  mirrored: ReadonlySet<string>,
+  isCurrent: () => boolean,
+): Set<string> {
+  const blocked = new Set<string>();
+  for (const entry of entries) {
+    const key = `chat:v3:${entry.sourceScopeKey}`;
+    if (
+      entry.id.startsWith("draft:") &&
+      !entry.session.queue?.length &&
+      mirrored.has(key) &&
+      discardChatOutboxRecovery(host, entry, isCurrent) !== "discarded"
+    ) {
+      blocked.add(key);
+    }
+  }
+  return blocked;
+}
+
 export function retireDeliveredChatOutboxRecovery(
   state: RecoveryHost,
   entries: readonly ChatOutboxRecoveryEntry[],
@@ -289,7 +310,7 @@ function consumeChatOutboxRecovery(
       const session = store.sessions[destination.draftKey];
       return key !== destination.storeSessionKey ||
         (session && hasStoredComposerDraftInput(session)) ||
-        store.sessions[key]?.queue?.length
+        (entry.session.queue?.length && store.sessions[key]?.queue?.length)
         ? null
         : { scope, key };
     };
@@ -475,11 +496,14 @@ function consumeChatOutboxRecovery(
         }),
       };
       if (destination.draftKey === key) {
-        store.sessions[key] = restoredSession;
+        store.sessions[key] = {
+          ...restoredSession,
+          queue: restoredSession.queue?.length ? restoredSession.queue : store.sessions[key]?.queue,
+        };
       } else {
         const { queue, ...draft } = restoredSession;
         if (queue?.length) {
-          store.sessions[key] = { updatedAt: session.updatedAt, queue };
+          store.sessions[key] = { updatedAt: session.updatedAt, ...store.sessions[key], queue };
         }
         if (hasStoredComposerDraftInput(draft)) {
           key = destination.draftKey;

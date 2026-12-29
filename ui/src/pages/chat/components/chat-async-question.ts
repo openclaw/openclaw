@@ -7,6 +7,7 @@ import type { ChatQueueItem } from "../../../lib/chat/chat-types.ts";
 import type { DurableComposerDraftScope } from "../../../lib/chat/composer-draft-store.runtime.ts";
 import { isAssistantHeartbeatAckForDisplay } from "../../../lib/chat/heartbeat-display.ts";
 import { extractTextCached } from "../../../lib/chat/message-extract.ts";
+import { storedQuestionDraftScopeKey } from "../../../lib/chat/outbox-store-scope.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { showToast } from "../../../lib/toast.ts";
 import {
@@ -243,7 +244,7 @@ export function createAsyncQuestionPresentation(
   const storageScope = props.asyncQuestionStorage
     ? {
         ...props.asyncQuestionStorage,
-        scopeKey: `questions:v1:${props.asyncQuestionStorage.scopeKey}`,
+        scopeKey: storedQuestionDraftScopeKey(props.asyncQuestionStorage.scopeKey),
       }
     : undefined;
   const storageKey = storageScope

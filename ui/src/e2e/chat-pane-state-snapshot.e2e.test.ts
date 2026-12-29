@@ -3,6 +3,7 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect as browserExpect } from "playwright/test";
 import { expect, it } from "vitest";
+import { storedChatDraftScopeKey } from "../lib/chat/outbox-store-scope.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import {
   controlUiBundledGatewayUrl,
@@ -1064,7 +1065,7 @@ suite.define(() => {
         }).observe(document, { childList: true, characterData: true, subtree: true });
         Reflect.set(window, "stableUpgradeSawOldReply", () => seen);
       });
-      const readStableState = () =>
+      const readStableState = (expected = seed) =>
         page.evaluate(async ({ snapshotKey, scopeKey }) => {
           const open = (name: string) =>
             new Promise<IDBDatabase>((resolve, reject) => {
@@ -1112,7 +1113,7 @@ suite.define(() => {
             db.close();
             snapshots.close();
           }
-        }, seed);
+        }, expected);
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
       await gateway.waitForRequest("connect");
       let connected = false;
@@ -1154,6 +1155,19 @@ suite.define(() => {
             },
           ],
         });
+        const pane = page.locator(".chat-pane-cache__pane--active");
+        const composer = pane.getByRole("textbox", { name: "Chat composer", exact: true });
+        const recovery = pane.locator(".chat-outbox-recovery-row");
+        const restore = recovery.getByRole("button", { name: "Restore", exact: true });
+        const dialog = page.locator("openclaw-modal-dialog");
+        await restore.click();
+        await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+        await browserExpect(composer).toHaveValue("");
+        expect((await readStableState()).attachment).toBe("Stable attachment bytes");
+        await restore.click();
+        await dialog.getByRole("button", { name: "Restore", exact: true }).click();
+        await browserExpect(composer).toHaveValue("Stable unsent draft");
+        expect(await readOutboxQueue(page)).toHaveLength(1);
         await gateway.resolveDeferred("chat.send", {
           status: "ok",
           runId: seed.runId,
@@ -1162,10 +1176,7 @@ suite.define(() => {
         acknowledged = true;
         await expect.poll(async () => (await readOutboxQueue(page)).length).toBe(0);
         await expectFreshHistory();
-        const pane = page.locator(".chat-pane-cache__pane--active");
-        await browserExpect(
-          pane.getByRole("textbox", { name: "Chat composer", exact: true }),
-        ).toHaveValue("Stable unsent draft");
+        await browserExpect(composer).toHaveValue("Stable unsent draft");
         await browserExpect(
           pane.getByRole("button", { name: "Remove stable.txt", exact: true }),
         ).toBeVisible();
@@ -1173,7 +1184,15 @@ suite.define(() => {
           false,
         );
         expect(await gateway.getRequests("chat.send")).toHaveLength(1);
-        expect(await readStableState()).toMatchObject({
+        await page.reload();
+        await gateway.waitForRequest("connect");
+        await gateway.resolveDeferred("connect");
+        await expectFreshHistory();
+        await browserExpect(composer).toHaveValue("Stable unsent draft");
+        await browserExpect(recovery).toHaveCount(0);
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+        const destination = `chat:v3:${storedChatDraftScopeKey({ sessionKey: key })}`;
+        expect(await readStableState({ ...seed, scopeKey: destination })).toMatchObject({
           controlDbVersion: 2,
           snapshotDbVersion: 8,
           draft: "Stable unsent draft",

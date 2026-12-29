@@ -340,6 +340,91 @@ it("requires confirmation before restoring a case-folded Matrix file into either
   expect(await prepareDurableComposerRecovery(owner)).toEqual({ status: "ready", entries: [] });
 });
 
+it.each([
+  { text: "Updated caption", version: "file", keep: true },
+  { text: "", version: "file", keep: true },
+  { text: "Updated caption", version: "removed", keep: false },
+  { text: "", version: "removed", keep: false },
+  { text: "", version: "text-only", keep: false },
+])("reconciles an interrupted Matrix edit ($version, '$text')", async ({ text, version, keep }) => {
+  const source = "agent:main:main:thread:$ab\u0000agent:main";
+  const legacy = `chat:v3:${source}`;
+  const original = record(legacy, {
+    attachments: version === "text-only" ? [] : [attachment(true)],
+    writeId: "file",
+    attachmentVersion: text ? "file" : undefined,
+  });
+  await seed([original]);
+  const tab = {
+    draft: text,
+    draftRevision: 2,
+    draftAttachmentVersion: version === "text-only" ? "file" : version,
+    updatedAt: Date.now(),
+  };
+  const context = { folded: new Map([[source, tab]]), isCurrent: () => true };
+  await prepareDurableComposerRecovery(owner, { ...context, isCurrent: () => false });
+  expect(await stored(legacy)).toEqual(original);
+  const first = await prepareDurableComposerRecovery(owner, context);
+  assert(first.status === "ready");
+  expect(await prepareDurableComposerRecovery(owner, context)).toEqual(first);
+  if (!keep) {
+    expect(first.entries).toEqual([]);
+    expect(await stored(legacy)).toMatchObject({ attachments: [], text: "" });
+    return;
+  }
+  expect(first.entries).toMatchObject([{ text, revision: 2 }]);
+  expect(await stored(legacy)).toMatchObject({ attachmentVersion: "file" });
+  if (text) {
+    expect(first.mirrored).toEqual(new Set([legacy]));
+  }
+  const destination = {
+    ...owner,
+    scopeKey: `chat:v3:${storedChatDraftScopeKey({ sessionKey: "agent:main:main:thread:$Ab" })}`,
+  };
+  const restored = await restoreDurableComposerRecovery(
+    destination,
+    first.entries[0]!,
+    0,
+    undefined,
+    () => true,
+    0,
+  );
+  expect(restored.status).toBe("persisted");
+  expect(await stored(destination.scopeKey)).toMatchObject({
+    text,
+    attachments: original.attachments,
+  });
+});
+
+it("retires only older Matrix tab text after a clear reached IndexedDB alone", async () => {
+  const source = "agent:main:main:thread:$ab\u0000agent:main";
+  const cleared = record(`chat:v3:${source}`, { revision: 2, text: "", attachmentVersion: "file" });
+  await seed([cleared]);
+  const tab = { draft: "Tab text", draftRevision: 1, draftAttachmentVersion: "file", updatedAt: 1 };
+  const context = { folded: new Map([[source, tab]]), isCurrent: () => true };
+  const result = await prepareDurableComposerRecovery(owner, context);
+  expect(result).toEqual({ status: "ready", entries: [], mirrored: new Set([cleared.scopeKey]) });
+  expect(await prepareDurableComposerRecovery(owner, context)).toEqual(result);
+  tab.draftRevision = 3;
+  expect(await prepareDurableComposerRecovery(owner, context)).toEqual({
+    status: "ready",
+    entries: [],
+  });
+  expect(await stored(cleared.scopeKey)).toEqual(cleared);
+});
+
+it("leaves a folded file in place while its tab draft has no recovery slot", async () => {
+  const source = "agent:main:main:thread:$ab\u0000agent:main";
+  const original = record(`chat:v3:${source}`, { attachments: [attachment(true)] });
+  await seed([original]);
+  const result = await prepareDurableComposerRecovery(owner, {
+    folded: new Map([[source, "deferred"]]),
+    isCurrent: () => true,
+  });
+  expect(result).toEqual({ status: "ready", entries: [] });
+  expect(await stored(original.scopeKey)).toEqual(original);
+});
+
 it("counts every active draft before migrating earlier legacy keys", async () => {
   const legacy = record(firstLegacyScope);
   const question = record("questions:v1:active");

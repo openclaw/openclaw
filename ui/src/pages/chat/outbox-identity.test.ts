@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import {
   captureChatOutboxRecoveryDestination as captureDestination,
+  discardChatOutboxRecovery,
   restoreChatOutboxRecovery as restoreRecovery,
 } from "../../lib/chat/outbox-recovery-mutations.runtime.ts";
 import { readChatOutboxRecovery as readRecovery } from "../../lib/chat/outbox-recovery.ts";
@@ -333,9 +334,9 @@ it("does not reimport after failed legacy deletion", () => {
   remove.mockRestore();
 });
 
-it("defers new recovery while full, then resumes after restoration", () => {
-  const pending = Object.fromEntries(
-    Array.from({ length: 80 }, (_, i) => [
+function pendingRecovery(length: number) {
+  return Object.fromEntries(
+    Array.from({ length }, (_, i) => [
       `old-${i}`,
       {
         sourceVersion: 2,
@@ -344,7 +345,62 @@ it("defers new recovery while full, then resumes after restoration", () => {
       },
     ]),
   );
-  seed(4, {}, storageTargetForGateway(gatewayUrl).key, pending);
+}
+
+it.each([
+  [79, 1],
+  [80, 2],
+])("keeps the outbox writable with %i recoveries and two old Matrix drafts", (count, deferred) => {
+  const sessions = Object.fromEntries(
+    ["$ab", "$cd"].map((id) => [
+      `agent:main:matrix:direct:@alice:example.org:thread:${id}\u0000agent:main`,
+      { draft: id, draftRevision: 1, updatedAt: 1 },
+    ]),
+  );
+  seed(4, sessions, storageTargetForComposer(state).key, pendingRecovery(count));
+
+  const before = readRecovery(state);
+  expect(before.entries).toHaveLength(80);
+  expect(before.blocked).toBe(true);
+  const item = queueItem();
+  admit(state, item);
+  for (const entry of before.entries.slice(0, deferred)) {
+    expect(discardChatOutboxRecovery(state, entry)).toBe("discarded");
+    expect(readRecovery(state).entries).toHaveLength(80);
+  }
+  const resumed = readRecovery(state);
+  expect(resumed.blocked).toBe(false);
+  expect(resumed.entries.slice(-2).map(({ session }) => session.draft)).toEqual(["$ab", "$cd"]);
+  expect(listOutboxes(state)).toEqual([expectedOutbox(item)]);
+});
+
+it("keeps a deferred Matrix draft when restoring a queue frees a recovery slot", () => {
+  const thread = "agent:main:main:thread:$Ab";
+  const key = `${thread.toLowerCase()}\u0000agent:main`;
+  const draft = { draft: "Deferred caption", draftRevision: 2, updatedAt: 2 };
+  seed(4, { [key]: draft }, storageTargetForComposer(state).key, {
+    ...pendingRecovery(79),
+    queued: {
+      sourceVersion: 4,
+      sourceScopeKey: key,
+      session: { queue: [queueItem({ routingSessionKey: thread })], updatedAt: 1 },
+    },
+  });
+  const recovery = readRecovery(state);
+  expect(recovery.blocked).toBe(true);
+  const entry = recovery.entries.find((row) => row.id === "queued")!;
+  expect(restoreRecovery(state, entry, destinationFor(thread, "main"))).toBe("restored");
+
+  const resumed = readRecovery(state);
+  expect(resumed.entries).toHaveLength(80);
+  expect(resumed.entries.at(-1)?.session).toMatchObject(draft);
+  expect(listOutboxes(state)[0]?.queue).toMatchObject([
+    { id: "queued", routingSessionKey: thread },
+  ]);
+});
+
+it("defers new recovery while full, then resumes after restoration", () => {
+  seed(4, {}, storageTargetForGateway(gatewayUrl).key, pendingRecovery(80));
   const source = seed(2, { [globalScope]: legacy });
   const recovery = readRecovery(state);
   expect(recovery.entries).toHaveLength(80);
