@@ -777,6 +777,8 @@ export type ReplyOperationRunState = {
   replyCompletion?: ReplyCompletion;
   sessionEventDelivery?: false;
   admission?: ReplyOperationAdmissionSnapshot;
+  settleCollaborativeSteeringRefusal?: () => Promise<string>;
+  collaborativeSteeringRefusalNotice?: string;
   followupQueueDisposition?: FollowupQueueDisposition;
   /** Queued behind an operation the watchdog stopped, with no forced cleanup left to retire it. */
   queuedBehindStuckRun?: true;

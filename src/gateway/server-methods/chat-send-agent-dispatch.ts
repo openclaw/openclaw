@@ -230,6 +230,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
       userTurnTranscriptRecorder: userTurnRecorder,
     },
     cfg.messages?.queue,
+    params.injection.settleGoalRefusal,
   );
   let acceptedMessageInjection = false;
   const dispatchDisposition = {
@@ -733,6 +734,8 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
             agentRunStarted,
             isInternalTextSlashCommandTurn,
             collaborativeSteeringRefused: dispatchResult.collaborativeSteeringRefused,
+            collaborativeSteeringRefusalNotice:
+              injectionDisposition.runState.collaborativeSteeringRefusalNotice,
           });
           if (
             !userTurnRecorder.hasPersisted() &&
