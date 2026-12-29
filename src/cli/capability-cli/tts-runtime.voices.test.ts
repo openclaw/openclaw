@@ -1,11 +1,11 @@
 import fs from "node:fs/promises";
 import { expect, it, vi } from "vitest";
-import * as elevenlabsConfig from "../../../extensions/elevenlabs/config-api.js";
 import * as authProfiles from "../../agents/auth-profiles/oauth.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withServer } from "../../plugin-sdk/test-helpers/http-test-server.js";
 import * as providerAuth from "../../plugins/provider-auth-availability.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { withOwnedTtsRequest } from "../../tts/tts-synthesis-support.js";
 import * as ttsRuntime from "../../tts/tts.js";
@@ -207,6 +207,9 @@ it("does no fallback readiness or saved-key lookup after successful OpenAI speec
           };
           await state.writeConfig(cfg);
           setRuntimeConfigSnapshot(cfg, cfg);
+          const elevenlabsConfig = await loadBundledPluginFacade<{
+            resolveElevenLabsApiKeyWithProfileFallback: () => string | null;
+          }>({ pluginId: "elevenlabs", artifactBasename: "config-api.js" });
           const lookup = vi.spyOn(providerAuth, "resolveProviderAuthProfileApiKey");
           const readiness = vi.spyOn(ttsRuntime, "isTtsProviderConfiguredAsync");
           const shellProfile = vi.spyOn(
