@@ -385,6 +385,14 @@ $folder.DeleteTask('${task}', 0)
       incomplete.delete(cleanup);
     } catch {
       incomplete.add(cleanup);
+      if (proof && !proof.acknowledged && proof.workerPid === undefined) {
+        throw Object.assign(
+          new Error(
+            "COMPUTER_DRIVER_UNAVAILABLE: Could not confirm Windows desktop cleanup. Verify that the previous desktop helper has stopped, then restart the Gateway. If you cannot verify this, restart Windows instead.",
+          ),
+          { reason: "windowsCleanupUnconfirmed" },
+        );
+      }
       throw new Error(
         "COMPUTER_DRIVER_UNAVAILABLE: Could not confirm Windows desktop cleanup. Check the previous desktop helper and Task Scheduler before retrying.",
       );

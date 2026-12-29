@@ -176,18 +176,14 @@ export function startComputerHostProcess(params: {
       }
       if (failure) {
         const error = new ComputerHostFinalizationError(failure);
-        if (
-          params.check &&
-          process.platform === "darwin" &&
-          !desktop &&
-          !run &&
-          "reason" in failure
-        ) {
+        if (params.check && !desktop && !run && "reason" in failure) {
           const { reason } = failure;
           if (
-            reason === "accessibility" ||
-            reason === "screenRecording" ||
-            reason === "eventPosting"
+            (process.platform === "darwin" &&
+              (reason === "accessibility" ||
+                reason === "screenRecording" ||
+                reason === "eventPosting")) ||
+            (process.platform === "win32" && reason === "windowsCleanupUnconfirmed")
           ) {
             Object.assign(error, { reason });
           }

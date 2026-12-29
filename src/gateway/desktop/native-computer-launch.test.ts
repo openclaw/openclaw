@@ -518,6 +518,40 @@ foreach ($code in @(0x80041320, 0x80041326, 0x80041328, 0x800706BE)) {
   15000,
 );
 
+it("keeps a lost relay without a worker PID blocked and explains recovery", async () => {
+  vi.resetModules();
+  try {
+    const windows = await import("./windows-computer-launch.js");
+    vi.spyOn(
+      await import("../../infra/windows-install-roots.js"),
+      "getWindowsPowerShellExePath",
+    ).mockReturnValue("powershell.exe");
+    const run = vi
+      .spyOn(await import("../../process/exec.js"), "runExec")
+      .mockResolvedValueOnce({ stdout: "relay", stderr: "" })
+      .mockResolvedValue({ stdout: "", stderr: "" });
+    const plan = await windows.prepareWindowsComputerLaunch(launch);
+    const recovery = {
+      reason: "windowsCleanupUnconfirmed",
+      message: expect.stringContaining("restart the Gateway"),
+    };
+    await expect(plan.cleanup?.({ acknowledged: false })).rejects.toMatchObject(recovery);
+    const { checkNativeGatewayDesktop } = await import("./computer-process.js");
+    await expect(
+      withMockedWindowsPlatform(() =>
+        checkNativeGatewayDesktop({
+          signal: new AbortController().signal,
+          assertCurrent: vi.fn(),
+          update: vi.fn(),
+        }),
+      ),
+    ).rejects.toMatchObject(recovery);
+    expect(run).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.resetModules();
+  }
+});
+
 it("does not release a lost relay on missing registration without worker exit proof", async () => {
   vi.spyOn(roots, "getWindowsPowerShellExePath").mockReturnValue("powershell.exe");
   const plan = await windowsRelayPlan(launch);
