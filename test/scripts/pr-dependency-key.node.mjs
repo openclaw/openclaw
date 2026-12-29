@@ -31,29 +31,29 @@ const audit = {
 const expectedKey = (identity) =>
   hash(JSON.stringify([identity, runtime.platform, runtime.arch, runtime.modules]));
 
-function decide(input = rows, tree = "first-tree", policy = audit) {
+function decide(input, tree, policy, readBlob, project = projectDependencyInputs) {
   const context = {
     createHash,
-    projectDependencyInputs,
+    projectDependencyInputs: project,
     process: { ...runtime, versions: { modules: runtime.modules } },
     console: { error: assert.fail, log: assert.fail },
   };
-  const result = runInNewContext(`${source}\ndependencyKey`, context)(input, tree, policy);
-  return structuredClone(result);
+  const key = runInNewContext(`${source}\ndependencyKey`, context);
+  return structuredClone(key(input, tree, policy, readBlob));
 }
 
 test("dependency key reasons preserve audited reuse and conservative key bytes", () => {
-  const shared = decide();
+  const shared = decide(rows, "first-tree", audit);
   assert.deepEqual(shared, {
     key: expectedKey([rows.slice(0, -1), [true]]),
     scope: "audited-inputs",
     reason: null,
   });
   assert.deepEqual(
-    decide([...rows.slice(0, -1), row("src/page.ts", "changed")], "next-tree"),
+    decide([...rows.slice(0, -1), row("src/page.ts", "changed")], "next-tree", audit),
     shared,
   );
-  assert.notEqual(decide(rows.slice(0, -1)).key, shared.key);
+  assert.notEqual(decide(rows.slice(0, -1), "first-tree", audit).key, shared.key);
 
   const cases = [
     [rows, null, "audit-missing"],
@@ -87,4 +87,92 @@ test("dependency key reasons preserve audited reuse and conservative key bytes",
   }
   assert.throws(() => decide(rows, "first-tree", { ...audit, runtime: null }));
   assert.throws(() => decide(rows, "first-tree", { ...audit, files: null }));
+});
+
+test("a new test command or asset list changes the install once and keeps recovery exact", () => {
+  const blobs = new Map();
+  function entry(path, manifest) {
+    const bytes = Buffer.from(
+      typeof manifest === "string" ? manifest : `${JSON.stringify(manifest, null, 2)}\n`,
+    );
+    const oid = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+    blobs.set(oid, bytes);
+    return `100644 blob ${oid}\t${path}`;
+  }
+  const read = (oid, limit) => {
+    assert.equal(limit, 1024 * 1024);
+    return blobs.get(oid);
+  };
+  const blob = (record) => record.split(" ")[2].split("\t")[0];
+  const scripts = { prepare: "node scripts/prepare.mjs", "test:unit": "node --test a" };
+  const plugin = "extensions/example/package.json";
+  const assets = (staticAssets) => entry(plugin, { openclaw: { build: { staticAssets } } });
+  const asset = { source: "a.js", output: "a.js" };
+  const base = [entry("package.json", { scripts }), assets([asset]), ...rows.slice(1, -1)];
+  const policy = {
+    ...audit,
+    auditSha256: hash(base.join("\0")),
+    manifestMetadata: {
+      "package.json": { blob: blob(base[0]), field: "testCommands" },
+      [plugin]: { blob: blob(base[1]), field: "staticAssets" },
+    },
+  };
+  const command = entry("package.json", { scripts: { ...scripts, "test:unit": "node --test b" } });
+  const list = assets([asset, { source: "b.js", output: "b.js" }]);
+  const notes = row("patches/README.md", "notes");
+  const sourceA = rows.at(-1);
+  const sourceB = row("src/page.ts", "changed");
+  const keys = new Set();
+  for (const [root, extension] of [base, [command, base[1]], [base[0], list], [command, list]]) {
+    const raw = [root, extension, ...base.slice(2)];
+    const current = decide([...raw, notes, sourceA], "tree-a", policy, read);
+    assert.equal(current.scope, "audited-inputs");
+    assert.equal(current.key, expectedKey([raw, [true]]));
+    assert.deepEqual(decide([...raw, sourceB], "tree-b", policy, read), current);
+    assert.deepEqual(projectDependencyInputs([...raw, notes], policy, read).inputs, raw);
+    keys.add(current.key);
+  }
+  assert.equal(keys.size, 4);
+
+  const changed = [command, list, ...base.slice(2)];
+  const duplicate = blobs
+    .get(blob(command))
+    .toString()
+    .replace('"scripts":', '"scripts": {}, "scripts":');
+  const large = { ...scripts, "test:unit": "a".repeat(1024 * 1024) };
+  const invalid = [
+    [entry("package.json", { scripts: large }), list],
+    [entry("package.json", { scripts: { ...scripts, prepare: "node other" } }), list],
+    [entry("package.json", { scripts: { ...scripts, "test:added": "new" } }), list],
+    [entry("package.json", { scripts, dependencies: { other: "1" } }), list],
+    [entry("package.json", { scripts: { ...scripts, "test:unit": null } }), list],
+    [entry("package.json", "{"), list],
+    [entry("package.json", duplicate), list],
+    [command, assets([{ ...asset, unexpected: true }])],
+    [command.replace("100644", "120000"), list],
+    [command.replace("100644", "100755"), list],
+    [command, list, row("PACKAGE.JSON", "duplicate")],
+  ];
+  for (const prefix of invalid) {
+    const input = [...prefix, ...base.slice(2), notes];
+    assert.equal(decide(input, "changed", policy, read).reason, "audit-inputs-changed");
+    assert.deepEqual(projectDependencyInputs(input, policy, read).inputs, input);
+  }
+  const wrongBlob = (oid) => blobs.get(oid === blob(command) ? blob(base[0]) : oid);
+  const missing = () => {
+    throw new Error("missing");
+  };
+  for (const reader of [undefined, wrongBlob, missing]) {
+    assert.equal(decide(changed, "no-blob", policy, reader).scope, "full-tree");
+  }
+  const retained = (records, rules) => {
+    const { inputs, presence, hasDist } = projectDependencyInputs(records, rules);
+    return { inputs, presence, hasDist };
+  };
+  assert.equal(decide(base, "old", policy, read, retained).key, expectedKey([base, [false]]));
+  assert.equal(decide(changed, "old", policy, read, retained).scope, "full-tree");
+  const dist = [...changed, row("dist/a", "built")];
+  assert.equal(decide(dist, "dist", policy, read).reason, "tracked-dist");
+  const lock = changed.with(2, row("pnpm-lock.yaml", "new"));
+  assert.equal(decide(lock, "lock", policy, read).scope, "full-tree");
 });

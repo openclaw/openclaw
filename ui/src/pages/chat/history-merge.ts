@@ -40,6 +40,7 @@ import { isPendingSendMessage, transcriptMessageSourceKey } from "./chat-thread-
 import { steerTargetRunId } from "./stream-causal-boundary.ts";
 import type {
   ChatContextHandoff,
+  ChatRunContinuation,
   CompactionStatus,
   ProviderPolicyNotice,
 } from "./tool-stream-contract.ts";
@@ -73,6 +74,7 @@ type ChatSessionProjectionOwner = ChatComposerScope &
     compactionClearTimer?: number | null;
     providerPolicyNotice?: ProviderPolicyNotice | null;
     chatContextHandoff?: ChatContextHandoff | null;
+    chatRunContinuation?: ChatRunContinuation | null;
   };
 
 function resetCompactionProjection(owner: ChatSessionProjectionOwner): void {
@@ -595,6 +597,7 @@ export function publishChatSessionProjection(
       owner.chatReasoning = null;
       owner.providerPolicyNotice = null;
       owner.chatContextHandoff = null;
+      owner.chatRunContinuation = null;
     }
     if (
       sessionChanged ||
@@ -1017,6 +1020,7 @@ export function reduceChatSessionProjection(
     resetCompactionProjection(owner);
     owner.providerPolicyNotice = null;
     owner.chatContextHandoff = null;
+    owner.chatRunContinuation = null;
   }
   const initialIndex = initialRunId
     ? projection.entries.findIndex((entry) => entry.pending && entry.pendingRunId === initialRunId)
