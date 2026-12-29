@@ -948,7 +948,8 @@ async function runSessionForkInner(
     ...(params.operatorAuthority ? { operatorAuthority: params.operatorAuthority } : {}),
   });
   let registered = false;
-  const sourceEntryIds = new Set(sessionManager.getEntries().map(({ id }) => id));
+  const sourceEntryIds =
+    params.onModelUsage && new Set(sessionManager.getEntries().map(({ id }) => id));
   try {
     await waitForSessionParticipantRecording(source);
     const entry = await readSessionEntryReadOnlyInWorker({
@@ -1135,7 +1136,7 @@ async function runSessionForkInner(
     if (params.onModelUsage) {
       for (const entry of sessionManager.getEntries()) {
         if (
-          !sourceEntryIds.has(entry.id) &&
+          !sourceEntryIds?.has(entry.id) &&
           entry.type === "message" &&
           entry.message.role === "assistant"
         ) {

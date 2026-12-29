@@ -43,7 +43,7 @@ import { SessionManager } from "../sessions/session-manager.js";
 import { setSessionModelUsageSink } from "../sessions/session-model-usage.js";
 import {
   COMPACTION_ATTEMPT_CUSTOM_TYPE,
-  hasNonzeroUsage,
+  isBilledUsage,
   normalizeUsage,
   type UsageLike,
 } from "../usage.js";
@@ -92,7 +92,7 @@ async function takePreparedSummary(
               write: {
                 authProfileId: write.authProfileId,
                 onUsage: (usage) => {
-                  if (hasNonzeroUsage(normalizeUsage(usage))) {
+                  if (isBilledUsage(usage)) {
                     billed.push({ usage, ...params.route, timestamp: Date.now() });
                   }
                 },
