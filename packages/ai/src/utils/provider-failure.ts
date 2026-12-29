@@ -340,13 +340,32 @@ export type ProxyDiagnostic = {
   type?: string;
 };
 
+// A closed proxy label is prose. A clipped array can still contain an
+// earlier attempt, so it cannot establish an independent outage.
+export function startsJsonDiagnostic(text: string) {
+  const start = text.trimStart();
+  return (
+    start.startsWith("{") ||
+    (start.startsWith("[") &&
+      (!start.includes("]") ||
+        /^\[\s*(?:[[{"\]]|(?:true|false|null|-?\d[\d.eE+-]*)\s*[,\]])/.test(start)))
+  );
+}
+
 function independentHttpBody(raw: string) {
   const body = stripRetryTiming(raw);
-  if (!body.startsWith("{") && !body.startsWith("[")) {
+  const first = startsJsonDiagnostic(body) && extractBalancedJsonPrefix(body);
+  if (!first) {
     return body;
   }
-  const first = extractBalancedJsonPrefix(body);
-  return first && !/[[{]/u.test(body.slice(first.endIndex + 1)) ? first.json : body;
+  const suffix = body.slice(first.endIndex + 1);
+  const next = suffix.search(/[[{]/u);
+  if (next < 0) {
+    return first.json;
+  }
+  // Only a standalone label may follow. Never select between two payloads.
+  const tail = suffix.slice(next);
+  return startsJsonDiagnostic(tail) || /[[{]/u.test(tail.slice(1)) ? body : first.json;
 }
 
 function independentAttemptList(envelope: unknown) {

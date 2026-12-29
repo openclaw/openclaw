@@ -14,6 +14,7 @@ import {
   readProviderFailure,
   type ProxyDiagnostic,
   REJECTED_LABEL,
+  startsJsonDiagnostic,
   withoutRejectedInput,
 } from "../../../packages/ai/src/utils/provider-failure.js";
 import { inspectTlsCertificateError } from "../../infra/tls-certificate-errors.js";
@@ -288,14 +289,7 @@ function proxyDiagnosticReason(raw: string | ProxyDiagnostic, provider: string |
         : { code: raw.status, rest: raw.message ?? "" };
   const body = status?.rest ?? text;
   const wrapper = typeof raw === "string" ? readDiagnostic(body) : raw;
-  const start = body.trimStart();
-  if (
-    !wrapper &&
-    (start.startsWith("{") ||
-      (start.startsWith("[") &&
-        (!start.includes("]") ||
-          /^\[\s*(?:[[{"\]]|(?:true|false|null|-?\d[\d.eE+-]*)\s*[,\]])/.test(start))))
-  ) {
+  if (!wrapper && startsJsonDiagnostic(body)) {
     return null;
   }
   const info = wrapper ? apiErrorInfo(wrapper, status?.code, "independent") : undefined;
