@@ -157,6 +157,7 @@ it.for([
         ? [
             "art/cover",
             "other/detail.png",
+            "art/cover other/detail.png",
             "hook/added.png",
             "private/cover",
             "private/detail.png",
@@ -165,6 +166,9 @@ it.for([
             "progress/cover progress/extra.png",
             "progress/cover",
             "progress/extra.png",
+            "joined/cover joined/detail.png",
+            "joined/cover",
+            "joined/detail.png",
             "retained/First Album/photo.png",
             "injected/extra.png",
           ].map((file) => path.join(worktree, file))
@@ -276,6 +280,7 @@ it.for([
           'MEDIA:"private/cover private/detail.png"',
           'MEDIA:"first/cover" last/detail.png',
           "MEDIA:progress/cover progress/extra.png",
+          'MEDIA:"joined/cover joined/detail.png"',
           'MEDIA:"retained/First Album/photo.png"',
           "After",
         ].join("\n")
@@ -315,7 +320,11 @@ it.for([
                         ? first.text
                             .replace("art/cover ", "")
                             .replace("Album/photo.png", "Album/photo.png injected/extra.png")
-                            .replaceAll('"', "") + "\nMEDIA:hook/added.png"
+                            .replaceAll('"', "")
+                            .replace(
+                              "MEDIA:progress/cover progress/extra.png",
+                              'MEDIA:"progress/cover progress/extra.png"',
+                            ) + "\nMEDIA:hook/added.png"
                         : first.text + "\nMEDIA:https://media.example.test/hook-added";
                     }
                   }
@@ -418,7 +427,11 @@ it.for([
         }
         expectedContent = structuredClone(message.content);
         appendTranscriptMessageSync(scope, { eventId: "progress-row", message });
-        await publishTranscriptUpdate(scope, { message, messageId: "progress-row", runId });
+        await publishTranscriptUpdate(scope, {
+          message: hookBoundaries ? readMessage() : message,
+          messageId: "progress-row",
+          runId,
+        });
         if (scenario === "cache-miss") {
           return;
         }
@@ -482,6 +495,15 @@ it.for([
           (block) => block?.type === "image" || block?.type === "attachment",
         );
         if (hookBoundaries) {
+          expect(asOptionalRecord(readMessage().openclawDelivery)?.mediaUrls).toEqual([
+            "art/cover other/detail.png",
+            "private/cover private/detail.png",
+            "first/cover",
+            "last/detail.png",
+            "progress/cover progress/extra.png",
+            "joined/cover joined/detail.png",
+            "retained/First Album/photo.png",
+          ]);
           expect(reads?.mock.calls.map(([file]) => path.relative(worktree, file))).toEqual([
             "other/detail.png",
             "private/cover private/detail.png",
@@ -489,12 +511,14 @@ it.for([
             "last/detail.png",
             "progress/cover",
             "progress/extra.png",
+            "joined/cover joined/detail.png",
             "retained/First Album/photo.png",
           ]);
           expect(blocks.filter((block) => block?.type !== "toolCall")).toEqual([
             textBlock("Before"),
             outgoingImage(),
             expect.objectContaining({ type: "attachment_error" }),
+            outgoingImage(),
             outgoingImage(),
             outgoingImage(),
             outgoingImage(),

@@ -15,7 +15,11 @@ import { getGatewayLifecycleRuntime } from "../../../gateway/server-lifecycle-ru
 import { materializeErrorStack } from "../../../infra/error-graph-internal.js";
 import { sendMessage as sendSubagentAnnounceMessage } from "../../../infra/outbound/message.js";
 import { normalizeOutboundReplyPayloadCore } from "../../../infra/outbound/reply-payload-normalize.js";
-import type { RelativeMediaSplit } from "../../../media/parse-output.js";
+import {
+  resolveRelativeMediaSegments,
+  type ParsedMediaOutputSegment,
+  type RelativeMediaSplit,
+} from "../../../media/parse-output.js";
 import { splitMediaFromOutput } from "../../../media/parse.js";
 import {
   getCanonicalGatewayContextResolver,
@@ -209,8 +213,8 @@ function collectDirectCompletionContent(params: {
     eventMediaUrls: readonly string[] = [],
   ): DirectCompletionContent | undefined => {
     const textParts: string[] = [];
-    const mediaUrls = new Set<string>();
-    const relativeMediaSplits = new Map<string, RelativeMediaSplit>();
+    const segments: ParsedMediaOutputSegment[] = [];
+    const grouped = new Map<ParsedMediaOutputSegment, RelativeMediaSplit>();
     let audioAsVoice = false;
     for (const record of payloads) {
       if (!isRecord(record)) {
@@ -245,24 +249,27 @@ function collectDirectCompletionContent(params: {
         textParts.push(text);
       }
       const previous = getReplyPayloadMetadata(record)?.relativeMediaSplits;
-      for (const mediaUrl of [...declared, ...(parsed.mediaUrls ?? [])]) {
-        const parts = previous?.get(mediaUrl) ?? parsed.relativeMediaSplits?.get(mediaUrl);
-        if (!parts) {
-          relativeMediaSplits.delete(mediaUrl);
-        } else if (!mediaUrls.has(mediaUrl)) {
-          relativeMediaSplits.set(mediaUrl, parts);
+      for (const url of [...declared, ...(parsed.mediaUrls ?? [])]) {
+        const segment = { type: "media" as const, url };
+        const split = previous?.get(url) ?? parsed.relativeMediaSplits?.get(url);
+        if (split) {
+          grouped.set(segment, split);
         }
-        mediaUrls.add(mediaUrl);
+        segments.push(segment);
       }
     }
-    for (const mediaUrl of eventMediaUrls) {
-      mediaUrls.add(mediaUrl);
+    for (const url of eventMediaUrls) {
+      segments.push({ type: "media", url });
     }
+    const { resolved, splits } = resolveRelativeMediaSegments(segments, grouped);
+    const mediaUrls = new Set(
+      resolved.flatMap((segment) => (segment.type === "media" ? [segment.url] : [])),
+    );
     return textParts.length > 0 || mediaUrls.size > 0
       ? {
           content: textParts.join("\n\n"),
           mediaUrls: [...mediaUrls],
-          ...(relativeMediaSplits.size ? { relativeMediaSplits } : {}),
+          ...(splits.size ? { relativeMediaSplits: splits } : {}),
           ...(audioAsVoice ? { audioAsVoice: true as const } : {}),
         }
       : undefined;

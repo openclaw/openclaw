@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { trySafeFileURLToPath } from "@openclaw/fs-safe/advanced";
+import { hasHttpUrlPrefix } from "@openclaw/net-policy/url-protocol";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   applyReplyMediaDirectives,
@@ -21,6 +22,7 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import { createSqliteLifecycleAggregateError } from "../../infra/sqlite-lifecycle-errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
+import type { RelativeMediaSplit } from "../../media/parse-output.js";
 import { splitMediaFromOutput } from "../../media/parse.js";
 import {
   onInternalSessionTranscriptUpdate,
@@ -65,13 +67,52 @@ type AssistantCommentaryMediaCustodyParams = {
   logGateway: GatewayRequestContext["logGateway"];
 };
 type CommentaryMediaRewrite = { sessionId: string; generation: string };
+type CommentaryChoices = ReadonlyMap<string, RelativeMediaSplit | undefined>;
+
+function commentaryMediaKey(message: unknown, runId: string) {
+  const record = asOptionalRecord(message);
+  const urls = asOptionalRecord(record?.openclawDelivery)?.mediaUrls;
+  if (!Array.isArray(urls) || !urls.length) {
+    return undefined;
+  }
+  const blocks = readAssistantTextBlocksForPhase(message, "commentary");
+  if (!blocks.length) {
+    return undefined;
+  }
+  return JSON.stringify([
+    runId,
+    record?.timestamp,
+    urls,
+    blocks.map(({ textSignature, text }) => [textSignature, text]),
+  ]);
+}
+
+function authoredCommentaryChoices(authored: ReturnType<typeof splitMediaFromOutput>) {
+  const choices = new Map<string, RelativeMediaSplit | undefined>();
+  for (const url of authored.mediaUrls ?? []) {
+    const split = authored.relativeMediaSplits?.get(url);
+    choices.set(url, split);
+    if (!split) {
+      continue;
+    }
+    if (split.prefix && !choices.has(split.prefix)) {
+      choices.set(split.prefix, { parts: split.parts.slice(0, -1) });
+    }
+    for (const part of split.parts) {
+      if (!choices.has(part)) {
+        choices.set(part, undefined);
+      }
+    }
+  }
+  return choices;
+}
 
 export function createAssistantCommentaryMediaCustody(
   params: AssistantCommentaryMediaCustodyParams & {
     prepareAssistantTranscriptMessage?: PrepareAssistantTranscriptMessage;
   },
 ) {
-  let preparingTranscript = false;
+  let preparingTranscript: Map<string, CommentaryChoices | null> | undefined;
   let lastRewrite: CommentaryMediaRewrite | undefined;
   const prepareAssistantTranscriptMessage: PrepareAssistantTranscriptMessage = (
     message,
@@ -81,20 +122,18 @@ export function createAssistantCommentaryMediaCustody(
       return message;
     }
     const authored = splitMediaFromOutput(sourceText, { relativeMedia: "prepare" });
-    const urls = authored.mediaUrls ?? [];
-    if (
-      authored.relativeMediaSplits &&
-      readAssistantTextBlocksForPhase(message, "commentary").length > 0
-    ) {
-      for (const { parts, prefix } of authored.relativeMediaSplits.values()) {
-        urls.push(...parts);
-        if (prefix) {
-          urls.push(prefix);
-        }
-      }
+    const prepared = recordAssistantManagedMediaUrls(message, authored.mediaUrls);
+    const result = params.prepareAssistantTranscriptMessage?.(prepared, sourceText) ?? prepared;
+    const key = commentaryMediaKey(result, params.getRunId());
+    if (key && authored.mediaUrls?.length) {
+      const choices = authoredCommentaryChoices(authored);
+      const previous = preparingTranscript.get(key);
+      preparingTranscript.set(
+        key,
+        previous === undefined || isDeepStrictEqual(previous, choices) ? choices : null,
+      );
     }
-    const prepared = recordAssistantManagedMediaUrls(message, urls);
-    return params.prepareAssistantTranscriptMessage?.(prepared, sourceText) ?? prepared;
+    return result;
   };
   return {
     prepareAssistantTranscriptMessage,
@@ -103,19 +142,22 @@ export function createAssistantCommentaryMediaCustody(
     },
     async run<T>(this: void, operation: () => Promise<T>): Promise<T> {
       lastRewrite = undefined;
-      preparingTranscript = true;
-      const observer = observeChatSendCommentaryMedia(params);
+      preparingTranscript = new Map();
+      const observer = observeChatSendCommentaryMedia(params, preparingTranscript);
       try {
         return await operation();
       } finally {
-        preparingTranscript = false;
+        preparingTranscript = undefined;
         lastRewrite = await observer.close();
       }
     },
   };
 }
 
-function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyParams) {
+function observeChatSendCommentaryMedia(
+  params: AssistantCommentaryMediaCustodyParams,
+  prepared: Map<string, CommentaryChoices | null>,
+) {
   const { session } = params;
   const seen = new Set<string>();
   let pending = Promise.resolve();
@@ -144,17 +186,38 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
     ) {
       return;
     }
-    const delivery = asOptionalRecord(message.openclawDelivery);
-    const authoredMedia = new Set(
-      Array.isArray(delivery?.mediaUrls)
-        ? delivery.mediaUrls.filter((url): url is string => typeof url === "string")
-        : [],
-    );
+    const key = `${target.sessionId}:${messageId}`;
+    const runId = params.getRunId();
+    const preparedKey = commentaryMediaKey(message, runId);
+    if (!preparedKey || seen.has(key)) {
+      return;
+    }
+    const authoredMedia = prepared.get(preparedKey);
+    prepared.delete(preparedKey);
+    if (authoredMedia === null) {
+      return;
+    }
+    const recordedUrls = asOptionalRecord(message.openclawDelivery)?.mediaUrls;
     const commentaryBlocks = new Set<unknown>(
       readAssistantTextBlocksForPhase(message, "commentary"),
     );
     const commentaryIndexes = new Set<number>();
     const sources = new Map<string, { mediaUrls: string[] }>();
+    const retain = (url: string) => {
+      const retained = authoredMedia
+        ? authoredMedia.has(url)
+        : hasHttpUrlPrefix(url) && Array.isArray(recordedUrls) && recordedUrls.includes(url);
+      if (!retained) {
+        return false;
+      }
+      const payload = { mediaUrls: [trySafeFileURLToPath(url) ?? url] };
+      const split = authoredMedia?.get(url);
+      if (split) {
+        applyReplyMediaDirectives(payload, { relativeMediaSplits: new Map([[url, split]]) });
+      }
+      sources.set(url, payload);
+      return true;
+    };
     for (const [index, value] of message.content.entries()) {
       if (!commentaryBlocks.has(value)) {
         continue;
@@ -166,46 +229,23 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
       }
       const parsed = splitMediaFromOutput(block.text, { relativeMedia: "prepare" });
       for (const url of parsed.mediaUrls ?? []) {
-        const split = parsed.relativeMediaSplits?.get(url);
-        if (!authoredMedia.has(url)) {
-          const prefix = split?.prefix;
-          const parts = split?.parts ?? [];
-          const retainedPrefix = prefix && authoredMedia.has(prefix);
-          if (retainedPrefix) {
-            const payload = { mediaUrls: [prefix] };
-            const fragments = parts.slice(0, -1);
-            if (fragments.every((part) => authoredMedia.has(part))) {
-              applyReplyMediaDirectives(payload, {
-                relativeMediaSplits: new Map([[prefix, { parts: fragments }]]),
-              });
-            }
-            sources.set(prefix, payload);
-          }
-          for (const part of retainedPrefix ? parts.slice(-1) : parts) {
-            if (authoredMedia.has(part)) {
-              sources.set(part, { mediaUrls: [part] });
-            }
-          }
+        if (retain(url)) {
           continue;
         }
-        const payload = { mediaUrls: [trySafeFileURLToPath(url) ?? url] };
-        if (
-          split &&
-          (!split.prefix || authoredMedia.has(split.prefix)) &&
-          split.parts.every((part) => authoredMedia.has(part))
-        ) {
-          applyReplyMediaDirectives(payload, { relativeMediaSplits: new Map([[url, split]]) });
+        const split = parsed.relativeMediaSplits?.get(url);
+        if (split) {
+          const keptPrefix = split.prefix && retain(split.prefix);
+          for (const part of keptPrefix ? split.parts.slice(-1) : split.parts) {
+            retain(part);
+          }
         }
-        sources.set(url, payload);
       }
     }
     const mediaUrls = [...sources.keys()];
-    const key = `${target.sessionId}:${messageId}`;
-    if (mediaUrls.length === 0 || seen.has(key)) {
+    if (!mediaUrls.length) {
       return;
     }
     seen.add(key);
-    const runId = params.getRunId();
     const scope = {
       ...target,
       storePath:

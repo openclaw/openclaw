@@ -167,6 +167,7 @@ it.each([
   "reports/Quarterly reports/summary.pdf",
   "reports/v1.2 Draft/summary.pdf",
   "reports/Q4.final Draft/summary.pdf",
+  "reports/2026.pdf Draft/summary.pdf",
   "reports/Quarterly Finance/2026.final Draft/summary.pdf",
 ])("stages %s when none of its individual references exist", async (source) => {
   const parts = source.split(" ");
@@ -281,11 +282,14 @@ it.each(["other/detail.png", "other/First Album/detail.png"])(
   },
 );
 
-it("does not replace two missing ordinary files with an unrelated joined path", async () => {
+it.each([
+  'MEDIA:"art/cover.png" "other/detail.png"',
+  "MEDIA:art/cover.png\nMEDIA:other/detail.png",
+])("does not join two explicitly separate missing files in %s", async (text) => {
   resolveOutboundAttachmentFromUrl
     .mockRejectedValueOnce(missingSource)
     .mockRejectedValueOnce(missingSource);
-  const result = await stageReply({ text: "Ready\nMEDIA:art/cover.png other/detail.png" });
+  const result = await stageReply({ text: `Ready\n${text}` });
   expectNoMedia(result);
   expect(resolveOutboundAttachmentFromUrl).toHaveBeenCalledTimes(2);
 });

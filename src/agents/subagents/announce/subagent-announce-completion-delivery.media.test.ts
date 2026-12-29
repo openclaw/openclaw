@@ -57,7 +57,8 @@ it("recovers direct completion files in order only for unquoted relative directi
       expect(sendMessage).toHaveBeenCalledOnce();
       const sent = sendMessage.mock.calls[0]?.[0];
       assert(sent);
-      return sent;
+      const files = await Promise.all((sent.mediaUrls ?? []).map((url) => fs.readFile(url)));
+      return { content: sent.content, files };
     };
     for (const input of [
       { agentResult: { payloads: [{ text }] } },
@@ -66,19 +67,46 @@ it("recovers direct completion files in order only for unquoted relative directi
     ]) {
       const sent = await deliver(input);
       expect(sent.content).toBe("Ready");
-      const files = await Promise.all((sent.mediaUrls ?? []).map((url) => fs.readFile(url)));
-      expect(files).toEqual([cover, detail]);
+      expect(sent.files).toEqual([cover, detail]);
     }
     for (const input of [
       { agentResult: { payloads: [{ text: `Ready\nMEDIA:"${source}"` }] } },
       { agentResult: { payloads: [{ text, mediaUrl: source }] } },
-      { agentResult: { payloads: [{ text }, { mediaUrls: [source] }] } },
       { internalEvents: taskCompletionEvents({ ...event, mediaUrls: [source] }) },
     ]) {
       const sent = await deliver(input);
-      expect(sent.mediaUrls ?? []).toEqual([]);
+      expect(sent.files).toEqual([]);
       expect(sent.content).toContain("File not found");
     }
+    const joined = createSolidPngBuffer(1, 1, { r: 0, g: 0, b: 255 });
+    const explicitFiles = [{ mediaUrls: [source] }, { text: `MEDIA:"${source}"` }];
+    const collisions = explicitFiles.flatMap((explicit) => [
+      { payloads: [{ text }, explicit], expected: [cover, detail, joined] },
+      { payloads: [explicit, { text }], expected: [joined, cover, detail] },
+    ]);
+    for (const { payloads } of collisions) {
+      const sent = await deliver({ agentResult: { payloads } });
+      expect(sent.files).toEqual([cover, detail]);
+      expect(sent.content).toContain("detail.png: File not found");
+    }
+    await fs.mkdir(path.dirname(path.join(state.workspaceDir, source)));
+    await fs.writeFile(path.join(state.workspaceDir, source), joined);
+    for (const { payloads, expected } of collisions) {
+      const sent = await deliver({ agentResult: { payloads } });
+      expect(sent.files).toEqual(expected);
+      expect(sent.content).toBe("Ready");
+    }
+    const prefix = "art/Quarterly Finance/cover.pdf";
+    await fs.mkdir(path.dirname(path.join(state.workspaceDir, prefix)));
+    await fs.writeFile(path.join(state.workspaceDir, prefix), cover);
+    const list = `${prefix} other/detail.png`;
+    const sent = await deliver({
+      agentResult: {
+        payloads: [prepareCliReplyPayload(`MEDIA:${list}`), { mediaUrls: [list] }],
+      },
+    });
+    expect(sent.files).toEqual([cover, detail]);
+    expect(sent.content).toContain("detail.png: File not found");
   } finally {
     await state.cleanup();
   }

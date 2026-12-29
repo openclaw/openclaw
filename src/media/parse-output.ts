@@ -187,7 +187,7 @@ export function isRelativeAssistantMediaReference(url: string): boolean {
 
 type InlineMediaMatch = MarkdownImageMatch & { fileLink?: true; keep?: boolean };
 
-type ParsedMediaOutputSegment =
+export type ParsedMediaOutputSegment =
   | {
       type: "text";
       text: string;
@@ -487,7 +487,9 @@ function splitMediaDirectiveParts(payload: string, options?: RelativeMediaOption
             options.isMediaFile?.(candidate) &&
             !options.knownMediaUrls?.has(payload.slice(pending.start, previousEnd))))
       ) {
-        pending.prefix = payload.slice(pending.start, previousEnd);
+        if (parts.length > pending.index + 1) {
+          pending.prefix = payload.slice(pending.start, previousEnd);
+        }
         pending.end = end;
         pending.limit = parts.length + 1;
         parts.push(match[0]);
@@ -506,11 +508,13 @@ function splitMediaDirectiveParts(payload: string, options?: RelativeMediaOption
           pending.complete =
             options.isMediaFile?.(candidate) ||
             options.knownMediaUrls?.has(payload.slice(pending.start, end));
-        } else if (
-          local &&
-          (!options.isMediaFile?.(candidate) || options.knownMediaUrls?.has(payload))
-        ) {
-          pending ??= { start: match.index, index: parts.length - 1 };
+        } else if (local && !pending) {
+          pending = { start: match.index, index: parts.length - 1 };
+          if (options.isMediaFile?.(candidate) && !options.knownMediaUrls?.has(payload)) {
+            pending.complete = true;
+            pending.end = end;
+            pending.limit = parts.length;
+          }
         }
       }
     }
@@ -824,7 +828,7 @@ export function createInlineMediaExtractor(
   };
 }
 
-function resolveRelativeMediaSegments(
+export function resolveRelativeMediaSegments(
   segments: ParsedMediaOutputSegment[],
   grouped: ReadonlyMap<ParsedMediaOutputSegment, RelativeMediaSplit>,
 ) {

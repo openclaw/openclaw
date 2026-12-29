@@ -626,9 +626,6 @@ describe("splitMediaFromOutput", () => {
       ["/tmp/project /first image.png", "/tmp/second.png"],
     ],
     ['MEDIA:"/tmp/ends" "/tmp/second.png"', ["/tmp/ends", "/tmp/second.png"]],
-    ["MEDIA:media/a.png media/b.png", ["media/a.png", "media/b.png"]],
-    ["MEDIA:media/v1.png notes/v1.txt", ["media/v1.png", "notes/v1.txt"]],
-    ["MEDIA:notes/v1.txt other/detail.png", ["notes/v1.txt", "other/detail.png"]],
     ["MEDIA:media/v1.custom other/item.xyz", ["media/v1.custom", "other/item.xyz"]],
     ['MEDIA:"media/cover" album/detail.png', ["media/cover", "album/detail.png"]],
     ['MEDIA:media/cover "album/detail.png"', ["media/cover", "album/detail.png"]],
@@ -653,6 +650,30 @@ describe("splitMediaFromOutput", () => {
   ] as const)("keeps separate media items on one directive line: %s", (input, mediaUrls) => {
     expectOrderedMediaOutputCase(input, mediaUrls);
     expectParsedMediaOutputCase(input, { mediaUrls }, { relativeMedia: "prepare" });
+  });
+
+  it.each([
+    ["media/a.png", "media/b.png"],
+    ["media/v1.png", "notes/v1.txt"],
+    ["notes/v1.txt", "other/detail.png"],
+    ["reports/2026.pdf", "Draft/summary.pdf"],
+  ])("preserves both readings of %s %s until preparation", (first, second) => {
+    const parts = [first, second];
+    const source = parts.join(" ");
+    const input = `MEDIA:${source}`;
+    expectOrderedMediaOutputCase(input, parts);
+    expectParsedMediaOutputCase(input, { mediaUrls: parts }, { relativeMedia: "preserve-list" });
+    const parsed = expectParsedMediaOutputCase(
+      input,
+      { mediaUrls: [source] },
+      { relativeMedia: "prepare" },
+    );
+    expect(parsed.relativeMediaSplits?.get(source)?.parts).toEqual(parts);
+    expectParsedMediaOutputCase(
+      input,
+      { mediaUrls: parts },
+      { relativeMedia: "prepare", knownMediaUrls: new Set(parts) },
+    );
   });
 
   it.each([
