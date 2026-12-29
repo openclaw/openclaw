@@ -1,6 +1,10 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { expect, it } from "vitest";
-import { resolveChatHistoryPageCursors } from "../../gateway/chat-history-page-cursor.js";
+import { sanitizeChatHistoryMessage } from "../../gateway/chat-display-projection.sanitize.js";
+import {
+  decodeChatHistoryPageCursor,
+  resolveChatHistoryPageCursors,
+} from "../../gateway/chat-history-page-cursor.js";
 import { ConversationScribeWork } from "../knowledge-conversation-scribe.js";
 import { scheduledKnowledgeScribeBindings } from "../knowledge-scribe-scope.js";
 import {
@@ -547,7 +551,7 @@ it("keeps one message whole when only the model limit is exceeded", async () => 
   });
 });
 
-type HistoryRow = { role: string; timestamp: number; content: string };
+type HistoryRow = { role: string; timestamp: number; content: unknown };
 
 function pagedSource(source: HistoryRow[], defaultLimit: number, generation = "synthetic") {
   return ({ params }: CallGatewayRequest) => {
@@ -583,6 +587,22 @@ function resumedHistory(work: ConversationScribeWork, source: HistoryRow[]) {
   });
 }
 
+it("keeps ordinary paging when the tail identity exceeds the cursor budget", () => {
+  const { olderCursor } = resolveChatHistoryPageCursors(
+    {
+      sessionId: "chat",
+      source: "test",
+      oldestMessageId: "first",
+      newestMessageId: "界".repeat(1024),
+      hasOlder: true,
+      hasNewer: false,
+    },
+    [],
+    [],
+  );
+  expect(decodeChatHistoryPageCursor(olderCursor)?.messageId).toBe("first");
+});
+
 it.each([true, false])("bounds retries per chat (cursors: %s)", async (cursors) => {
   const busy = "agent:main:editing";
   const other = "agent:main:stable";
@@ -602,6 +622,7 @@ it.each([true, false])("bounds retries per chat (cursors: %s)", async (cursors) 
     { details: { pending, covered: [], coveredCount: 0, remaining: 0 } },
     false,
   );
+  const long = "x".repeat(9000);
   const read = async (
     sessionKey: string,
     generation: string,
@@ -609,23 +630,24 @@ it.each([true, false])("bounds retries per chat (cursors: %s)", async (cursors) 
     maxChars?: number,
     observe = true,
   ) => {
-    const rows = [1, 2, 3].map((timestamp) => ({
-      role: "user",
-      timestamp,
-      content: sessionKey === other && timestamp === 3 ? "x".repeat(9000) : generation,
-    }));
+    const answer = [
+      { type: "thinking", thinking: long },
+      { type: "text", text: generation },
+    ];
+    const rows = [
+      { role: "user", timestamp: 1, content: generation },
+      { role: "user", timestamp: 2, content: sessionKey === busy ? long : generation },
+      { role: "assistant", timestamp: 3, content: sessionKey === busy ? answer : long },
+    ];
     const source = pagedSource(rows, 1, generation);
     const { tool } = historyFixture(
       (request) => {
         const page = source(request);
         const { maxChars: cap = 8000 } = request.params as { maxChars?: number };
-        page.messages = page.messages.map((row) => ({
-          ...row,
-          content: row.content.slice(0, cap),
-        }));
+        const messages = page.messages.map((row) => sanitizeChatHistoryMessage(row, cap).message);
         return cursors || (sessionKey === other && page.messages.length > 1)
-          ? page
-          : { ...page, olderCursor: undefined, newerCursor: undefined };
+          ? { ...page, messages }
+          : { ...page, messages, olderCursor: undefined, newerCursor: undefined };
       },
       {
         agentSessionKey: sessionKey,
@@ -648,21 +670,24 @@ it.each([true, false])("bounds retries per chat (cursors: %s)", async (cursors) 
   expect((await read(other, "stable", 0, 64_000)).details).toMatchObject({
     contentTruncated: false,
   });
-  let previousReset: Awaited<ReturnType<typeof read>> | undefined;
+  let previous: Awaited<ReturnType<typeof read>>[] = [];
   for (const generation of ["first", "second"]) {
-    await read(busy, generation, 0);
-    if (previousReset) {
-      work.observe("sessions_history", previousReset, false);
+    const start = await read(busy, generation, 0);
+    for (const stale of previous) {
+      work.observe("sessions_history", stale, false);
     }
     const reset = await read(busy, "changed", 1, undefined, false);
-    expect((await read(busy, generation, 1)).details).toMatchObject({ nextOffset: 2 });
+    expect((await read(busy, generation, 1)).details).toMatchObject({ contentTruncated: true });
+    const success = await read(busy, generation, 1, 64_000);
+    expect(success.details).toMatchObject({ nextOffset: 2, messages: [{ content: long }] });
     expect(work.publicationWindow(busy, 3, true)).toMatchObject({ partialBefore: 2 });
     work.observe("sessions_history", reset, false);
-    previousReset = reset;
+    previous = [reset, success, start];
     expect(reset.details).toMatchObject({ windowReset: true, messages: [], offset: 0 });
-    expect(reset.content).toContainEqual({
-      type: "text",
-      text: expect.stringMatching(
+    const [block] = reset.content;
+    expect(reset.content).toHaveLength(1);
+    expect(block?.type === "text" && JSON.parse(block.text)).toMatchObject({
+      next: expect.stringMatching(
         generation === "first"
           ? /Discard .*lessons for this chat.*Reread this chat from offset 0/
           : /Discard .*lessons for this chat.*checkpoint unchanged and continue with other chats/,

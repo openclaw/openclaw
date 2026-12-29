@@ -20,7 +20,10 @@ import {
   isChatHistoryToolActivityBlock,
   markChatHistoryDisplayTruncated,
 } from "../../gateway/chat-display-projection.helpers.js";
-import { sanitizeChatHistoryContentBlock } from "../../gateway/chat-display-projection.sanitize.js";
+import {
+  sanitizeChatHistoryContentBlock,
+  sanitizeChatHistoryMessage,
+} from "../../gateway/chat-display-projection.sanitize.js";
 import {
   decodeChatHistoryPageCursor,
   encodeChatHistoryPageCursor,
@@ -60,6 +63,7 @@ import {
   readNonNegativeIntegerParam,
   readPositiveIntegerParam,
   readToolStringParam,
+  textResult,
   ToolInputError,
 } from "./common.js";
 import { wrapGatewayPersonalToolExecution } from "./gateway-caller-context.js";
@@ -218,14 +222,19 @@ function tailCursor(page: HistoryPage) {
     : undefined;
 }
 
-function pageDigest(messages: unknown[]) {
-  return createHash("sha256").update(JSON.stringify(messages)).digest("base64url");
+function pageDigest(messages: unknown[], maxChars?: number) {
+  const prefix =
+    maxChars === undefined
+      ? messages
+      : messages.map((row) => sanitizeChatHistoryMessage(row, maxChars).message);
+  return createHash("sha256").update(JSON.stringify(prefix)).digest("base64url");
 }
 
 async function continueConversationPage(
   page: HistoryPage,
   offset: number,
   history: ConversationHistoryPage | undefined,
+  projectionMaxChars: number,
   readOlder: (cursor: string, limit?: number) => Promise<HistoryPage>,
 ): Promise<HistoryPage> {
   const reset = { messages: [], windowReset: true };
@@ -244,7 +253,10 @@ async function continueConversationPage(
       page.totalMessages !== history.total ||
       page.messages.length <= offset ||
       page.messages.length !== (page.hasMore ? page.nextOffset : history.total) ||
-      pageDigest(page.messages.slice(-offset)) !== history.replay.digest
+      pageDigest(
+        page.messages.slice(-offset),
+        projectionMaxChars > history.replay.maxChars ? history.replay.maxChars : undefined,
+      ) !== history.replay.digest
     ) {
       return reset;
     }
@@ -936,8 +948,12 @@ export function createSessionsHistoryTool(opts?: {
                 : await readPage(pageLimit, cursor);
             let page =
               tracked && readOffset
-                ? await continueConversationPage(response, readOffset, history, (position, size) =>
-                    readPage(size ?? pageLimit, position),
+                ? await continueConversationPage(
+                    response,
+                    readOffset,
+                    history,
+                    projectionMaxChars,
+                    (position, size) => readPage(size ?? pageLimit, position),
                   )
                 : response;
             if (tracked && page.windowReset) {
@@ -1077,18 +1093,16 @@ export function createSessionsHistoryTool(opts?: {
               ) {
                 opts?.recoveryExhausted?.(displayKey, pageOffset);
               }
-              const result = jsonResult(read ? Object.assign(read, payload) : payload);
-              if (windowReset && tracked) {
-                result.content.push({
-                  type: "text",
-                  text: `Discard all earlier pages, evidence and unsaved lessons for this chat. ${
-                    tracked.restarted
-                      ? "Restart exhausted. Leave its checkpoint unchanged and continue with other chats."
-                      : "Reread this chat from offset 0 before saving any lessons."
-                  }`,
-                });
+              const details = read ? Object.assign(read, payload) : payload;
+              if (!windowReset || !tracked) {
+                return jsonResult(details);
               }
-              return result;
+              const next = `Discard all earlier pages, evidence and unsaved lessons for this chat. ${
+                tracked.restarted
+                  ? "Restart exhausted. Leave its checkpoint unchanged and continue with other chats."
+                  : "Reread this chat from offset 0 before saving any lessons."
+              }`;
+              return textResult(JSON.stringify({ ...details, next }), details);
             };
             const bytes = measureHistoryPayload(payload, view === "files");
             const pendingBytes = pending ? jsonUtf8Bytes(pending.pendingInputs) : 0;

@@ -81,17 +81,24 @@ export function resolveChatHistoryPageCursors(
   const cappedOlder = capped.length > 0 && firstCapped !== readChatHistoryMessageId(original[0]);
   const oldest = cappedOlder ? firstCapped : (anchor.oldestMessageId ?? firstCapped);
   const newest = readChatHistoryMessageId(capped.at(-1)) ?? anchor.newestMessageId;
-  const cursor = (messageId: string, direction: ChatHistoryPageCursor["direction"]) =>
-    encodeChatHistoryPageCursor({
+  const cursor = (messageId: string, direction: ChatHistoryPageCursor["direction"]) => {
+    const base = {
       sessionId: anchor.sessionId,
       source: anchor.source,
       messageId,
       direction,
-      ...(direction === "older" && !anchor.hasNewer ? { tailId: anchor.newestMessageId } : {}),
       ...(direction === "older" && anchor.direction === "older"
         ? { seq: cappedOlder ? firstCappedSeq : anchor.oldestSeq }
         : {}),
-    });
+    };
+    if (direction === "older" && !anchor.hasNewer && anchor.newestMessageId) {
+      return (
+        encodeChatHistoryPageCursor({ ...base, tailId: anchor.newestMessageId }) ??
+        encodeChatHistoryPageCursor(base)
+      );
+    }
+    return encodeChatHistoryPageCursor(base);
+  };
   return {
     ...(oldest && (anchor.hasOlder || cappedOlder) ? { olderCursor: cursor(oldest, "older") } : {}),
     ...(newest &&
