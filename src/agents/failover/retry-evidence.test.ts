@@ -1,4 +1,8 @@
+import { projectProviderError } from "@openclaw/ai/internal/shared";
 import { describe, expect, it } from "vitest";
+import { buildAssistantFailoverSignal } from "../embedded-agent-helpers/assistant-message-failures.js";
+import { createProviderHttpError } from "../provider-http-errors.js";
+import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import {
   classifyRateLimitWindow,
   hasOrganizationTpmRateLimitEvidence,
@@ -132,6 +136,32 @@ describe("resolveRetryAfterMs", () => {
 });
 
 describe("classifyRateLimitWindow", () => {
+  it.each([
+    ["Resource exhausted", "Daily request limit reached", "short"],
+    ["Daily request limit reached", "Resource exhausted", "long"],
+  ])(
+    "reads the selected quota message %s even without a retry floor",
+    async (message, wrapper, kind) => {
+      const response = Response.json(
+        {
+          error: {
+            message: wrapper,
+            attempts: [{ status: 429, details: { error: { message } } }],
+          },
+        },
+        { status: 429 },
+      );
+      const error = await createProviderHttpError(response, "Google Vertex AI API error", {
+        includeRetryFloor: true,
+      });
+      const projected = projectProviderError(error, undefined, null);
+      const signal = buildAssistantFailoverSignal(makeAssistantMessageFixture(projected));
+      expect(signal.message).toContain(wrapper);
+      expect(signal.retryAfterMs).toBeUndefined();
+      expect(classifyRateLimitWindow(signal)).toEqual({ kind });
+    },
+  );
+
   it("keeps a structured exhausted allowance long despite a short retry instruction", () => {
     expect(
       classifyRateLimitWindow(

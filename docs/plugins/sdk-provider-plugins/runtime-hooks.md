@@ -310,10 +310,6 @@ preserves the limit and window.
 
 ### HTTP helpers
 
-Bundled transports can use `resolveHttpResponseRetryAdvice` from `openclaw/plugin-sdk/retry-runtime`.
-It returns the longest applicable wait in `floorSeconds` and reports an explicit parameter rejection in
-`parameterRejected`. A short wait alone does not make a rejected request safe to repeat.
-
 The private `openclaw/plugin-sdk/provider-http` entrypoint gives bundled adapters `createProviderHttpError` and
 `ProviderHttpError(message, { status })`. Keep the error instance when you change its message, so status and retry metadata
 survive. `runHttpTlsPreflight(url, options)` probes reachability without redirects and separates certificate failures. Any

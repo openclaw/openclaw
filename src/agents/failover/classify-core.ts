@@ -544,7 +544,15 @@ export function classifyFailoverSignalCore(
     if (reason !== "rate_limit" && reason !== "context_overflow" && !isServerFailure(reason)) {
       return result;
     }
+    // An HTTP 503 with the canonical RPC status corroborates the overload reason
+    // independently of diagnostic prose. Retain the reason without hook delays.
+    const structuredOverload =
+      prepared?.retryTimingResolved &&
+      candidate.status === 503 &&
+      normalizeLowercaseStringOrEmpty(candidate.code) === "unavailable" &&
+      reason === "overloaded";
     if (
+      structuredOverload ||
       failoverReasonFromClassification(messageOrDetailClassification) === reason ||
       hasIndependentTransientMessage(signal.message, reason, signal.provider) ||
       signal.details?.some((detail) =>

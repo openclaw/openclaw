@@ -51,6 +51,7 @@ export {
   parseRetryAfterHeaderSeconds,
   resolveHttpResponseRetryFloorSeconds,
 } from "../infra/retry-after.js";
+/** @internal Selected retry evidence for bundled HTTP transports. */
 export function resolveHttpResponseRetryAdvice(
   params: Parameters<typeof resolveHttpRetryAdvice>[0],
 ) {

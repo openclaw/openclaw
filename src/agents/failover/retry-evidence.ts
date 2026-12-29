@@ -274,7 +274,10 @@ export function hasSharedRateLimitEvidence(raw: string | undefined): boolean {
 }
 
 export function classifyRateLimitWindow(
-  message: string | Pick<FailoverSignal, "message" | "errorType" | "retryAfterMs"> | undefined,
+  message:
+    | string
+    | Pick<FailoverSignal, "message" | "errorType" | "retryAfterMs" | "status">
+    | undefined,
   nowMs = Date.now(),
 ): RateLimitWindow {
   if (typeof message === "object" && message.errorType === "usage_limit_reached") {
@@ -286,9 +289,10 @@ export function classifyRateLimitWindow(
     return { kind: "unknown" };
   }
   const failure = signal && readProviderFailure(signal, text);
-  const raw = withoutRejectedInput(text, { selected: failure?.rejection });
-  const hasShortRateLimitUnit = SHORT_RATE_LIMIT_UNIT_RE.test(raw);
   const resolved = failure?.retryTimingResolved;
+  const diagnostic = (resolved ? failure.rejection.message : undefined) ?? text;
+  const raw = withoutRejectedInput(diagnostic, { selected: failure?.rejection });
+  const hasShortRateLimitUnit = SHORT_RATE_LIMIT_UNIT_RE.test(raw);
   const retryAfterMs = signal?.retryAfterMs;
   const retryAfterSeconds = resolved
     ? retryAfterMs === undefined
@@ -307,7 +311,12 @@ export function classifyRateLimitWindow(
   if (hasLongWindowRateLimitEvidence(raw)) {
     return { kind: "long" };
   }
-  if (SHORT_WINDOW_RATE_LIMIT_RE.test(raw) || extractLeadingHttpStatus(raw)?.code === 429) {
+  if (
+    SHORT_WINDOW_RATE_LIMIT_RE.test(raw) ||
+    (resolved
+      ? (signal?.status ?? extractFailoverHttpStatus(text))
+      : extractLeadingHttpStatus(raw)?.code) === 429
+  ) {
     return { kind: "short" };
   }
   return { kind: "unknown" };

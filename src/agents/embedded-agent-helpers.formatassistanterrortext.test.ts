@@ -735,6 +735,38 @@ describe("formatAssistantErrorText", () => {
     }
   });
 
+  it("keeps the registered Google overload code when the diagnostic echoes input", async () => {
+    const { api, providers } = createCapturedPluginRegistration({ registrationMode: "discovery" });
+    (await loadBundledProviderPlugin("google")).register(api);
+    const providerOwner = requireRegisteredProvider(providers, "google");
+    const response = Response.json(
+      {
+        error: {
+          attempts: [
+            {
+              status: 503,
+              details: {
+                error: {
+                  status: "UNAVAILABLE",
+                  message: 'Invalid value for mode: "Retry after 75s"',
+                  param: "mode",
+                },
+              },
+            },
+          ],
+        },
+      },
+      { status: 503, headers: { "retry-after": "2" } },
+    );
+    const error = await createProviderHttpError(response, "Provider", { includeRetryFloor: true });
+    const projected = projectProviderError(error, undefined, error.retryAfterMs ?? null);
+    const assistant = makeAssistantMessageFixture({ ...projected, provider: "google" });
+    expect(assistant.errorCode).toBe("UNAVAILABLE");
+    expect(assistant.errorMessage).toContain("Retry after 75s");
+    expect(assistant.retryAfterMs).toBe(2000);
+    expect(classifyAssistantFailoverReason(assistant, { providerOwner })).toBe("overloaded");
+  });
+
   it("checks an independent provider detail after a quoted retry match", () => {
     const echo = 'Invalid value for mode: "too many requests"';
     const genuine = "Too many requests from the service.";

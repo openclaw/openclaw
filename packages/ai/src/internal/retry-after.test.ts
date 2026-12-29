@@ -8,7 +8,7 @@ import {
   parseRetryAfterTextSeconds as textSeconds,
   resolveProviderErrorRetrySeconds as providerSeconds,
   parseRetryAfterHttpDateMs as parseDate,
-  resolveHttpResponseRetryFloorSeconds as responseFloor,
+  resolveHttpResponseRetryAdvice,
 } from "./retry-after.js";
 
 const EXAMPLE_TIMESTAMP = Date.UTC(1994, 10, 6, 8, 49, 37);
@@ -234,7 +234,7 @@ describe("parseRetryAfterHttpDateMs", () => {
   });
 });
 
-describe("resolveHttpResponseRetryFloorSeconds", () => {
+describe("resolveHttpResponseRetryAdvice", () => {
   const retryInfo = (delay: string) =>
     JSON.stringify({
       error: {
@@ -304,6 +304,27 @@ describe("resolveHttpResponseRetryFloorSeconds", () => {
       JSON.stringify({ error: { attempts: [{ details: JSON.parse(retryInfo("75s")) }, {}] } }),
       2,
     ],
+    ...[
+      ["Retry after 2s", 2],
+      ["Resource exhausted", 75],
+    ].map(
+      ([message, expected]) =>
+        [
+          `intermediate headline with final ${message}`,
+          { "retry-after": "2" },
+          JSON.stringify({
+            error: {
+              attempts: [
+                {
+                  message: "Retry after 75s",
+                  details: { attempts: [{ details: { error: { message } } }] },
+                },
+              ],
+            },
+          }),
+          expected,
+        ] as const,
+    ),
     ["Retry-After header", { "retry-after": "1" }, "", 1],
     ["RetryInfo body", {}, retryInfo("1.2s"), 1.2],
     ["error.message prose", {}, JSON.stringify({ error: { message: "Retry after 3s" } }), 3],
@@ -337,6 +358,9 @@ describe("resolveHttpResponseRetryFloorSeconds", () => {
       6,
     ],
   ])("reads %s", (_label, headers, bodyText, expected) => {
-    expect(responseFloor({ headers: new Headers(headers), status: 429, bodyText })).toBe(expected);
+    expect(
+      resolveHttpResponseRetryAdvice({ headers: new Headers(headers), status: 429, bodyText })
+        .floorSeconds,
+    ).toBe(expected);
   });
 });

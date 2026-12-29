@@ -442,8 +442,31 @@ type HttpRetryInput = {
   nowMs?: number;
 };
 
+/** The shipped floor helper reads the response headline and its direct timing details. */
 export function resolveHttpResponseRetryFloorSeconds(params: HttpRetryInput): number | undefined {
-  return resolveHttpResponseRetryAdvice(params).floorSeconds;
+  const nowMs = params.nowMs ?? Date.now();
+  const headerTiming = parseRetryAfterHeadersTiming(params.headers, nowMs, params.status);
+  const body = params.bodyText ? safeParseJson(params.bodyText) : undefined;
+  const response = ownDataValue(body, "response");
+  const message =
+    ownDataValue(ownDataValue(body, "error"), "message") ?? ownDataValue(body, "message");
+  const candidates = [
+    body ?? params.bodyText,
+    ownDataValue(body, "error"),
+    ownDataValue(body, "message"),
+    ownDataValue(body, "errorBody"),
+    ownDataValue(body, "body"),
+    ownDataValue(response, "body"),
+    ownDataValue(response, "data"),
+  ];
+  return maxDefined(
+    headerTiming?.explicitSeconds ?? headerTiming?.resetSeconds,
+    ...candidates.flatMap((candidate) => [
+      googleStatusRetryDelaySeconds(candidate),
+      googleStatusRetryDelaySeconds(ownDataValue(candidate, "error")),
+    ]),
+    parseRetryTextFloorSeconds(typeof message === "string" ? message : params.bodyText, nowMs),
+  );
 }
 
 const HTTP_DIAGNOSTIC_FIELDS = [
@@ -578,12 +601,44 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
   const decoded = timingDetails(safeParseJson(rawBody) ?? rawBody);
   const body = normalizeHttpRetryRecord(decoded, MAX_HTTP_DIAGNOSTIC_DEPTH);
   const records: Record<string, unknown>[] = [];
+  const supersededHeadlines = new Set<Record<string, unknown>>();
+  const messageDelay = (record: Record<string, unknown>, field: unknown) => {
+    if (typeof field !== "string") {
+      return undefined;
+    }
+    const text = withoutRejectedInput(field, {
+      timing: true,
+      param: typeof record.param === "string" ? record.param : undefined,
+    });
+    return maxDefined(parseRetryTextFloorSeconds(text, nowMs), googleRetryDelayTextSeconds(text));
+  };
   function collect(value: unknown, depth: number): HttpResponseClassification | undefined {
     const envelope = asOptionalRecord(value);
     if (!envelope || depth > 4) {
       return undefined;
     }
     const { payload, selectedAttempt, selectedPath } = selectedTimingRecord(envelope);
+    const payloadError = asOptionalRecord(payload.error);
+    const attemptError = asOptionalRecord(selectedAttempt?.error);
+    if (
+      selectedAttempt &&
+      [payloadError, payload, attemptError, selectedAttempt].some(
+        (entry) =>
+          entry &&
+          (messageDelay(entry, entry.message) !== undefined ||
+            messageDelay(entry, entry.error_description) !== undefined),
+      )
+    ) {
+      // A selected wait supersedes headlines along its wrapper path. Independent
+      // details and wrappers that supply the only wait remain eligible.
+      for (const entry of [envelope, ...selectedPath.slice(0, -2)]) {
+        supersededHeadlines.add(entry);
+        const error = asOptionalRecord(entry.error);
+        if (error) {
+          supersededHeadlines.add(error);
+        }
+      }
+    }
     for (const entry of [envelope, ...selectedPath]) {
       records.push(entry);
       const error = asOptionalRecord(entry.error);
@@ -591,8 +646,6 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
         records.push(error);
       }
     }
-    const payloadError = asOptionalRecord(payload.error);
-    const attemptError = asOptionalRecord(selectedAttempt?.error);
     const hasPayloadLabels = hasHttpDiagnosticLabels(payloadError);
     const nested = [payload, selectedAttempt].flatMap((record) =>
       HTTP_DIAGNOSTIC_FIELDS.map((key) => collect(record?.[key], depth + 1)).concat(
@@ -638,33 +691,9 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
     };
   }
   const classification = collect(body, 0);
-  const messageDelay = (record: Record<string, unknown>, field: unknown) => {
-    if (typeof field !== "string") {
-      return undefined;
-    }
-    const text = withoutRejectedInput(field, {
-      timing: true,
-      param: typeof record.param === "string" ? record.param : undefined,
-    });
-    return maxDefined(parseRetryTextFloorSeconds(text, nowMs), googleRetryDelayTextSeconds(text));
-  };
   const recordDelay = (record: Record<string, unknown>, descend = false): number | undefined => {
-    const { payload, selectedAttempt } = selectedTimingRecord(record);
-    const hasActiveHeadlineWait =
-      selectedAttempt !== undefined &&
-      [
-        asOptionalRecord(payload.error),
-        payload,
-        asOptionalRecord(selectedAttempt.error),
-        selectedAttempt,
-      ].some(
-        (owner) =>
-          owner &&
-          (messageDelay(owner, owner.message) !== undefined ||
-            messageDelay(owner, owner.error_description) !== undefined),
-      );
     const delays = HTTP_DIAGNOSTIC_FIELDS.map((key) => {
-      if (hasActiveHeadlineWait && (key === "message" || key === "error_description")) {
+      if (supersededHeadlines.has(record) && (key === "message" || key === "error_description")) {
         return undefined;
       }
       const field = record[key];

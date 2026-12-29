@@ -3,7 +3,10 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import "openclaw/plugin-sdk/provider-transport-runtime";
-import { resolveHttpResponseRetryAdvice } from "openclaw/plugin-sdk/retry-runtime";
+import {
+  resolveHttpResponseRetryAdvice,
+  resolveHttpResponseRetryFloorSeconds,
+} from "openclaw/plugin-sdk/retry-runtime";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeProviderModel } from "../../packages/ai/src/providers/provider-model.test-support.js";
 import { resetGoogleVertexAdcState } from "./google-oauth.test-support.js";
@@ -38,6 +41,21 @@ it("exposes only the SDK retry advice fields for a selected attempt", () => {
       bodyText: JSON.stringify({ attempts: [{ error: { code: "service_unavailable" } }] }),
     }),
   ).toEqual({ floorSeconds: 2, parameterRejected: false });
+});
+
+it("preserves the shipped floor helper alongside the bundled retry decision", () => {
+  const input = {
+    status: 503,
+    headers: { "retry-after": "2" },
+    bodyText: JSON.stringify({
+      error: {
+        message: 'Invalid value for mode: "Retry after 75s"',
+        param: "mode",
+      },
+    }),
+  };
+  expect(resolveHttpResponseRetryFloorSeconds(input)).toBe(75);
+  expect(resolveHttpResponseRetryAdvice(input).floorSeconds).toBe(2);
 });
 
 const terminal = {
