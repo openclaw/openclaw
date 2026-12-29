@@ -236,7 +236,6 @@ function resolveServiceConfigPath(
     !managed.workingDirectory ||
     effective?.managedOverrides?.launcher ||
     managed.environment?.OPENCLAW_WRAPPER?.trim() ||
-    effective?.environment?.OPENCLAW_WRAPPER?.trim() ||
     (launcher && launcher.kind !== "standalone") ||
     effective?.workingDirectory !== managed.workingDirectory
   ) {

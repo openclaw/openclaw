@@ -504,7 +504,7 @@ describe("runNodeDaemonInstall", () => {
   );
 
   it.each([true, false])(
-    "treats a relative config under a wrapper as unverified in the pairing tip (saved: %s)",
+    "treats a relative config under a saved wrapper as unverified in the pairing tip (saved: %s)",
     async (savedWrapper) => {
       vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
       vi.stubEnv("OPENCLAW_CONFIG_PATH", undefined);
@@ -536,12 +536,49 @@ describe("runNodeDaemonInstall", () => {
       const output = [...mocks.runtime.error.mock.calls, ...mocks.runtime.log.mock.calls].join(
         "\n",
       );
-      expect(output).not.toContain(
-        `OPENCLAW_CONFIG_PATH=${quoteCliArg(path.join(workingDirectory, "node.json"))}`,
-      );
-      expect(output).toContain("set to that verified absolute path");
+      if (savedWrapper) {
+        expect(output).not.toContain(
+          `OPENCLAW_CONFIG_PATH=${quoteCliArg(path.join(workingDirectory, "node.json"))}`,
+        );
+        expect(output).toContain("set to that verified absolute path");
+      } else {
+        expect(output).toContain(
+          `OPENCLAW_CONFIG_PATH=${quoteCliArg(path.join(workingDirectory, "node.json"))} set`,
+        );
+        expect(output).not.toContain("set to that verified absolute path");
+      }
     },
   );
+
+  it("refuses a config mismatch when only a drop-in sets OPENCLAW_WRAPPER", async () => {
+    const stateDir = launcherDirs.make("openclaw-node-state-");
+    const root = path.parse(process.cwd()).root;
+    const workingDirectory = path.join(root, "home", "pi");
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", undefined);
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: directLaunch,
+      environment: {
+        OPENCLAW_STATE_DIR: stateDir,
+        OPENCLAW_CONFIG_PATH: "./node.json",
+        OPENCLAW_WRAPPER: path.join(root, "srv", "node-config", "wrapper"),
+      },
+      workingDirectory,
+      managedDefinition: {
+        programArguments: directLaunch,
+        environment: {
+          OPENCLAW_STATE_DIR: stateDir,
+          OPENCLAW_CONFIG_PATH: "./node.json",
+        },
+        workingDirectory,
+      },
+    });
+    await runNodeDaemonInstall({ force: true });
+    expect(mocks.service.install).not.toHaveBeenCalled();
+    const output = [...mocks.runtime.error.mock.calls, ...mocks.runtime.log.mock.calls].join("\n");
+    expect(output).toContain(`reads its config from ${path.join(workingDirectory, "node.json")}`);
+  });
 
   it("names the service-only settings a fresh install would drop", async () => {
     vi.stubEnv("OPENCLAW_CONFIG_PATH", undefined);
