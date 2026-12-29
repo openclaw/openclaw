@@ -272,13 +272,16 @@ export class ComputerControlSession {
       if (generation !== this.generation) {
         return;
       }
-      this.message =
-        outcome ??
-        (isSetupAdmissionBusyError(error)
+      this.message = outcome;
+      if (!outcome || outcome === "unchanged") {
+        this.message = isSetupAdmissionBusyError(error)
           ? "busy"
           : isWizardNotFoundError(error)
             ? "expired"
-            : "unknown");
+            : outcome === "unchanged"
+              ? this.failureMessage()
+              : "unknown";
+      }
     }
     if (generation === this.generation) {
       await this.settle();

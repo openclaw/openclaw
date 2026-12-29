@@ -423,9 +423,15 @@ it.each(["off", "on"])(
   },
 );
 
-it.each(["interactive", "manual", "managed"])(
-  "retries failed Turn off without reporting a failed test: %s",
-  async (target) => {
+it.each([
+  ["interactive", "terminal"],
+  ["manual", "terminal"],
+  ["managed", "terminal"],
+  ["interactive", "rejected"],
+  ["managed", "rejected"],
+])(
+  "retries failed Turn off without reporting a failed desktop test: %s %s",
+  async (target, failure) => {
     const cleanup = target !== "interactive";
     const on = {
       desktop: {
@@ -452,7 +458,12 @@ it.each(["interactive", "manual", "managed"])(
       .mockResolvedValue(on);
     const next = vi
       .fn()
-      .mockResolvedValueOnce({ done: true, status: "error", desktopOutcome: "unchanged" })
+      .mockImplementationOnce(async () => {
+        if (failure === "rejected") {
+          throw new Error("Request failed");
+        }
+        return { done: true, status: "error", desktopOutcome: "unchanged" };
+      })
       .mockResolvedValueOnce({
         done: true,
         status: "done",
@@ -472,6 +483,9 @@ it.each(["interactive", "manual", "managed"])(
         }
         if (method === "wizard.next") {
           return next();
+        }
+        if (method === "wizard.cancel") {
+          return { desktopOutcome: "unchanged" };
         }
         return deviceSystemInfo;
       }),
