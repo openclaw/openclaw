@@ -10,7 +10,7 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../../../test-utils/openclaw-test-state.js";
-import { expectCollected } from "../../../test-utils/retention.js";
+import { collectForRetentionCheck, expectCollected } from "../../../test-utils/retention.js";
 import {
   prepareSystemAgentRunAdmission,
   prepareAgentRunAdmission,
@@ -182,7 +182,12 @@ it.each(["completion", "permission change"] as const)(
       await run.settle(fixture.result);
       return { signal, reasonAtAbort, run: new WeakRef(run) };
     })();
-    await expectCollected(retained.run);
+    // A collection can finish a marking cycle that saw the run before settlement.
+    // If it survived, check again in a fresh turn while still holding the signal.
+    await collectForRetentionCheck("retiring-run", 1);
+    if (retained.run.deref() !== undefined) {
+      await expectCollected(retained.run);
+    }
     expect(retained.signal.aborted).toBe(true);
     expect(retained.signal.reason).toBe(retained.reasonAtAbort);
     if (outcome === "completion") {
