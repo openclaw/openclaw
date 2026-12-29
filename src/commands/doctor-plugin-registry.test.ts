@@ -604,10 +604,16 @@ describe("maybeRepairPluginRegistryState", () => {
       packageLock: true,
       json5Manifest: true,
     });
-    const { installRecords: ownRecords } = await managed.persistIndex();
+    const npmRecord = (pluginId: string) =>
+      createCurrentIndexWithNpmRecord({
+        pluginId,
+        packageName: "@openclaw/bundled-demo",
+        packageDir: managed.packageDir,
+        version: "2026.5.2",
+      }).installRecords;
     const installRecords = {
-      ...ownRecords,
-      "@openclaw/bundled-demo": expectDefined(ownRecords["bundled-demo"], "fixture record"),
+      ...npmRecord("bundled-demo"),
+      ...npmRecord("@openclaw/bundled-demo"),
     };
     await writePersistedInstalledPluginIndex(createCurrentIndex(installRecords), { stateDir });
     const env = hermeticEnv({
