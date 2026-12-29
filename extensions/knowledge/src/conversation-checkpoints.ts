@@ -24,9 +24,10 @@ const tokens = (line: string) => line.split(/[\s|`"'{}()[\],;=*<>—–]+/u);
 const timestamp =
   /\b(?:\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2}| UTC)?|\d{13})\b/giu;
 const progressField =
-  /^(?:through|cursor|timestamp|(?:last)?(?:learned|read|processed|message)(?:at|time|timestamp)?)?$/iu;
+  /^(?:through|cursor|timestamp|savedupto|(?:last)?(?:learned|read|processed|message)(?:at|time|timestamp)?)?$/iu;
 const progressLabel =
   /\b(?:through|cursor|timestamp|saved up to|last (?:learned|read|processed|message))\b/iu;
+const skipStatus = /^(?:skipped|unread|failed|not (?:read|learned|processed))$/iu;
 const skipped = /\b(?:skipped|unread|failed|not (?:read|learned|processed))\b/iu;
 
 function ambiguous(key: string) {
@@ -56,12 +57,13 @@ function legacyKeys(line: string) {
     .flatMap((token) => (/[:.]$/u.test(token) ? [token, token.slice(0, -1)] : [token]));
 }
 
-function tabCursor(line: string) {
+function tabCursor(line: string, receipts: Receipts) {
   const [key, stamp, activity, receipt, extra, next, ...remarks] = line.split("\t");
-  const through = Date.parse(stamp ?? "");
-  if (!key || !Number.isFinite(through)) {
+  if (!key || !stamp || stamp.match(timestamp)?.[0] !== stamp) {
     return undefined;
   }
+  const time = times(stamp)[0];
+  const through = time !== undefined && Number.isFinite(time) ? time : undefined;
   const requestId = Check(requestIdSchema, receipt) ? receipt : undefined;
   const truncation = /^truncated=(\d+)$/u.exec(extra ?? "");
   const count = Number(truncation?.[1]);
@@ -70,6 +72,13 @@ function tabCursor(line: string) {
   const refreshId = Check(requestIdSchema, refresh) ? refresh : undefined;
   const first = tokens(key).filter((name) => name.startsWith("agent:"));
   const bare = tokens(key)[0] === key;
+  const hasReceipt = (name: string) =>
+    through !== undefined && requestId && receipts.windowId(name, through) === requestId;
+  const whole = !/\s/u.test(key) && hasReceipt(key);
+  const provenAliases = whole
+    ? []
+    : [...new Set(first.flatMap(legacyKeys))].filter((name) => name !== key && hasReceipt(name));
+  const owned = whole ? key : provenAliases.length === 1 ? provenAliases[0] : undefined;
   const exact =
     !/\s/u.test(key) &&
     (bare ||
@@ -77,14 +86,16 @@ function tabCursor(line: string) {
         first.length === 1 &&
         (requestId !== undefined || /^\d{13}$/u.test(activity ?? ""))));
   const mentions =
-    exact && (first.length > 0 || requestId || /^\d{13}$/u.test(activity ?? ""))
-      ? [key]
-      : tokens(line).filter((name) => name.startsWith("agent:"));
+    owned !== undefined
+      ? [owned]
+      : exact && (first.length > 0 || requestId || /^\d{13}$/u.test(activity ?? ""))
+        ? [key]
+        : tokens(line).filter((name) => name.startsWith("agent:"));
   const names = mentions.length ? mentions : bare ? [key] : [];
-  const direct = exact && names.length === 1 && names[0] === key;
+  const direct = (exact || whole) && names.length === 1 && names[0] === key;
   const listedAt =
     activity &&
-    (/^\d{13}$/u.test(activity) || (direct && requestId && /^\d+$/u.test(activity))) &&
+    (/^\d{13}$/u.test(activity) || ((direct || owned) && requestId && /^\d+$/u.test(activity))) &&
     Number.isSafeInteger(Number(activity))
       ? Number(activity)
       : undefined;
@@ -97,12 +108,19 @@ function tabCursor(line: string) {
     (truncation ? truncatedCount !== undefined : !next) &&
     !remarks.some(Boolean);
   return {
-    names: structured ? [key] : names.flatMap(legacyKeys),
-    competing: new Set(names).size > 1,
-    direct,
-    label: key,
+    names: owned !== undefined ? [owned] : structured ? [key] : names.flatMap(legacyKeys),
+    competing: provenAliases.length > 1 || new Set(names).size > 1,
+    skip:
+      (!direct && skipped.test(key.replaceAll(owned ?? names[0] ?? "", ""))) ||
+      (!structured &&
+        [activity, receipt, extra, next, ...remarks].some((cell) =>
+          skipStatus.test(cell?.trim() ?? ""),
+        )),
     writable,
-    entry: { through, listedAt, requestId, refreshId, truncatedCount },
+    entry:
+      through === undefined
+        ? undefined
+        : { through, listedAt, requestId, refreshId, truncatedCount },
   };
 }
 
@@ -116,7 +134,8 @@ function skipEvidence(lines: string[], index: number, remaining: string) {
       separated = true;
       continue;
     }
-    const explicitContinuation = /^(?:[-*+] )?(?:through|cursor|timestamp)\s*[:=]/iu.test(next);
+    const explicitContinuation =
+      /^(?:[-*+] )?(?:through|cursor|timestamp|saved up to)\s*[:=]/iu.test(next);
     if (
       (separated && !/^\s/u.test(next) && !explicitContinuation) ||
       tokens(next).some((t) => t.startsWith("agent:"))
@@ -138,7 +157,7 @@ function skipEvidence(lines: string[], index: number, remaining: string) {
   return { dates, annotated };
 }
 
-function readPage({ lines }: Page, key: string, positions: number[]) {
+function readPage({ lines }: Page, key: string, positions: number[], receipts: Receipts) {
   const entries: Entry[] = [];
   const legacyTabs: Entry[] = [];
   const rows: number[] = [];
@@ -146,11 +165,15 @@ function readPage({ lines }: Page, key: string, positions: number[]) {
   let skippedAt = -Infinity;
   for (const index of positions) {
     const line = lines[index]!;
-    const tab = tabCursor(line);
+    const tab = tabCursor(line, receipts);
     if (tab?.competing) {
       throw ambiguous(key);
     }
-    if (tab && (tab.direct || !skipped.test(tab.label.replaceAll(key, "")))) {
+    if (tab && !tab.skip) {
+      if (!tab.entry) {
+        uncertain = true;
+        continue;
+      }
       if (tab.writable && tab.names[0] === key) {
         entries.push(tab.entry);
         rows.push(index);
@@ -168,7 +191,7 @@ function readPage({ lines }: Page, key: string, positions: number[]) {
       uncertain = true;
       continue;
     }
-    if (skipped.test(remaining)) {
+    if (tab?.skip || skipped.test(remaining)) {
       const { dates, annotated } = skipEvidence(lines, index, remaining);
       for (const date of dates) {
         if (Number.isFinite(date)) {
@@ -204,7 +227,22 @@ function readPage({ lines }: Page, key: string, positions: number[]) {
   if (entries.some((entry) => entry.through !== exactThrough)) {
     throw ambiguous(key);
   }
-  const newest = legacyTabs.reduce(
+  const firstLegacy = legacyTabs[0]?.through;
+  let candidates = legacyTabs;
+  if (legacyTabs.some((entry) => entry.through !== firstLegacy)) {
+    const verified = [...entries, ...legacyTabs].filter(
+      (entry) => entry.requestId && entry.requestId === receipts.windowId(key, entry.through),
+    );
+    const verifiedThrough = verified[0]?.through;
+    if (
+      verifiedThrough === undefined ||
+      verified.some((entry) => entry.through !== verifiedThrough)
+    ) {
+      throw ambiguous(key);
+    }
+    candidates = legacyTabs.filter((entry) => entry.through === verifiedThrough);
+  }
+  const newest = candidates.reduce(
     (max, entry) => Math.max(max, entry.through),
     exactThrough ?? -Infinity,
   );
@@ -212,7 +250,7 @@ function readPage({ lines }: Page, key: string, positions: number[]) {
   if (uncertain && through === undefined) {
     throw ambiguous(key);
   }
-  const current = [...entries, ...legacyTabs].filter((entry) => entry.through === through);
+  const current = [...entries, ...candidates].filter((entry) => entry.through === through);
   const ordinary = current.filter((entry) => !entry.refreshId);
   const fallback = ordinary.findLast((entry) => entry.requestId) ?? ordinary[0];
   const keepsBoundary = legacyTabs.some((entry) => entry.through === through);
@@ -291,7 +329,7 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
     last ??= page;
     nextPart = Math.max(nextPart, part + 1);
     for (const [n, line] of page.lines.entries()) {
-      const tab = tabCursor(line);
+      const tab = tabCursor(line, receipts);
       const keys = new Set(tab ? tab.names : legacyKeys(line));
       for (const key of keys) {
         const pages = index.get(key) ?? new Map<Page, number[]>();
@@ -309,7 +347,7 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
     let fallback: Entry | undefined;
     const entries: Entry[] = [];
     for (const [page, positions] of index.get(key) ?? []) {
-      const parsed = readPage(page, key, positions);
+      const parsed = readPage(page, key, positions, receipts);
       skippedAt = Math.max(skippedAt, parsed.skippedAt);
       if (parsed.through === undefined) {
         continue;

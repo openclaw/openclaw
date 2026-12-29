@@ -256,3 +256,38 @@ it.each([false, true])(
     });
   },
 );
+
+it("preserves a writer key containing another agent-like token", () => {
+  const full = key + "[agent:main:blue]";
+  const row = [full, iso, through + 5, original].join("\t");
+  const find = conversationCheckpoints(new Map([[1, note(1, row)]]), {
+    ...receipts,
+    windowId: (name) => (name === full ? original : different),
+  });
+  expect(find(full).cursor).toEqual({ through, listedAt: through + 5, requestId: original });
+  expect(find(key).cursor).toBeUndefined();
+  expect(find("agent:main:blue").cursor).toBeUndefined();
+});
+
+it("resolves a legacy spelling using its original window receipt without rewriting it", () => {
+  const row = [key + ":", iso, through + 5, original].join("\t");
+  const find = conversationCheckpoints(new Map([[1, note(1, row)]]), receipts);
+  expect(find(key).cursor).toEqual({ through, listedAt: through + 5, requestId: original });
+  expect(find(key + ":").cursor).toBeUndefined();
+  expect(find(key).write(through + 1, through + 5, nextReceipt).body).toContain(row + "\n");
+});
+
+it.each([
+  "`KEY`\t2027-01-15T08:00:00",
+  "Chat\tTIME\tskipped\tKEY",
+  "KEY\tTIME\tnot processed",
+  "- KEY — skipped\n\nsaved up to: TIME",
+  "`KEY`\tTIME\n`KEY`\tLATER",
+])("does not credit ambiguous legacy progress: %j", (layout) => {
+  const row = layout
+    .replaceAll("KEY", key)
+    .replaceAll("TIME", iso)
+    .replaceAll("LATER", new Date(through + 60_000).toISOString());
+  const find = conversationCheckpoints(new Map([[1, note(1, row)]]), receipts);
+  expect(() => find(key)).toThrow("is ambiguous");
+});
