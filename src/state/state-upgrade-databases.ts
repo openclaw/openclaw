@@ -273,6 +273,13 @@ export async function discoverDatabases(
   try {
     agents = fs.readdirSync(path.join(stateDir, "agents"));
   } catch {}
+  for (const name of agents) {
+    const file = path.join(stateDir, "agents", name, "agent", "openclaw-agent.sqlite");
+    const agentId = registeredAgents.find((agent) => agent.path === file)?.agentId ?? name;
+    if (!retainedAgentIds.has(agentId)) {
+      await add("agent", file, agentId);
+    }
+  }
   const configuredAgents = resolveConfiguredAgentDatabaseTargets(config, {
     env,
     registeredDatabases: registeredAgents,
@@ -281,16 +288,6 @@ export async function discoverDatabases(
     if (!retainedAgentIds.has(target.agentId)) {
       await add("agent", target.path, target.agentId);
     }
-  }
-  for (const agentId of agents) {
-    if (retainedAgentIds.has(agentId)) {
-      continue;
-    }
-    await add(
-      "agent",
-      path.join(stateDir, "agents", agentId, "agent", "openclaw-agent.sqlite"),
-      agentId,
-    );
   }
   const inventory = {
     targets,
