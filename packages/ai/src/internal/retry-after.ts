@@ -589,8 +589,11 @@ function normalizeHttpRetryRecord(
   if (response) {
     const retain = (carrier: unknown) => {
       const decoded = timingDetails(carrier);
-      return typeof decoded === "string"
-        ? decoded
+      if (typeof decoded === "string") {
+        return decoded;
+      }
+      return Array.isArray(decoded)
+        ? normalizeHttpDetails(decoded, remaining - 1)
         : normalizeHttpRetryRecord(decoded, remaining - 1);
     };
     normalized.response = { body: retain(response.body), data: retain(response.data) };
@@ -637,6 +640,16 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
     const response = asOptionalRecord(record?.response);
     return [response?.body, response?.data];
   };
+  function suppressHeadline(record: Record<string, unknown> | undefined) {
+    if (!record) {
+      return;
+    }
+    supersededHeadlines.add(record);
+    const error = asOptionalRecord(record.error);
+    if (error) {
+      supersededHeadlines.add(error);
+    }
+  }
   function collect(value: unknown, depth: number): HttpResponseClassification | undefined {
     const envelope = asOptionalRecord(value);
     if (!envelope || depth > 4) {
@@ -676,10 +689,9 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
     if (selectedHeadline) {
       const wrappers = nestedSelectedHeadline ? selectedPath : selectedPath.slice(0, nearestTimed);
       for (const entry of [envelope, ...wrappers]) {
-        supersededHeadlines.add(entry);
-        const error = asOptionalRecord(entry.error);
-        if (error) {
-          supersededHeadlines.add(error);
+        suppressHeadline(entry);
+        for (const carrier of [...carriers(entry), ...carriers(asOptionalRecord(entry.error))]) {
+          suppressHeadline(asOptionalRecord(carrier));
         }
       }
     }

@@ -788,6 +788,30 @@ describe("formatAssistantErrorText", () => {
     },
   );
 
+  it.each([
+    { status: 403, errorType: "api_error", reason: "server_error" },
+    { status: 403, code: "api_error", reason: "server_error" },
+    { status: 429, errorType: "rate_limit_error", reason: "rate_limit" },
+  ])(
+    "keeps the registered Anthropic structured decision for $reason",
+    async ({ reason, ...descriptor }) => {
+      const { api, providers } = createCapturedPluginRegistration({
+        registrationMode: "discovery",
+      });
+      (await loadBundledProviderPlugin("anthropic")).register(api);
+      const provider = requireRegisteredProvider(providers, "anthropic");
+      const message = 'Invalid value for mode: "Retry after 75s"';
+      const seen: string[] = [];
+      expect(
+        classifyFailoverSignalCore({ provider: "anthropic", message, ...descriptor }, (context) => {
+          seen.push(context.errorMessage);
+          return provider.classifyFailoverReason?.(context) ?? null;
+        }),
+      ).toEqual({ kind: "reason", reason });
+      expect(seen).toEqual([message]);
+    },
+  );
+
   it("checks an independent provider detail after a quoted retry match", () => {
     const echo = 'Invalid value for mode: "too many requests"';
     const genuine = "Too many requests from the service.";

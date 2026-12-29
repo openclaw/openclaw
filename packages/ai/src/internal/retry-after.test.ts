@@ -419,6 +419,42 @@ describe("resolveHttpResponseRetryAdvice", () => {
     },
   );
 
+  it.each(["body", "data"])("drops the structured preview from response.%s", (preview) => {
+    const selected = preview === "body" ? "data" : "body";
+    const bodyText = JSON.stringify({
+      attempts: [
+        {
+          response: {
+            [preview]: { message: "Retry after 75s" },
+            [selected]: { attempts: [{ details: { error: { message: "Retry after 2s" } } }] },
+          },
+        },
+      ],
+    });
+    expect(
+      resolveHttpResponseRetryAdvice({ status: 503, headers: { "retry-after": "2" }, bodyText })
+        .floorSeconds,
+    ).toBe(2);
+  });
+
+  it.each(["body", "data"])(
+    "keeps typed retry metadata in serialized response.%s lists",
+    (carrier) => {
+      const bodyText = JSON.stringify({
+        response: {
+          [carrier]: JSON.stringify([
+            { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "75s" },
+            { "@type": "type.googleapis.com/google.rpc.Help", links: [] },
+          ]),
+        },
+      });
+      expect(
+        resolveHttpResponseRetryAdvice({ status: 503, headers: { "retry-after": "2" }, bodyText })
+          .floorSeconds,
+      ).toBe(75);
+    },
+  );
+
   it.each(["body", "data"])("keeps typed retry metadata under response.%s", (carrier) => {
     const bodyText = JSON.stringify({ response: { [carrier]: JSON.parse(retryInfo("75s")) } });
     expect(

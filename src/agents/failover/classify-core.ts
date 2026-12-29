@@ -454,6 +454,8 @@ const STRUCTURED_PROVIDER_FAILURE_REASONS = new Map<string, FailoverReason>([
   ["internal", "server_error"],
   ["deadline_exceeded", "timeout"],
   ["malformed_response", "timeout"],
+  ["api_error", "server_error"],
+  ["rate_limit_error", "rate_limit"],
 ]);
 
 export function classifyFailoverSignalCore(
@@ -551,11 +553,15 @@ export function classifyFailoverSignalCore(
     if (reason !== "rate_limit" && reason !== "context_overflow" && !isServerFailure(reason)) {
       return result;
     }
-    const structuredReason =
-      classifyFailoverReasonFromCode(candidate.code) ??
-      STRUCTURED_PROVIDER_FAILURE_REASONS.get(normalizeLowercaseStringOrEmpty(candidate.code));
     if (
-      structuredReason === reason ||
+      classifyFailoverReasonFromCode(candidate.code) === reason ||
+      classifyCoreFailoverReasonFromErrorType(candidate.errorType, requestBodyTooLarge) ===
+        reason ||
+      [candidate.code, candidate.errorType].some(
+        (label) =>
+          STRUCTURED_PROVIDER_FAILURE_REASONS.get(normalizeLowercaseStringOrEmpty(label)) ===
+          reason,
+      ) ||
       failoverReasonFromClassification(messageOrDetailClassification) === reason ||
       hasIndependentTransientMessage(signal.message, reason, signal.provider) ||
       signal.details?.some((detail) =>
