@@ -894,7 +894,6 @@ export function createAgentEventHandler({
     sessionEventSubscribers,
     sessionMessageSubscribers,
     resolveSessionDeliveryKeys,
-    buildSessionEventSnapshot: sessionLifecyclePublisher.buildSnapshot,
     sendAgentPayload,
   });
 
@@ -932,7 +931,6 @@ export function createAgentEventHandler({
     resolveSessionDeliveryKeys,
     nodeHasSessionSubscribers,
     resolveToolVerboseLevel,
-    buildSessionEventSnapshot: sessionLifecyclePublisher.buildSnapshot,
     nodeSendToSession,
   });
 
@@ -1051,7 +1049,7 @@ export function createAgentEventHandler({
         runContext?.wakeSource && {
           data: { ...eventForClients.data, continuation: { source: runContext.wakeSource } },
         }),
-      ...(!isControlUiVisible && {
+      ...((!isControlUiVisible || isToolEvent) && {
         sessionId: eventForClients.sessionId ?? runContext?.sessionId,
       }),
       ...(sessionKey

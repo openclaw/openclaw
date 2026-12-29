@@ -1233,6 +1233,46 @@ describe("agent event handler", () => {
     expect(mirror).not.toHaveProperty("lastAssistantMessage");
   });
 
+  it.each([true, false])(
+    "sends tool events without session row fields (visible run: %s)",
+    async (isControlUiVisible) => {
+      const runId = "run-lean-tool";
+      const sessionKey = "session-lean-tool";
+      loadGatewaySessionRow.mockReturnValue({
+        key: sessionKey,
+        sessionId: "session-row-id",
+        label: "Tool session",
+        childSessions: ["agent:main:child"],
+      });
+      const h = createHarness({ resolveSessionKeyForRun: () => sessionKey });
+      registerAgentRunContext(runId, {
+        sessionKey,
+        sessionId: "session-lean-id",
+        verboseLevel: "full",
+        isControlUiVisible,
+      });
+      h.toolEventRecipients.add(runId, "conn-run");
+      h.sessionMessageSubscribers.subscribe("conn-message", sessionKey);
+      const tool = { name: "exec", toolCallId: "lean-1" };
+      await h.emitMany(runId, [
+        ["tool", { ...tool, phase: "start" }],
+        ["tool", { ...tool, phase: "update", outputOnly: true }, { seq: 2 }],
+      ]);
+
+      const payloads = [
+        ...h.broadcastToConnIds.mock.calls.map(([, payload]) => payload),
+        ...h.nodeSendToSession.mock.calls.map((call) => call[2]),
+      ];
+      expect(payloads).toHaveLength(isControlUiVisible ? 3 : 1);
+      for (const payload of payloads) {
+        expect(payload).toMatchObject({ runId, sessionKey, sessionId: "session-lean-id" });
+        expect(payload).not.toHaveProperty("session");
+        expect(payload).not.toHaveProperty("label");
+        expect(payload).not.toHaveProperty("childSessions");
+      }
+    },
+  );
+
   it.each(["dispatch_action", "mcp_report"])(
     "preserves %s display output while omitting only the dispatcher's raw result mirror",
     async (name) => {
