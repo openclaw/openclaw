@@ -263,7 +263,11 @@ async function serve(p) {
             observation.authorityResults.push({
               request: observation.requests,
               requesterAdmitted: Array.isArray(JSON.parse(results[0]).projects),
-              ownerDenied: results[1].includes(ownerRefusal),
+              ownerAccess: results[1].includes(ownerRefusal)
+                ? "denied"
+                : JSON.parse(results[1]).ok === true
+                  ? "allowed"
+                  : "failed",
             });
           }
         }
@@ -659,6 +663,7 @@ async function prove(p, packageRoot) {
     assertUnrecorded(retained, fixture.profileId);
     assert.equal(retained.ownerProfileId, fixture.profileId);
     assert.deepEqual(retained.scopeLimit, limit);
+    const ownerAccess = limit ? "denied" : "allowed";
     const firstEffects = readJson(p.service).effects;
     const firstAuthority = readJson(p.service).authorityResults.length;
     const allowed = await force(client, fixture.jobId);
@@ -668,7 +673,7 @@ async function prove(p, packageRoot) {
     const firstWitness = readJson(p.service).authorityResults.slice(firstAuthority);
     assert(
       firstWitness.length > 0 &&
-        firstWitness.every((item) => item.requesterAdmitted && item.ownerDenied === Boolean(limit)),
+        firstWitness.every((item) => item.requesterAdmitted && item.ownerAccess === ownerAccess),
       "First occurrence did not keep the access it was saved with",
     );
     const secondAuthority = readJson(p.service).authorityResults.length;
@@ -683,7 +688,7 @@ async function prove(p, packageRoot) {
     assert(
       secondWitness.length > 0 &&
         secondWitness.every(
-          (item) => item.requesterAdmitted && item.ownerDenied === Boolean(limit),
+          (item) => item.requesterAdmitted && item.ownerAccess === ownerAccess,
         ),
       "Later occurrence did not keep the access it was saved with",
     );
