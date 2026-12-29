@@ -1,6 +1,7 @@
 import { cloneEnvWithPlatformSemantics } from "../../config/config-env-vars.js";
 import { acquireWithWait } from "../../infra/acquire-with-wait.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { withStateMaintenanceWait } from "../../infra/gateway-state-owner-cold-admission.js";
 import { isStateDatabaseMaintenanceContention } from "../../infra/gateway-state-owner-record.js";
 import { resolveUpdateInstallRoot } from "../../infra/update-install-root.js";
 import type { PluginCohortRecoveryPair } from "../../infra/update-plugin-cohort-schema.js";
@@ -106,7 +107,7 @@ export function createUpdateCommandExecutionGuards(
       await acquireWithWait({
         acquire: () => {
           signal?.throwIfAborted();
-          assertCurrent();
+          withStateMaintenanceWait(assertCurrent, 0);
         },
         shouldRetry: (error) => {
           if (!isStateDatabaseMaintenanceContention(error)) {
