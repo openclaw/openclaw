@@ -69,6 +69,7 @@ struct ChatProTab: View {
     @State private var desktopOwnerID: UUID?
     @State private var desktopCommand: NodeAppModel.DesktopCommandPresentation?
     @State private var lastAutomaticallyPresentedDesktop: OpenClawQuestionDesktopHandoff?
+    @State private var showsDraftAgents = false
     @State private var showsQuestionDesktop = false
     @State private var isChatVisible = false
     @State private var compactToolbarInset: CGFloat = 0
@@ -797,7 +798,8 @@ struct ChatProTab: View {
             let awaitingAgent = self.gatewayConnected && owner.isCurrent(appModel: self.appModel) &&
                 !viewModel.isQuestionAuthorityRetired && !viewModel.isNewChatDraft &&
                 self.appModel.isVerifyingChatRoster
-            let rosterStatus = allowsSubmission ? nil : self.agentRosterStatus
+            let needsDraftAgent = !allowsSubmission && self.appModel.needsDraftAgent(in: viewModel)
+            let rosterStatus = allowsSubmission ? nil : self.agentRosterStatus(needsDraftAgent: needsDraftAgent)
             OpenClawChatView(
                 viewModel: viewModel,
                 resolveComposerModel: owner.composerModelResolver(),
@@ -815,7 +817,7 @@ struct ChatProTab: View {
                 // Narrow layouts drop the avatar column, as the web chat does at phone widths.
                 showsAssistantAvatars: self.horizontalSizeClass != .compact,
                 composerChrome: .clean,
-                isComposerEnabled: allowsComposer || awaitingAgent,
+                isComposerEnabled: allowsComposer || awaitingAgent || needsDraftAgent,
                 isAttachmentInputEnabled: allowsComposer,
                 messagePlaceholder: self.messagePlaceholder,
                 showsEmptyStateNotice: false,
@@ -880,6 +882,19 @@ struct ChatProTab: View {
                 }
                 .environment(\.openClawChatSendEnabled, allowsComposer)
                 .openClawChatComposerPanels(viewModel: viewModel)
+                .confirmationDialog("Choose an agent", isPresented: self.$showsDraftAgents) {
+                    if needsDraftAgent {
+                        ForEach(self.appModel.displayAgents, id: \.id) { agent in
+                            Button {
+                                IOSChatViewModelOwner.startNewChat(
+                                    in: viewModel, appModel: self.appModel, selecting: agent.id)
+                            } label: {
+                                Text(verbatim: AgentIdentityPresentation.displayName(for: agent))
+                                    .font(OpenClawType.body)
+                            }
+                        }
+                    }
+                }
                 .onChange(of: rosterStatus, initial: true) { _, status in
                     if let status {
                         viewModel.statusStrip.post(status)
@@ -1290,8 +1305,19 @@ struct ChatProTab: View {
         return String(format: String(localized: "Message %@"), self.agentDisplayName)
     }
 
-    private var agentRosterStatus: OpenClawChatStatus? {
+    private func agentRosterStatus(needsDraftAgent: Bool) -> OpenClawChatStatus? {
         guard self.gatewayConnected else { return nil }
+        if needsDraftAgent {
+            return OpenClawChatStatus(
+                id: "agent-roster",
+                priority: OpenClawChatStatusPriority.composerReplacement,
+                text: String(localized: "Agent unavailable"),
+                tone: .info,
+                action: .init(title: String(localized: "Choose agent")) {
+                    self.showsDraftAgents = true
+                },
+                scope: .app)
+        }
         if self.appModel.isVerifyingChatRoster {
             return OpenClawChatStatus(
                 id: "agent-roster",

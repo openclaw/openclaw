@@ -614,10 +614,15 @@ final class NodeAppModel {
     @ObservationIgnored private var rosterRefreshGeneration: UInt64 = 0
     private var rosterAuthority: UInt64?
     private var rosterOwnerID: String?
+    private var emptyRosterOwnerID: String?
     private var warmHome: (presentationID: UUID, target: OpenClawChatSessionTarget)?
     var gatewayAgents: [AgentSummary] = [] {
         didSet {
-            if self.operatorConnected { self.warmHome = nil }
+            if self.operatorConnected {
+                self.warmHome = nil
+                self.emptyRosterOwnerID = self.gatewayAgents.contains(where: \.isSelectableAgent)
+                    ? nil : self.chatViewModelOwnerID
+            }
             self.rosterAuthority = self.operatorAuthorityGeneration
             self.rosterOwnerID = self.chatViewModelOwnerID
             self.agentRosterState = .ready
@@ -633,8 +638,7 @@ final class NodeAppModel {
     }
 
     var hasEmptyGatewayAgentRoster: Bool {
-        self.agentRosterState == .ready && self.hasCurrentAgentRoster &&
-            !self.gatewayAgents.contains(where: \.isSelectableAgent)
+        self.emptyRosterOwnerID == self.chatViewModelOwnerID
     }
 
     var showsGatewayAgentRosterRetry: Bool {
@@ -643,6 +647,7 @@ final class NodeAppModel {
 
     var selectableGatewayAgents: [AgentSummary]? {
         if self.operatorConnected, !self.hasCurrentAgentRoster { return [] }
+        if self.hasEmptyGatewayAgentRoster { return [] }
         if !self.operatorConnected, self.gatewayAgents.isEmpty { return nil }
         return self.gatewayAgents.filter(\.isSelectableAgent)
     }
@@ -1172,7 +1177,7 @@ final class NodeAppModel {
 
     var canStartNewChat: Bool {
         self.operatorConnected ? !self.displayAgents.isEmpty :
-            self.hasVerifiedChatOfflineRoutingIdentity
+            !self.hasEmptyGatewayAgentRoster && self.hasVerifiedChatOfflineRoutingIdentity
     }
 
     private var chatSessionRoutingRestoreOwner: ChatSessionRoutingRestoreOwner? {
@@ -1637,6 +1642,7 @@ final class NodeAppModel {
             if oldValue?.controlUIInputs != self.activeGatewayConnectConfig?.controlUIInputs {
                 self.chatPresentation.viewModel?.resetSessionPullRequests()
                 self.warmHome = nil
+                self.emptyRosterOwnerID = nil
                 self.sidebarProfileID = nil
                 // The restored route can arrive after the disk read on cold launch.
                 if self.cachedSidebarOwner != nil,
@@ -4025,19 +4031,32 @@ extension NodeAppModel {
         return true
     }
 
+    private func isChatHome(_ sessionKey: String, agentID: String?) -> Bool {
+        let key = OpenClawChatSessionKey.comparisonKey(sessionKey)
+        let base = SessionKey.normalizeMainKey(self.mainSessionBaseKey).lowercased()
+        return key == "main" || key == base ||
+            (key == "global" && self.gatewaySessionScope == "global") ||
+            agentID.map { key == "agent:\($0):main" || key == "agent:\($0):\(base)" } == true
+    }
+
+    func needsDraftAgent(in chat: OpenClawChatViewModel) -> Bool {
+        let owner = self.chatPresentation
+        guard self.operatorConnected, chat.isNewChatDraft, owner.viewModel === chat,
+              owner.isCurrent(appModel: self), !chat.isQuestionAuthorityRetired,
+              chat.sessionKey == self.chatSessionKey else { return false }
+        let agents = self.displayAgents
+        return !agents.isEmpty && !agents.contains { $0.id == self.chatDeliveryAgentId }
+    }
+
     func allowsChatSubmission(in chat: OpenClawChatViewModel) -> Bool {
         let owner = self.chatPresentation
         guard owner.viewModel === chat, owner.isCurrent(appModel: self), !chat.isQuestionAuthorityRetired
         else { return false }
-        guard self.operatorConnected else { return true }
-        let key = OpenClawChatSessionKey.comparisonKey(chat.sessionKey)
-        let agent = OpenClawChatSessionKey.agentID(from: key) ?? chat.currentSessionTarget.agentID
+        let agent = OpenClawChatSessionKey.agentID(from: chat.sessionKey) ?? chat.currentSessionTarget.agentID
+        let needsAgent = chat.isNewChatDraft || self.isChatHome(chat.sessionKey, agentID: agent)
+        guard self.operatorConnected else { return !needsAgent || !self.hasEmptyGatewayAgentRoster }
         guard chat.sessionKey == self.chatSessionKey else { return false }
-        let base = SessionKey.normalizeMainKey(self.mainSessionBaseKey).lowercased()
-        let isHome = key == "main" || key == base ||
-            (key == "global" && self.gatewaySessionScope == "global") ||
-            agent.map { key == "agent:\($0):main" || key == "agent:\($0):\(base)" } == true
-        guard isHome || chat.isNewChatDraft else { return true }
+        guard needsAgent else { return true }
         if agent == nil, !chat.isNewChatDraft, self.gatewayDefaultAgentId == nil { return self.canStartNewChat }
         guard self.hasCurrentAgentRoster else {
             return !chat.isNewChatDraft && self.agentRosterState == .failed &&
@@ -5877,8 +5896,7 @@ extension NodeAppModel {
         guard owner.isCurrent(appModel: self), let chat = owner.viewModel,
               !chat.isNewChatDraft, !chat.isQuestionAuthorityRetired,
               let agent = OpenClawChatSessionKey.agentID(from: chat.sessionKey) ?? chat.currentSessionTarget.agentID,
-              chat.sessionKey == Self.mainSessionKey(
-                  baseKey: self.mainSessionBaseKey, selectedAgentID: agent, defaultAgentID: self.gatewayDefaultAgentId),
+              self.isChatHome(chat.sessionKey, agentID: agent),
               self.gatewayAgents.contains(where: { $0.id == agent && $0.isSelectableAgent })
         else { return }
         self.warmHome = (owner.presentationID, chat.currentSessionTarget)
@@ -5892,6 +5910,7 @@ extension NodeAppModel {
             self.retainVerifiedHomeOnDrop()
         } else if let current, self.sidebarProfileID != current.profileID {
             self.warmHome = nil
+            self.emptyRosterOwnerID = nil
         }
         self.operatorAuthorityGeneration &+= 1
         self.agentRosterState = .pending

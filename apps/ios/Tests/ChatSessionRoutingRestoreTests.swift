@@ -387,9 +387,9 @@ struct ChatSessionRoutingRestoreTests {
         await app.operatorSession.disconnect()
     }
 
-    @Test(arguments: [false, true], [false, true])
+    @Test(arguments: ["automatic", "saved", "qualified"], [false, true])
     @MainActor func `only the same profile can resume a verified Home after failed discovery`(
-        saved: Bool, changedProfile: Bool) async throws
+        route: String, changedProfile: Bool) async throws
     {
         let fixture = try RoutingRestoreFixture()
         let app = fixture.model
@@ -397,18 +397,20 @@ struct ChatSessionRoutingRestoreTests {
         defer {
             owner.viewModel?.detachTransport()
             GatewaySettingsStore.saveGatewaySelectedAgentId(stableID: fixture.gatewayID, agentId: nil)
+            GatewaySettingsStore.saveGatewayFocusedChatSessionKey(stableID: fixture.gatewayID, sessionKey: nil)
             fixture.close()
         }
         _ = try await fixture.seed("main")
         await app.restoreChatSessionRoutingIdentityIfNeeded()
         app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
         app.gatewayDefaultAgentId = "alpha"
-        let bravo = AgentSummary(id: "bravo")
-        app.gatewayAgents = [bravo]
-        if saved { app.setSelectedAgentId("bravo") }
-        app.openChat(sessionKey: nil)
+        let agent = AgentSummary(id: route == "qualified" ? "alpha" : "bravo")
+        app.gatewayAgents = [agent]
+        if route == "saved" { app.setSelectedAgentId(agent.id) }
+        app.openChat(sessionKey: route == "qualified" ? "agent:alpha:main" : nil)
         owner.sync(appModel: app, restoring: [])
         let chat = try #require(owner.viewModel)
+        if route == "qualified" { #expect(chat.sessionKey == "agent:alpha:main") }
         chat.input = "Keep this reply"
 
         // No socket: the list refresh fails without changing the app's operator connection.
@@ -420,7 +422,7 @@ struct ChatSessionRoutingRestoreTests {
         app.gatewayAgents = []
         #expect(!app.showsGatewayAgentRosterRetry)
         #expect(!app.allowsChatSubmission(in: chat))
-        app.gatewayAgents = [bravo]
+        app.gatewayAgents = [agent]
         #expect(app.allowsChatSubmission(in: chat))
         app.apply(.dropped, to: .operator, route: nil)
         owner.sync(appModel: app)
@@ -434,10 +436,42 @@ struct ChatSessionRoutingRestoreTests {
         #expect(!app.canStartNewChat)
         #expect(owner.viewModel === chat)
         #expect(chat.input == "Keep this reply")
-        #expect(app.chatDeliveryAgentId == "bravo")
+        #expect(app.chatDeliveryAgentId == agent.id)
         #expect(app.allowsChatSubmission(in: chat) == !changedProfile)
         app.gatewayAgents = []
         #expect(!app.allowsChatSubmission(in: chat))
+    }
+
+    @Test @MainActor func `a confirmed empty roster blocks offline Home and New Chat until access returns`() async throws {
+        let fixture = try RoutingRestoreFixture()
+        let app = fixture.model
+        let owner = app.chatPresentation
+        defer {
+            owner.viewModel?.detachTransport()
+            fixture.close()
+        }
+        _ = try await fixture.seed("main")
+        await app.restoreChatSessionRoutingIdentityIfNeeded()
+        #expect(app.canStartNewChat)
+        app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
+        app.gatewayDefaultAgentId = "alpha"
+        app.gatewayAgents = []
+        owner.sync(appModel: app, restoring: [])
+        #expect(!app.canStartNewChat)
+        app.apply(.dropped, to: .operator, route: nil)
+        owner.sync(appModel: app)
+        let home = try #require(owner.viewModel)
+        #expect(app.hasVerifiedChatOfflineRoutingIdentity)
+        #expect(app.displayAgents.isEmpty)
+        #expect(!app.canStartNewChat)
+        #expect(!app.allowsChatSubmission(in: home))
+        #expect(!app.startNewChatDraft(in: home))
+        app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
+        app.gatewayAgents = [AgentSummary(id: "alpha")]
+        owner.sync(appModel: app)
+        #expect(app.canStartNewChat)
+        let restored = try #require(owner.viewModel)
+        #expect(app.allowsChatSubmission(in: restored))
     }
 
     @Test(arguments: [false, true])
@@ -580,6 +614,8 @@ struct ChatSessionRoutingRestoreTests {
         draft.input = "Keep this"
         app.gatewayAgents = [charlie]
         #expect(!app.allowsChatSubmission(in: draft))
+        #expect(app.needsDraftAgent(in: draft))
+        draft.input += " edited"
         #expect(!app.startNewChatDraft(in: draft, selecting: "bravo"))
         if !usePicker {
             let original = draft.sessionKey
@@ -593,7 +629,8 @@ struct ChatSessionRoutingRestoreTests {
         try #require(app.startNewChatDraft(in: draft, selecting: "charlie"))
         owner.sync(appModel: app)
         let chosen = try #require(owner.viewModel)
-        #expect(chosen.input == "Keep this")
+        #expect(!app.needsDraftAgent(in: chosen))
+        #expect(chosen.input == "Keep this edited")
         #expect(chosen.replyTarget == quote)
         #expect(app.allowsChatSubmission(in: chosen))
         #expect(app.chatDeliveryAgentId == "charlie")
