@@ -60,7 +60,7 @@ export function readMemoryDatabaseFacts(
   const query = getNodeSqliteKysely<{
     memory_index_meta: { key: string; value: string };
     memory_index_state: { id: number; revision: number };
-    memory_index_chunks: { model: string };
+    memory_index_chunks: { model: string; source: string };
     memory_index_sources: { source: string; hash: string };
   }>(db);
   const row = executeSqliteQueryTakeFirstSync(
@@ -113,8 +113,8 @@ export function readMemoryDatabaseFacts(
               "hasIndexedSessions",
               eb.exists(
                 eb
-                  .selectFrom("memory_index_sources")
-                  .select("source")
+                  .selectFrom("memory_index_chunks")
+                  .select("model")
                   .where("source", "=", "sessions"),
               ),
             ],
@@ -200,7 +200,7 @@ export function readMemoryRetrievalIndexState(db: EngineConnection) {
   const hasIndexedChunks =
     db.prepare("SELECT 1 FROM memory_index_chunks LIMIT 1").get() !== undefined;
   const hasIndexedSessions =
-    db.prepare("SELECT 1 FROM memory_index_sources WHERE source = 'sessions' LIMIT 1").get() !==
+    db.prepare("SELECT 1 FROM memory_index_chunks WHERE source = 'sessions' LIMIT 1").get() !==
     undefined;
   const hasFtsContent =
     !hasIndexedChunks &&
