@@ -882,3 +882,33 @@ it("commits a prepared plan after an unrelated foreign write", async () => {
     writer.close();
   }
 });
+
+it("keeps a cron session with recent activity even when its updatedAt is old", async () => {
+  const storePath = path.join(tempDirs.make("session-maintenance-activity-"), "agent.sqlite");
+  const options = { agentId: "main", path: storePath };
+  const now = Date.now();
+  const activeKey = "agent:main:cron:11111111-1111-4111-8111-111111111111";
+  const idleKey = "agent:main:cron:33333333-3333-4333-8333-333333333333";
+  runOpenClawAgentWriteTransaction((owner) => {
+    writeSessionEntry(owner, activeKey, {
+      sessionId: "active-cron",
+      updatedAt: now - 31 * DAY_MS,
+      sessionStartedAt: now - 60_000,
+      lastActivityAt: now - 30_000,
+    });
+    writeSessionEntry(owner, idleKey, { sessionId: "idle-cron", updatedAt: now - 31 * DAY_MS });
+  }, options);
+  const preservation = await prepareSessionMaintenancePreservation(storePath);
+  onTestFinished(preservation.dispose);
+  const plan = runOpenClawAgentWriteTransaction(
+    (database) =>
+      applySessionEntryMaintenance(database, {
+        preservation: preservation.capture,
+        archiveDirectory: path.join(path.dirname(storePath), "archives"),
+        maintenanceConfig: resolveMaintenanceConfigFromInput(),
+        storePath,
+      }),
+    options,
+  );
+  expect(plan.entryRemovals.map(({ sessionKey }) => sessionKey)).toEqual([idleKey]);
+});

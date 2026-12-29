@@ -226,7 +226,7 @@ export function pruneStaleEntries(
     if (shouldPreserveMaintenanceEntry({ key, entry, ...opts })) {
       continue;
     }
-    if (entry?.updatedAt != null && entry.updatedAt < cutoffMs) {
+    if (entry?.updatedAt != null && getSessionMaintenanceActivityAt(entry) < cutoffMs) {
       if (isSyntheticSessionMaintenanceKey(key)) {
         opts.onPruned?.({ key, entry });
         delete store[key];

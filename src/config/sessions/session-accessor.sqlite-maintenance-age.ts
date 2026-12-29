@@ -308,7 +308,7 @@ function nextEntryAgeAt(
   const activityAt = getSessionMaintenanceActivityAt(entry);
   let next = Infinity;
   for (const [timestamp, age] of [
-    [entry?.updatedAt ?? 0, maintenance.pruneAfterMs],
+    [activityAt, maintenance.pruneAfterMs],
     [activityAt, isDashboardKey(key) ? maintenance.archiveDashboardAfterMs : null],
     [activityAt, maintenance.preserveRecentMs],
   ]) {
