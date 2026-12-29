@@ -54,6 +54,7 @@ import type { AgentAttemptParams } from "./command/attempt-execution.types.js";
 import { FailoverError } from "./failover/error.js";
 import type { FailoverReason } from "./failover/signal.js";
 import {
+  authorizePendingAgentQuestionChannelAnswer,
   capturePendingChannelQuestion,
   claimPendingAgentQuestionAnswer,
 } from "./harness/gateway-question.js";
@@ -3940,6 +3941,14 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
           });
           expect(sent.payloads[0]?.text).toContain("Vanilla");
           expect(requesterReply).toBeTypeOf("function");
+          await expect(
+            authorizePendingAgentQuestionChannelAnswer({
+              cfg: {},
+              questionId: expectDefined(questionRequest?.id, "question id"),
+              sessionKey: childSessionKey,
+              caller: { channelId: "discord", accountId: "default", senderId: "user-1" },
+            }),
+          ).resolves.toBe(true);
         } else {
           expect(sendDurableMessageBatchCore).not.toHaveBeenCalled();
           expect(requesterReply).toBeUndefined();
@@ -3947,6 +3956,14 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
             claimPendingAgentQuestionAnswer({ sessionKey: childSessionKey, text: "Vanilla" }),
           ).resolves.toBe(false);
         }
+        await expect(
+          authorizePendingAgentQuestionChannelAnswer({
+            cfg: {},
+            questionId: expectDefined(questionRequest?.id, "question id"),
+            sessionKey: childSessionKey,
+            caller: { channelId: "discord", accountId: "default", senderId: "user-2" },
+          }),
+        ).resolves.toBe(false);
         const questionId = expectDefined(questionRequest?.questions[0]?.questionId, "question id");
         answerQuestion?.({
           status: "answered",
