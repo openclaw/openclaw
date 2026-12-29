@@ -17,7 +17,7 @@ import { contract } from "./contract.js";
 import { SavedMemoryImportInput } from "./memory-import-progress-contract.js";
 import { hasMemorySourceSelection } from "./memory-import-sources.js";
 import { id as recordId } from "./model.js";
-import { ClaimInput, requestId } from "./mutation-contract.js";
+import { ClaimInput, CorrectAgentInput, CorrectionRef, requestId } from "./mutation-contract.js";
 import { toolRequestId } from "./publication-request-id.js";
 import { createKnowledgeService } from "./service.js";
 import { PluginConfig, STORES_CONFIG_PATH } from "./stores-config.js";
@@ -26,6 +26,13 @@ import { leanToolResults, pluginCorrections, trackPluginCorrection } from "./too
 const claimTool = contract.operations.create_claim.tool.name;
 const claimToolInput = Type.Object(
   { ...ClaimInput.properties, requestId: Type.Optional(requestId) },
+  { additionalProperties: false },
+);
+const scribeCorrectionInput = Type.Object(
+  {
+    correctionRef: CorrectionRef,
+    ...Type.Pick(CorrectAgentInput, ["reason", "replacement", "requestId"]).properties,
+  },
   { additionalProperties: false },
 );
 const isMemoryScribe = (scope: unknown) => scope === "memory" || hasMemorySourceSelection(scope);
@@ -108,6 +115,9 @@ const entry = definePluginEntry({
           ) {
             const run = pluginCorrections(context.toolBindings);
             if (run) {
+              registered.parameters = scribeCorrectionInput;
+              registered.description =
+                "Copy correctionRef from one active knowledge_grep hit. Give a reason and a replacement with kind, body and evidence from the saved page. Include due_at only for commitments.";
               const execute = registered.execute;
               registered.execute = (callId, args, ...rest) => {
                 trackPluginCorrection(run, args);
@@ -117,6 +127,11 @@ const entry = definePluginEntry({
             registered.prepareArguments = (args) => {
               if (run) {
                 trackPluginCorrection(run, args);
+                if (!isRecord(args) || !args.correctionRef || args.id !== undefined) {
+                  throw new ToolArgumentValidationError(
+                    "Copy correctionRef from one current knowledge_grep hit. Omit id and expected fields. Keep the reason and replacement.",
+                  );
+                }
               }
               if (isRecord(args) && typeof args.id === "string" && !Check(recordId, args.id)) {
                 throw new ToolArgumentValidationError(
