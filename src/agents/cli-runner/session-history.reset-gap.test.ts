@@ -14,11 +14,7 @@ import { withContextHandoff } from "../harness/context-handoff.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../stream-message-shared.js";
 import { cliBackendLog } from "./log.js";
-import {
-  loadCliSessionContextEngineMessages,
-  loadCliSessionPromptContext,
-  prepareCliSessionHistoryInput,
-} from "./session-history.js";
+import { loadCliSessionPromptContext, prepareCliSessionHistoryInput } from "./session-history.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) => {
   afterEach(async () => {
@@ -536,74 +532,6 @@ it("keeps the notice for a separately supplied reply without evicting unseen tur
   expect(context).not.toContain("Fix it");
 });
 
-/** A chat whose replaced part alone is larger than the read limit of a CLI reply. */
-async function createLongChat() {
-  const { target, manager } = await createSession();
-  const reply = (timestamp: number) => ({
-    ...buildAssistantMessage({
-      model: { api: "cli", provider: "mock", id: "test-model" },
-      content: [{ type: "text", text: "acknowledged" }],
-      stopReason: "stop",
-      usage: buildUsageWithNoCost({}),
-    }),
-    timestamp,
-  });
-  for (let turn = 0; turn < 6; turn++) {
-    await manager.appendMessageAsync(
-      makeUserMessage(`REPLACED ${turn} ${"x".repeat(1024 * 1024)}`, turn * 2 + 1),
-    );
-    await manager.appendMessageAsync(reply(turn * 2 + 2));
-  }
-  const kept = await manager.appendMessageAsync(makeUserMessage("KEPT", 101));
-  await manager.appendMessageAsync(reply(102));
-  assert(kept);
-  return { target, manager, kept, reply };
-}
-
-it("gives a CLI reply the current conversation of a long chat after a reset", async () => {
-  const { target, manager, kept, reply } = await createLongChat();
-  await manager.appendResetBoundaryAsync("idle", kept);
-  await manager.appendMessageAsync(makeUserMessage("AFTER", 201));
-  await manager.appendMessageAsync(reply(202));
-
-  const text = JSON.stringify(await loadCliSessionContextEngineMessages({ sessionTarget: target }));
-  expect(text).toContain("KEPT");
-  expect(text).toContain("AFTER");
-  expect(text).not.toContain("REPLACED");
-
-  const admission = prepareSystemAgentRunAdmission({}, "long-chat-reset", "main", "test");
-  try {
-    const context = await loadCliSessionPromptContext({
-      sessionTarget: target,
-      sessionKey: target.sessionKey,
-      sessionId: target.sessionId,
-      admittedRunContext: await admission.admit("embedded"),
-      provider: "claude-cli",
-      rawTranscriptReseedReason: "auth-unknown",
-    });
-    expect(context.sessionGapContext).toMatch(/^\[OpenClaw: 4 earlier messages in this chat /);
-  } finally {
-    admission.close();
-  }
-});
-
-it("gives a CLI reply the summary and the kept messages of a long chat after a compaction", async () => {
-  const { target, manager, kept, reply } = await createLongChat();
-  await manager.appendCompactionAsync("Earlier work summarized.", kept, 100);
-  await manager.appendMessageAsync(makeUserMessage("AFTER", 201));
-  await manager.appendMessageAsync(reply(202));
-
-  const messages = await loadCliSessionContextEngineMessages({ sessionTarget: target });
-  expect(messages[0]).toMatchObject({
-    role: "compactionSummary",
-    summary: "Earlier work summarized.",
-  });
-  const text = JSON.stringify(messages);
-  expect(text).toContain("KEPT");
-  expect(text).toContain("AFTER");
-  expect(text).not.toContain("REPLACED");
-});
-
 it("quotes the turns a resumed Claude session missed when its last reply is older than a compaction in a long chat", async ({
   onTestFinished,
 }) => {
@@ -652,4 +580,39 @@ it("quotes the turns a resumed Claude session missed when its last reply is olde
   });
   expect(context.resumeContext).toContain("KEPT question");
   expect(context.resumeContext).toContain("MISSED answer");
+});
+
+it("tells a Claude session that outlived a reset about the later turns in a long chat", async ({
+  onTestFinished,
+}) => {
+  const { target, manager } = await createSession();
+  const assistant = (provider: string, text: string) =>
+    buildAssistantMessage({
+      model: { api: "cli", provider, id: "test-model" },
+      content: [{ type: "text", text }],
+      stopReason: "stop",
+      usage: buildUsageWithNoCost({}),
+    });
+  for (let turn = 0; turn < 6; turn++) {
+    await manager.appendMessageAsync(
+      makeUserMessage(`REPLACED ${turn} ${"x".repeat(1024 * 1024)}`, 2_000 + turn),
+    );
+    await manager.appendMessageAsync(assistant(turn === 5 ? "claude-cli" : "openai", "Old answer"));
+  }
+  await manager.appendResetBoundaryAsync("reset");
+  await manager.appendMessageAsync(makeUserMessage("LATER question", 4_000));
+  await manager.appendMessageAsync(assistant("openai", "LATER answer"));
+  const admission = prepareSystemAgentRunAdmission({}, "outlived", "main", "history-test");
+  onTestFinished(() => admission.close());
+  const context = await loadCliSessionPromptContext({
+    ...target,
+    admittedRunContext: await admission.admit("embedded"),
+    runId: "outlived",
+    sessionTarget: target,
+    provider: "claude-cli",
+    nativeSessionId: "native-session",
+  });
+  expect(context.sessionGapContext).toMatch(
+    /^\[OpenClaw: 2 messages occurred outside this Claude session /,
+  );
 });

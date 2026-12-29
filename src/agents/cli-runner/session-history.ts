@@ -352,11 +352,11 @@ function loadCliMemoryEntries(sessionManager: SessionManager, hooks = false): Se
   return structuredClone(selected);
 }
 
-async function loadCliSessionBranch({
-  sessionManager,
-  sessionTarget,
-  abortSignal,
-}: CliSessionHistoryParams): Promise<{ entries: SessionEntry[]; manager?: SessionManager }> {
+async function loadCliSessionBranch(
+  { sessionManager, sessionTarget, abortSignal }: CliSessionHistoryParams,
+  /** False when a resumed CLI session last stood before the newest reset. */
+  resumesInResetWindow?: (branch: SessionEntry[]) => boolean,
+): Promise<{ entries: SessionEntry[]; manager?: SessionManager }> {
   abortSignal?.throwIfAborted();
   if (sessionManager) {
     return { entries: loadCliMemoryEntries(sessionManager) };
@@ -376,22 +376,39 @@ async function loadCliSessionBranch({
   }
   await waitForSessionTranscriptProjection(sessionTarget, abortSignal);
   try {
-    // A chat too long for the limits is read without the messages before its newest reset. A
-    // compaction leaves them in: a resumed CLI session can still stand before it.
-    const options = {
-      signal: abortSignal,
-      maxBytes: MAX_CLI_SESSION_HISTORY_BYTES,
-      maxEvents: MAX_CLI_SESSION_HISTORY_EVENTS,
-      omitReplacedMessages: "reset" as const,
-      onTruncated: () =>
-        cliBackendLog.warn(
-          `cli session history truncated to bounded active context: ${sessionTarget.sessionId}`,
-        ),
+    let truncated = false;
+    const open = (omitReplacedMessages?: "reset") => {
+      const options = {
+        signal: abortSignal,
+        maxBytes: MAX_CLI_SESSION_HISTORY_BYTES,
+        maxEvents: MAX_CLI_SESSION_HISTORY_EVENTS,
+        omitReplacedMessages,
+        onTruncated: () => {
+          if (!truncated) {
+            cliBackendLog.warn(
+              `cli session history truncated to bounded active context: ${sessionTarget.sessionId}`,
+            );
+          }
+          truncated = true;
+        },
+      };
+      return withSessionTranscriptHydrationCaller("cli-context", () =>
+        SessionManager.openBoundedAsync(sessionTarget, options),
+      );
     };
-    const manager = await withSessionTranscriptHydrationCaller("cli-context", () =>
-      SessionManager.openBoundedAsync(sessionTarget, options),
+    // A chat too long for the limits, whose newest boundary is a reset, is read without the
+    // messages before it. A compaction leaves them in: a resumed CLI session can stand before it.
+    const manager = await open("reset");
+    const branch = manager.getBranch();
+    const boundary = branch.findLast(
+      (entry) => entry.type === "reset" || entry.type === "compaction",
     );
-    return { entries: manager.getBranch(), manager };
+    if (truncated && boundary?.type === "reset" && resumesInResetWindow?.(branch) === false) {
+      // The session outlived the reset, so its position is in the part left out: read as before.
+      const full = await open();
+      return { entries: full.getBranch(), manager: full };
+    }
+    return { entries: branch, manager };
   } catch (error) {
     if (
       error instanceof SessionTranscriptStorageUnavailableError &&
@@ -954,7 +971,21 @@ export async function loadCliSessionPromptContext(
     }
   }
   assertActive?.();
-  const { entries, manager } = await loadCliSessionBranch(params);
+  const cursorId = params.cliSessionBinding?.transcriptCursor?.entryId;
+  const { entries, manager } = await loadCliSessionBranch(
+    params,
+    params.nativeSessionId || params.cliSessionBinding
+      ? (branch) => {
+          const start = resolveResetWindowStart(branch);
+          return (
+            (!cursorId || branch.findIndex((entry) => entry.id === cursorId) >= start) &&
+            classifyCliReplies(branch, params.provider).some(
+              (reply) => reply.kind === "ordinary" && reply.index >= start,
+            )
+          );
+        }
+      : undefined,
+  );
   // The reply being prepared may not be in the transcript until the run is admitted.
   const currentTurn = await params.userTurnTranscriptRecorder?.resolveMessage();
   assertActive?.();
