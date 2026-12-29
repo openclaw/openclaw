@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  CHAT_BESIDE_PANEL_MIN_WIDTH,
   NAVIGATION_AUTO_COLLAPSE_IDLE,
   NAVIGATION_OPENED_BY_USER,
   nextNavigationAutoCollapse,
@@ -54,18 +53,17 @@ describe("nextNavigationAutoCollapse", () => {
     ]);
   });
 
-  it("lets a chat beside a panel keep its sidebar until the narrower limit", () => {
-    const beside = CHAT_BESIDE_PANEL_MIN_WIDTH;
-    expect(
-      nextNavigationAutoCollapse(NAVIGATION_AUTO_COLLAPSE_IDLE, beside, false, beside),
-    ).toEqual(NAVIGATION_AUTO_COLLAPSE_IDLE);
-    expect(
-      nextNavigationAutoCollapse(NAVIGATION_AUTO_COLLAPSE_IDLE, beside - 1, false, beside)
-        .collapsed,
-    ).toBe(true);
-    expect(nextNavigationAutoCollapse(collapsed, beside + 31, false, beside).collapsed).toBe(true);
-    expect(nextNavigationAutoCollapse(collapsed, beside + 32, false, beside)).toEqual(
+  it("keeps both the shell and chat requirements when a panel is open", () => {
+    expect(nextNavigationAutoCollapse(collapsed, 570, false, 540)).toEqual(collapsed);
+    expect(nextNavigationAutoCollapse(NAVIGATION_AUTO_COLLAPSE_IDLE, 600, false, 399).collapsed).toBe(
+      true,
+    );
+    expect(nextNavigationAutoCollapse(collapsed, 632, false, 431)).toEqual(collapsed);
+    expect(nextNavigationAutoCollapse(collapsed, 632, false, 432)).toEqual(
       NAVIGATION_AUTO_COLLAPSE_IDLE,
+    );
+    expect(nextNavigationAutoCollapse(NAVIGATION_OPENED_BY_USER, 700, false, 100)).toEqual(
+      NAVIGATION_OPENED_BY_USER,
     );
   });
 
