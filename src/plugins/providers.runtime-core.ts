@@ -274,6 +274,7 @@ export function createProviderRegistryResolver(dependencies: {
         env: params.env,
         workspaceDir: params.workspaceDir,
         applyAutoEnable: params.applyAutoEnable ?? true,
+        scopedAllowlist: !params.config?.plugins?.allow?.length,
         discovery: snapshot.discovery,
         manifestRegistry: snapshot.manifestRegistry,
         onlyPluginIds,
@@ -658,6 +659,7 @@ export function createProviderRegistryResolver(dependencies: {
             }) ?? {},
           env: inputs.env,
           manifestRegistry: snapshot.manifestRegistry,
+          scopedAllowlist: !params.config?.plugins?.allow?.length,
           assertCurrent,
         });
         assertCurrent();

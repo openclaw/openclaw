@@ -107,6 +107,7 @@ export async function dispatchSessionsSendFollowup(
     ownChild: boolean;
     persistentChildAccess?: boolean;
     nativeChild: boolean;
+    nativePeer?: boolean;
     requesterSessionKey: string;
     requesterAgentId: string;
     requesterTurnRunId?: string;
@@ -136,7 +137,7 @@ export async function dispatchSessionsSendFollowup(
   const registryTurn = startsChildTurn ? requesterTurn : undefined;
   const { agentId, canonicalKey: sessionKey } = params.sessionStoreTarget;
   const peer =
-    !options.ownChild &&
+    options.nativePeer &&
     options.requesterSession &&
     options.requesterTurnRunId &&
     (options.requesterAgentId !== agentId || options.requesterSessionKey !== sessionKey) &&
@@ -148,10 +149,9 @@ export async function dispatchSessionsSendFollowup(
   let restriction: SessionSendLaunchRestriction | undefined;
   if (
     !("ok" in active) &&
-    options.nativeChild &&
     !params.targetSessionEntry?.swarmCollector &&
     params.cfg.agents?.defaults?.subagents?.maxLaunchesPerTask !== undefined &&
-    (options.ownChild || peer)
+    ((options.ownChild && options.nativeChild) || peer)
   ) {
     const sender =
       options.requesterSession ?? (sameRequester ? replyContext.requesterSession : undefined);

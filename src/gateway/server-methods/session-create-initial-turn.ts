@@ -68,6 +68,7 @@ export async function dispatchSessionCreateInitialTurn(
       >;
     };
     session: Pick<CreatedGatewaySession, "key" | "agentId" | "isNew">;
+    resolvedWorktreeBase?: string;
     initialTurn: NonNullable<ReturnType<typeof resolveSessionCreateInitialTurn>>;
     request: Pick<SessionsCreateParams, "timeoutMs" | "mentions">;
     runId: string;
@@ -111,6 +112,7 @@ export async function dispatchSessionCreateInitialTurn(
     {
       ...options,
       client: opening.client,
+      resolvedWorktreeBase: session.isNew ? params.resolvedWorktreeBase : undefined,
       params: {
         sessionKey: session.key,
         agentId: session.agentId,

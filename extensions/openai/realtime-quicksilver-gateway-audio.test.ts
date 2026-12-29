@@ -40,6 +40,7 @@ it.each(["direct", "webrtc"] as const)(
     try {
       bridge.sendAudio(Buffer.alloc(160, 0x80));
       await bridge.connect();
+      expect(bridge.pacesInputAudio).toBe(true);
       const captured = input[0]!;
       expect(captured).toBeDefined();
       expect(captured.length).toBeGreaterThanOrEqual(transport === "direct" ? 960 : 801);

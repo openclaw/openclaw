@@ -28,7 +28,11 @@ import {
   readWorktreeCleanupState,
 } from "./registry-read.js";
 import { worktreeGcRevision } from "./registry-read.kernel.js";
-import { workspaceGcProtection, worktreeCleanupProtection } from "./registry-retirement.js";
+import {
+  rejectedWorkspaceCheckpointDeferral,
+  workspaceGcProtection,
+  worktreeCleanupProtection,
+} from "./registry-retirement.js";
 import { worktreeForegroundSweep } from "./run-end-lifecycle.js";
 import { worktreeRunLeaseScope } from "./run-lease-owner.js";
 import type { ManagedWorktreeRecord } from "./types.js";
@@ -284,7 +288,9 @@ export function createWorktreeCapacityOwner({
           }
         } catch (error) {
           guard.commitGuard?.();
-          const refusal = workspaceGcProtection(error);
+          const refusal: ReturnType<typeof workspaceGcProtection> =
+            workspaceGcProtection(error) ??
+            (await rejectedWorkspaceCheckpointDeferral(error, "gc-report"));
           if (refusal) {
             progress.protect("limits", record.id, refusal.reason, refusal.detail);
           } else {

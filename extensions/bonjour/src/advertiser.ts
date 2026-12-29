@@ -69,9 +69,6 @@ type GatewayBonjourAdvertiseOpts = {
   minimal?: boolean;
 };
 
-const CIAO_SELF_PROBE_RETRY_FRAGMENT =
-  "failed probing with reason: Error: Can't probe for a service which is announced already.";
-
 const CIAO_MDNS_SOCKET_ERROR_FRAGMENT = "Encountered MDNS socket error on socket";
 const CIAO_ENODEV_SOCKET_ERROR_FRAGMENT = "send ENODEV";
 
@@ -155,11 +152,6 @@ function serviceSummary(label: string, svc: CiaoService): string {
 function createCiaoLogger(logger: Pick<PluginLogger, "info" | "warn" | "error">): CiaoLogger {
   return {
     log(...args) {
-      if (
-        args.some((arg) => typeof arg === "string" && arg.includes(CIAO_SELF_PROBE_RETRY_FRAGMENT))
-      ) {
-        return;
-      }
       logger.info(`bonjour: ${format(...args)}`);
     },
     warn(...args) {
@@ -342,11 +334,14 @@ export async function startGatewayBonjourAdvertiser(
         `bonjour: gateway hostname conflict resolved; newHostname=${JSON.stringify(nextHostname)}`,
       );
     });
+    let stopPromise: Promise<void> | null = null;
     try {
       void gateway
         .advertise()
         .then(() => {
-          logger.info(`bonjour: advertised ${serviceSummary("gateway", gateway)}`);
+          if (!stopPromise) {
+            logger.info(`bonjour: advertised ${serviceSummary("gateway", gateway)}`);
+          }
         })
         .catch((err: unknown) => {
           handleAdvertiseFailure("gateway", gateway, err, "failed");
@@ -354,7 +349,6 @@ export async function startGatewayBonjourAdvertiser(
     } catch (err) {
       handleAdvertiseFailure("gateway", gateway, err, "threw");
     }
-    let stopPromise: Promise<void> | null = null;
 
     return {
       stop: () => {

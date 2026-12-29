@@ -70,7 +70,7 @@ Otherwise the Gateway can keep running after the wrapper is killed.
 | `--allow-unconfigured`     | off                            | Start without `gateway.mode=local`. Does not change the config.                                                                               |
 | `--dev`                    | off                            | Create a dev config and workspace if missing.                                                                                                 |
 | `--reset`                  | off                            | Delete dev config, credentials, sessions, and workspace. Requires `--dev`. Not repeated when this Gateway restarts after an update.           |
-| `--force`                  | off                            | Kill whatever is using the port first. A non-interactive shell refuses to kill a running Gateway; use `--dev` or another `--profile` instead. |
+| `--force`                  | off                            | Kill other programs on the port first. A non-interactive shell refuses to kill a running Gateway; use `--dev` or another `--profile` instead. |
 | `--ambient-channels`       | off                            | Set up channels from environment variables. Without it, each channel needs a `channels.<id>` config block. Not saved by service installation. |
 | `--verbose`                | off                            | Print more logs.                                                                                                                              |
 | `--cli-backend-logs`       | off                            | Print only CLI backend logs.                                                                                                                  |
@@ -81,6 +81,21 @@ Otherwise the Gateway can keep running after the wrapper is killed.
 
 `--dev-ambient-channels` and `--claude-cli-logs` are deprecated aliases for
 `--ambient-channels` and `--cli-backend-logs`.
+
+`--force` does not replace a Gateway that already uses the same state directory.
+Startup exits with code `78`, and the first Gateway keeps running. In an interactive
+terminal, `--force` does stop a Gateway on the target port if it uses a different
+state directory.
+
+To replace a running Gateway, run `openclaw gateway restart` with the same profile,
+state directory, and config file. Repeat the `--profile` option and any `OPENCLAW_`
+environment variables you started that Gateway with. If it uses a custom state
+directory, `--profile` alone can restart a different Gateway.
+
+If you started the Gateway with `openclaw --dev gateway`, it uses the `dev` profile.
+Restart it with `openclaw --dev gateway restart`. If you started it with
+`openclaw gateway --dev`, run `openclaw gateway restart`, because `--dev` after
+`gateway` does not select a profile.
 
 For `--bind custom`, set `gateway.customBindHost` to an IPv4 address. Unless it is
 `0.0.0.0`, the Gateway also needs `127.0.0.1` on the same port and fails to start

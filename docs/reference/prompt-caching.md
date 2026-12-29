@@ -45,7 +45,7 @@ New sessions on the same agent, OpenAI route, and credential can reuse the syste
 
 ## Warm compaction requests
 
-Automatic compaction sends its summary request as the session's next normal request, so it reads the cached history. On routes without caching it costs ordinary input. Manual `/compact` and overflow recovery send a separate request. See [Compaction](/concepts/compaction#when-compaction-runs).
+Automatic compaction sends its summary request as the session's next normal request, so it reads the cached history. On routes without caching it costs ordinary input. Manual `/compact` and overflow recovery use a background summary when there is one that fits the current settings. Without one, `/compact` can read the cached history while the cache is warm, if the last prompt was at least 50,000 tokens and the route supports [keep-warm](#idle-keep-warm). In all other cases, and for `/compact` with focus text, OpenClaw sends the history in a separate request. See [Compaction](/concepts/compaction#when-compaction-runs).
 
 ## Idle keep-warm
 

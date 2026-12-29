@@ -80,7 +80,7 @@ Surfaces may set `--skeleton-base` to fit their background. Everything else is s
 | `prefers-reduced-motion` | Static block, highlight parked offscreen | The element's static text |
 | `forced-colors`          | Static block, highlight parked offscreen | The element's static text |
 
-Both animate compositor or paint properties only: `transform` for `.skeleton::after`, `background-position` for `.text-shimmer`. Apply `.text-shimmer` conditionally from the state that means work is active.
+Both animate `transform` only, so the browser can move them without repainting the text. Apply `.text-shimmer` conditionally from the state that means work is active, and render `<ShimmerLight>` (`components/solid/shimmer-light.tsx`) with the same text inside it. The class alone shows static muted text.
 
 ---
 
@@ -89,7 +89,7 @@ Both animate compositor or paint properties only: `transform` for `.skeleton::af
 | Name                   | File              | Duration                            | Purpose                                                                                          |
 | ---------------------- | ----------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------ |
 | `shimmer`              | `base.css`        | `--skeleton-duration`, infinite     | `.skeleton::after` transform; compositor-only, locked by `ui/src/styles/shimmer.browser.test.ts` |
-| `text-shimmer`         | `base.css`        | `--text-shimmer-duration`, infinite | `.text-shimmer` background-position sweep on a text-clipped gradient                             |
+| `text-shimmer`         | `base.css`        | `--text-shimmer-duration`, infinite | `.shimmer-light` transform: a lit copy of the text shown through a moving mask                   |
 | Composer border/shadow | `chat/layout.css` | 100ms (`--duration-fast`)           | Focus ring on input area                                                                         |
 | Workboard card glass   | `workboard.css`   | —                                   | Static (no animation)                                                                            |
 | Dreams diary reveal    | `dreams.css`      | 1.4s, cubic-bezier                  | Entry reveal keyframe with blur-to-clear effect                                                  |

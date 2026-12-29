@@ -1,6 +1,8 @@
+import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { PreparedSessionRun } from "../../../gateway/in-process-session-run.js";
 import type { AgentRunRequest } from "../../../gateway/server-methods/agent-request-types.js";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
+import type { SessionDeliveryRequesterBinding } from "../../../infra/session-delivery-queue.records.js";
 import type { SessionControllerInput } from "../../../sessions/session-controller.contracts.js";
 import type { UserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.types.js";
 import type { SubagentCompletion } from "../../../shared/subagent-completion.js";
@@ -45,8 +47,14 @@ type SubagentAnnounceDispatchPhaseResult = {
   error?: string;
 };
 
+export type PreparedAnnounceRequester = {
+  binding: SessionDeliveryRequesterBinding;
+  entry: SessionEntry;
+};
+
 export type SubagentAnnounceDirectParams = {
   launchOrigin?: import("../../../config/sessions/types.js").SubagentLaunchOrigin;
+  preparedRequester?: PreparedAnnounceRequester;
   requesterSessionKey: string;
   requesterAgentId?: string;
   requesterCwd?: string;

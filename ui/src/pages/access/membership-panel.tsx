@@ -26,7 +26,7 @@ import { AccessList, AddressStatus } from "./access-list.tsx";
 import type { AccessParams } from "./access-location.ts";
 import { devicesOf, membersOf, nodesOf, type AccessModel } from "./access-model.ts";
 import { accessParent } from "./access-params.ts";
-import { PageLink } from "./access-parts.tsx";
+import { CheckRunningLink, PageLink } from "./access-parts.tsx";
 import { roleText } from "./access-text.ts";
 import type { DeviceReview, PendingDevice } from "./device-request.ts";
 import type { CreatedInvite } from "./invites.ts";
@@ -173,6 +173,7 @@ export function MembershipPanel(props: {
   );
   const [error, setError] = createSignal<PeopleError>();
   const [notice, setNotice] = createSignal("");
+  const [checkRunning, setCheckRunning] = createSignal(false);
   const [computerDialog, setComputerDialog] = createSignal<string>();
   let active = false;
   let disposed = false;
@@ -330,7 +331,12 @@ export function MembershipPanel(props: {
       }
       void run(
         () => changeMembership(gateway, snapshot, { action: "setRecoveryKey", recoveryKey }),
-        { done: () => setNotice(roleText("kitRegistered")) },
+        {
+          done: () => {
+            setCheckRunning(false);
+            setNotice(roleText("kitRegistered"));
+          },
+        },
       );
     };
     stopKit = openMemberKit(snapshot, onRegistration);
@@ -408,7 +414,7 @@ export function MembershipPanel(props: {
       props.host.navigate(params, options);
     },
     run,
-    apply: (change, { notice: message, leaveTo }) => {
+    apply: (change, { notice: message, checkRunning: mayRun = false, leaveTo }) => {
       const from = explicit();
       void run((gateway, inventory) => changeMembership(gateway, inventory, change), {
         approval: change.action === "approve",
@@ -420,6 +426,7 @@ export function MembershipPanel(props: {
             setCreated(undefined);
           }
           setNotice(message);
+          setCheckRunning(mayRun);
         },
       });
     },
@@ -470,6 +477,10 @@ export function MembershipPanel(props: {
               ref={(element) => (outcome = element)}
             >
               {notice()}
+              <Show when={checkRunning()}>
+                {" "}
+                <CheckRunningLink />
+              </Show>
             </p>
           </Show>
         </div>

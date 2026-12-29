@@ -273,6 +273,7 @@ export function prepareSessionWorkspace(params: {
   const preparation = prepareSessionWorkspaceForRun({
     ...session,
     entry,
+    resolvedWorktreeBase: admission.resolvedWorktreeBase,
     runId: clientRunId,
     context,
     signal,
@@ -437,6 +438,7 @@ function retainSetupIntent(
 
 export async function prepareSessionWorkspaceForRun(params: {
   entry: InternalSessionEntry;
+  resolvedWorktreeBase?: string;
   cfg: OpenClawConfig;
   agentId: string;
   runId: string;
@@ -713,6 +715,11 @@ export async function prepareSessionWorkspaceForRun(params: {
         name: pending.name,
         baseRef: pending.baseRef,
         checkoutCommit: pending.baseCommit,
+        checkoutFromRef:
+          pending.baseRef !== undefined &&
+          (acceptedBase !== undefined ||
+            (pending.baseCommit !== undefined &&
+              pending.baseCommit === params.resolvedWorktreeBase)),
         label: resolveExplicitSessionName(saved),
         runSetupScript:
           setup && repository && setup.allows(worktreeTarget)

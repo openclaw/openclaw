@@ -266,6 +266,16 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     expect(client.needsReachabilityReconnect).toBe(true);
   });
 
+  it("treats an immediate reconnect as a fresh opening that can go stale", async () => {
+    const client = createClient();
+    await connect(client);
+    client.reconnectNow("wake");
+    await vi.advanceTimersByTimeAsync(7_999);
+    expect(client.needsReachabilityReconnect).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(client.needsReachabilityReconnect).toBe(true);
+  });
+
   it("retires a silent connection and schedules reconnect without a native close event", async () => {
     const onClose = vi.fn();
     const onReconnectScheduled = vi.fn();
