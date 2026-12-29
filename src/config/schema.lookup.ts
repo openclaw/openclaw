@@ -171,24 +171,27 @@ function listReferencedLookupChildren(
   if (isBlockedObjectKey(segment)) {
     return [];
   }
-  const variantReader = createLookupVariantReader(root);
+  const readVariant = createLookupVariantReader(root);
   const declared = new Set<JsonSchemaObject>();
   const catchAlls = new Set<JsonSchemaObject>();
-  const visit = (node: JsonSchemaObject): void => {
+  let isReferenced = false;
+  let isDeclaredByRef = false;
+  const visit = (node: JsonSchemaObject, isBehindRef: boolean): void => {
     const child = resolveDeclaredLookupChild(node, segment);
     if (child === null) {
       return;
     }
     if (child) {
       declared.add(child);
+      isDeclaredByRef ||= isBehindRef;
     }
     for (const key of LOOKUP_SCHEMA_COMPOSITION_KEYS) {
       const variants: unknown = node[key];
       for (const variant of Array.isArray(variants) ? variants : []) {
         const variantNode = asSchemaObject(variant);
-        const variantSchema = variantNode && variantReader.read(variantNode);
+        const variantSchema = variantNode && readVariant(variantNode);
         if (variantSchema) {
-          visit(variantSchema);
+          visit(variantSchema, isBehindRef || variantSchema !== variantNode);
         }
       }
     }
@@ -196,17 +199,18 @@ function listReferencedLookupChildren(
     if (catchAll) {
       catchAlls.add(catchAll);
     }
+    isReferenced ||= isBehindRef && Boolean(child || catchAll);
   };
-  visit(schema);
+  visit(schema, false);
 
   const direct = resolveLookupChildSchema(schema, segment);
-  if (!variantReader.followedRef()) {
-    return direct ? [direct] : [];
-  }
   const first = direct ? [direct] : [];
-  return direct && declared.has(direct)
-    ? [...new Set([...first, ...declared, ...catchAlls])]
-    : [...new Set([...declared, ...first, ...catchAlls])];
+  if (!isReferenced) {
+    return first;
+  }
+  return isDeclaredByRef && direct && !declared.has(direct)
+    ? [...new Set([...declared, ...first, ...catchAlls])]
+    : [...new Set([...first, ...declared, ...catchAlls])];
 }
 
 function resolveReferencedLookupSchema(
@@ -620,7 +624,7 @@ function buildLookupChildren(
       path: childPath,
       type: childSchema.type,
       required: isRequired,
-      hasChildren: schemaHasChildren(childSchema, createLookupVariantReader(root).read),
+      hasChildren: schemaHasChildren(childSchema, createLookupVariantReader(root)),
       reloadKind: reloadMetadata?.kind,
       hint: resolvedHint?.hint,
       hintPath: resolvedHint?.path,

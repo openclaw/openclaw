@@ -101,7 +101,7 @@ const schemaValueKeywords = new Set([
   "unevaluatedItems",
   "unevaluatedProperties",
 ]);
-const schemaResourceKeywords = new Set([
+export const schemaResourceKeywords: ReadonlySet<string> = new Set([
   "$anchor",
   "$defs",
   "$dynamicAnchor",

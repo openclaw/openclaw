@@ -1,6 +1,7 @@
 import {
   mapJsonSchema,
   parseLocalSchemaRefPointer,
+  schemaResourceKeywords,
 } from "@openclaw/normalization-core/json-schema";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { schemaAnnotationsOnly } from "../shared/json-schema-literals.js";
@@ -10,7 +11,6 @@ import {
   isExtensionRootRef,
 } from "./schema.shared.js";
 
-const REF_CONTAINER_KEYS = new Set(["$ref", "$schema", "$defs", "definitions"]);
 const MAX_EXPANSION_DEPTH = 5;
 const MAX_REF_CHAIN = 32;
 const MAX_EXPANDED_BYTES = 256 * 1024;
@@ -59,7 +59,7 @@ function readBareRef(
   }
   const annotations = schemaAnnotationsOnly(schema);
   return Object.keys(schema).every(
-    (key) => REF_CONTAINER_KEYS.has(key) || Object.hasOwn(annotations, key),
+    (key) => key === "$ref" || schemaResourceKeywords.has(key) || Object.hasOwn(annotations, key),
   )
     ? { ref: schema.$ref, annotations }
     : null;
@@ -126,18 +126,15 @@ export function followLookupRef(
 
 export function createLookupVariantReader(root: JsonSchemaObject) {
   const searched = new Set<unknown>();
-  return {
-    followedRef: () => searched.size > 0,
-    read: (variant: JsonSchemaObject): JsonSchemaObject | null => {
-      const target = followLookupRef(variant, root);
-      if (target !== variant) {
-        if (searched.has(variant.$ref)) {
-          return null;
-        }
-        searched.add(variant.$ref);
+  return (variant: JsonSchemaObject): JsonSchemaObject | null => {
+    const target = followLookupRef(variant, root);
+    if (target !== variant) {
+      if (searched.has(variant.$ref)) {
+        return null;
       }
-      return target;
-    },
+      searched.add(variant.$ref);
+    }
+    return target;
   };
 }
 

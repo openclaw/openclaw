@@ -132,7 +132,7 @@ describe("config schema lookup through plugin references", () => {
       $ref: "#/definitions/root",
       definitions: {
         root: { type: "object", properties: { mode: { $ref: "#/definitions/alias" } } },
-        alias: { $ref: "#/definitions/mode", description: "Alias text" },
+        alias: { $ref: "#/definitions/mode", $id: "#alias", description: "Alias text" },
         mode: { type: "string", enum: ["a", "b"], description: "Target text" },
       },
     };
@@ -446,13 +446,22 @@ describe("config schema lookup through plugin references", () => {
   );
 
   it.each(["allOf", "anyOf", "oneOf"])(
-    "keeps the first matching %s branch when an alias never reaches a schema",
+    "keeps the first matching %s branch when an alias adds nothing for the field",
     (keyword) => {
+      const entry = { type: "object", properties: { port: { type: "boolean" } } };
       const deadEnds = {
         cycle: { $ref: "#/$defs/cycle" },
         missing: { $ref: "#/$defs/nowhere" },
         remote: { $ref: "https://example.test/schema", description: "Remote" },
         encoded: { $ref: "#%2F$defs%2Fcycle" },
+        nested: { $id: "nested", $anchor: "nested", $ref: "#/$defs/entry", description: "Nested" },
+      };
+      const definitions = {
+        ...deadEnds,
+        nestedChain: { $ref: "#/$defs/nested" },
+        nestedLimit: { $id: "nested", $ref: "#/$defs/entry", minProperties: 1 },
+        empty: {},
+        unrelated: { type: "object", properties: { host: text } },
       };
       const branches = [
         { type: "object", additionalProperties: text },
@@ -461,16 +470,44 @@ describe("config schema lookup through plugin references", () => {
       const schema = {
         type: "object",
         properties: Object.fromEntries(
-          Object.keys(deadEnds).map((name) => [
-            name,
-            { [keyword]: [...branches, { $ref: `#/$defs/${name}`, title: "Alias" }] },
-          ]),
+          Object.keys(definitions).flatMap((name) => {
+            const alias = { $ref: `#/$defs/${name}`, title: "Alias" };
+            return [
+              [name, { [keyword]: [...branches, alias] }],
+              [`${name}Alias`, alias],
+            ];
+          }),
         ),
-        $defs: deadEnds,
+        $defs: { ...definitions, entry },
       };
-      for (const name of Object.keys(deadEnds)) {
+      for (const name of Object.keys(definitions)) {
         expect(lookupProbe(schema, `${name}.port`)?.schema).toEqual(text);
+        expect(lookupProbe(schema, `${name}.port.value`)).toBeNull();
       }
+      for (const name of [...Object.keys(deadEnds), "nestedChain"]) {
+        expect(lookupProbe(schema, `${name}Alias`)?.schema).toEqual({ title: "Alias" });
+      }
+    },
+  );
+
+  it.each(["allOf", "anyOf", "oneOf"])(
+    "puts declared fields before a %s catch-all only if a reference declares the field",
+    (keyword) => {
+      const catchAll = { type: "object", additionalProperties: text };
+      const port = { type: "object", properties: { value: { type: "integer" } } };
+      const declared = { type: "object", properties: { port } };
+      const schema = {
+        type: "object",
+        properties: {
+          open: { [keyword]: [catchAll, declared, { $ref: "#/$defs/open" }] },
+          declared: { [keyword]: [catchAll, { $ref: "#/$defs/declared" }] },
+        },
+        $defs: { open: { type: "object", additionalProperties: { type: "boolean" } }, declared },
+      };
+      expect(lookupProbe(schema, "open.port")?.schema).toEqual(text);
+      expect(lookupProbe(schema, "open.port.value")?.schema).toEqual(port.properties.value);
+      expect(lookupProbe(schema, "declared.port")?.children).toMatchObject([{ key: "value" }]);
+      expect(lookupProbe(schema, "declared.other")?.schema).toEqual(text);
     },
   );
 
