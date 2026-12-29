@@ -26,6 +26,7 @@ import {
   classifyFailoverReasonFromCode,
   failoverReasonFromClassification,
   inferSignalStatus,
+  isOpenRouterDataPolicyRefusal,
   isRefusedProviderRoute,
   isClaudeCliAuthError,
   isExactUnknownNoDetailsError,
@@ -303,7 +304,11 @@ export function classifyFailoverSignalCore(
       : undefined;
   const providerHookStatus =
     explicitStatus ??
-    (signal.provider && (inferredStatus === 401 || inferredStatus === 403 || inferredStatus === 429)
+    (signal.provider &&
+    (inferredStatus === 401 ||
+      inferredStatus === 403 ||
+      inferredStatus === 429 ||
+      (inferredStatus === 404 && isOpenRouterDataPolicyRefusal(signal.provider, signal.message)))
       ? inferredStatus
       : undefined);
   const hasProviderHookSignal = Boolean(

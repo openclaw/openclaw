@@ -29,3 +29,33 @@ describe("prepared provider HTTP 429 precedence", () => {
     },
   );
 });
+
+it("preserves only an explicit OpenRouter endpoint data policy verdict on 404", () => {
+  const refusal = "No endpoints found matching your data policy (Free model publication).";
+  const classify = (
+    provider: string,
+    message: string,
+    reason?: "route_unavailable" | "timeout",
+    status?: number,
+  ) => {
+    const classifyFailoverReason = vi.fn(() => reason);
+    const result = classifyFailoverSignal(
+      { provider, status, message },
+      { providerPlugin: { id: provider, classifyFailoverReason } },
+    );
+    if (message === `404 ${refusal}`) {
+      expect(classifyFailoverReason).toHaveBeenCalledWith(expect.objectContaining({ status: 404 }));
+    }
+    return result;
+  };
+  const blocked = { kind: "reason", reason: "route_unavailable" };
+  const missing = { kind: "reason", reason: "model_not_found" };
+  expect(classify("openrouter", refusal, "route_unavailable", 404)).toEqual(blocked);
+  expect(classify("openrouter", `404 ${refusal}`, "route_unavailable")).toEqual(blocked);
+  expect(classify("openrouter", refusal, undefined, 404)).toEqual(missing);
+  expect(classify("openrouter", refusal, "timeout", 404)).toEqual(missing);
+  expect(classify("other", refusal, "route_unavailable", 404)).toEqual(missing);
+  expect(classify("openrouter", "No endpoints found for x", "route_unavailable", 404)).toEqual(
+    missing,
+  );
+});

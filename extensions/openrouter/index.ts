@@ -494,6 +494,13 @@ export default defineSingleProviderPluginEntry({
         ) {
           return "billing";
         }
+        // Privacy settings can exclude every endpoint for an existing model.
+        if (
+          (status === undefined || status === 404) &&
+          /\bno endpoints found matching your data policy\b/i.test(errorMessage)
+        ) {
+          return "route_unavailable";
+        }
         return /provider returned error/i.test(errorMessage) ? "timeout" : undefined;
       },
       buildReplayPolicy: ({ modelId }) => ({
