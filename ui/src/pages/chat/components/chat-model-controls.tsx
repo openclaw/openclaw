@@ -661,7 +661,6 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         onThinkingSelect: async (next, targetSessionKey) =>
           props.onThinkingSelect?.(next, targetSessionKey),
         reserved: !hasResolvableModel && !showPendingSessionEffort,
-        keepReservedSlot: catalogState.status === "error",
       },
     };
   });
