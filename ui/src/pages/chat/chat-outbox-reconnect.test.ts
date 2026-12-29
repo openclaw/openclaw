@@ -1806,8 +1806,8 @@ it.each(["idle", "active"] as const)(
   },
 );
 
-it.each(["reload", "failed save"] as const)(
-  "keeps stopped follow-ups paused through %s until Resume",
+it.each(["reload", "failed save", "failed Resume"] as const)(
+  "preserves Stop and explicit Resume through %s",
   async (scenario) => {
     const attachment = createStagedAttachment("paused-attachment");
     const requestHandlers = {
@@ -1866,7 +1866,32 @@ it.each(["reload", "failed save"] as const)(
       "waiting-idle",
       "held",
     ]);
+    const resumeSave =
+      scenario === "failed Resume"
+        ? vi.spyOn(sessionStorage, "setItem").mockImplementation(() => {
+            throw new DOMException("Storage full", "QuotaExceededError");
+          })
+        : undefined;
+    if (resumeSave) {
+      expect(listStoredChatOutboxes(host)[0]?.queue.map((item) => item.sendPaused)).toEqual([
+        true,
+        true,
+        true,
+      ]);
+    }
     resumeChatQueue(host);
+    if (resumeSave) {
+      expect(parkedChatQueueRows(host)).toBeUndefined();
+      await flushChatQueueForEvent(host);
+      expect(requestCalls(host.request, "chat.send")).toEqual([]);
+      expect(listStoredChatOutboxes(host)[0]?.queue.map((item) => item.sendPaused)).toEqual([
+        true,
+        true,
+        true,
+      ]);
+      resumeSave.mockRestore();
+      await flushChatQueueForEvent(host);
+    }
     await waitForFast(() => expect(requestCalls(host.request, "chat.send")).toHaveLength(2));
     const sends = requestCalls(host.request, "chat.send").map(([, params]) =>
       requireRecord(params, "send"),
