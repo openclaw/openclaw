@@ -5046,12 +5046,58 @@ it.each(
       expected: "tag!",
       exact: false,
     },
-  ].flatMap(({ name, chunks, rules, expected, exact }) =>
-    [false, true].map((tracked) => ({ name, chunks, rules, expected, exact, tracked })),
+    {
+      name: "prefix copied into candidate slot",
+      chunks: ["A", "A"],
+      rules: [
+        { from: /A$/u, to: "$`" },
+        { from: /^A/u, to: "" },
+      ],
+      expected: "A!",
+      exact: false,
+    },
+    {
+      name: "capture copied into candidate slot",
+      chunks: ["A", "A"],
+      rules: [
+        { from: /(?<=(A))A$/u, to: "$1" },
+        { from: /^A/u, to: "" },
+      ],
+      expected: "A!",
+      exact: false,
+    },
+    {
+      name: "same text from retained path",
+      chunks: ["src", "/src"],
+      tail: ".ts",
+      rules: [{ from: /^.*\//u, to: "" }],
+      expected: "src.ts",
+      exact: "tracked",
+    },
+    {
+      name: "erased decorated header",
+      chunks: ["H", "answer"],
+      rules: [
+        { from: /^(H)/u, to: "$<$1>" },
+        { from: "$<H>", to: "" },
+      ],
+      expected: "answer!",
+      exact: "tracked",
+    },
+  ].flatMap(({ name, chunks, rules, expected, exact, tail = "!" }) =>
+    ["mixed", "all", "last"].map((tracking) => ({
+      name,
+      chunks,
+      rules,
+      expected,
+      tail,
+      exact: exact === "tracked" ? tracking !== "mixed" : exact,
+      tracking,
+    })),
   ),
 )(
-  "queued source alignment: $name tracked=$tracked",
-  async ({ chunks, rules, expected, exact, tracked }) => {
+  "queued source alignment: $name tracking=$tracking",
+  async ({ chunks, rules, expected, exact, tracking, tail }) => {
     const start = 1_800_000_000_000;
     const clock = vi.spyOn(Date, "now").mockReturnValue(start);
     const source = createAssistantMessageEventStream();
@@ -5067,21 +5113,23 @@ it.each(
         nextCallId: () => "alignment",
       },
     )(model, { messages: [] });
-    for (const [index, delta] of [...chunks, "!"].entries()) {
+    for (const [index, delta] of [...chunks, tail].entries()) {
       clock.mockReturnValue(start + 20 * (index + 1));
       source.push(
         {
           type: "text_delta",
           contentIndex: 0,
           delta,
-          ...(!tracked && index === 2 ? { buffered: true } : {}),
+          ...(tracking === "mixed" && index === 2 ? { buffered: true } : {}),
         },
-        tracked ? { trackTextAppends: true } : undefined,
+        tracking === "all" || (tracking === "last" && index === 2)
+          ? { trackTextAppends: true }
+          : undefined,
       );
     }
     clock.mockReturnValue(start + 100);
     const message = createAssistantOutput(model);
-    message.content = [{ type: "text", text: chunks.join("") + "!" }];
+    message.content = [{ type: "text", text: chunks.join("") + tail }];
     finalizeTransportStream({ stream: source, output: message, terminalAt: start + 100 });
     const seen = [];
     for await (const event of stream) {

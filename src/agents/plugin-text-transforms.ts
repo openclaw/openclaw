@@ -220,14 +220,41 @@ function rewrittenPrefixLength(
   return retained + length - cursor;
 }
 
-type QueuedPrefix = {
-  length: number;
-  standalone?: string;
-  liveRange?: number[];
+type SourceRange = {
   sourceStart?: number;
-  reconstructed?: boolean;
   pending?: [number, number];
 };
+
+type QueuedPrefix = SourceRange & {
+  length: number;
+  standalone?: string;
+  standaloneRange?: SourceRange;
+  liveRange?: number[];
+  reconstructed?: boolean;
+};
+
+function mapSourceRange(
+  range: SourceRange,
+  text: string,
+  from: string | RegExp,
+  to: string,
+  side: 0 | 1,
+) {
+  if (!range.sourceStart && !range.pending) {
+    return;
+  }
+  const start = range.sourceStart ?? 0;
+  const bounds = [start, start, ...(range.pending ?? []), text.length];
+  const copied = mapSnapshotRanges(text, bounds, from, to, start);
+  range.sourceStart = bounds[side];
+  if (range.pending && bounds[2]! < bounds[3]!) {
+    range.pending = copied
+      ? [Math.min(bounds[2]!, copied[0]), Math.max(bounds[3]!, copied[1])]
+      : [bounds[2]!, bounds[3]!];
+  } else {
+    range.pending = copied;
+  }
+}
 
 export function applyPluginTextReplacements(
   text: string,
@@ -240,7 +267,9 @@ export function applyPluginTextReplacements(
   }
   let next = text;
   const independent = queuedPrefix?.standalone ? copyReplacementState(replacements) : undefined;
-  let standaloneStart = independent ? queuedPrefix?.sourceStart : undefined;
+  if (independent && queuedPrefix?.sourceStart) {
+    queuedPrefix.standaloneRange = { sourceStart: queuedPrefix.sourceStart };
+  }
   let index = 0;
   for (const { from, to } of replacements) {
     if (queuedPrefix?.liveRange) {
@@ -256,26 +285,18 @@ export function applyPluginTextReplacements(
         queuedPrefix.sourceStart,
         queuedPrefix.reconstructed,
       );
-      if (queuedPrefix.sourceStart || queuedPrefix.pending) {
-        const start = queuedPrefix.sourceStart ?? 0;
-        const bounds = [start, start, ...(queuedPrefix.pending ?? []), next.length];
-        const copied = mapSnapshotRanges(next, bounds, from, to, start);
-        queuedPrefix.sourceStart = bounds[1];
-        if (queuedPrefix.pending && bounds[2]! < bounds[3]!) {
-          queuedPrefix.pending = copied
-            ? [Math.min(bounds[2]!, copied[0]), Math.max(bounds[3]!, copied[1])]
-            : [bounds[2]!, bounds[3]!];
-        } else {
-          queuedPrefix.pending = copied;
-        }
-      }
+      mapSourceRange(queuedPrefix, next, from, to, 1);
     }
     if (independent && queuedPrefix?.standalone !== undefined) {
       const step = independent[index++]!;
-      if (standaloneStart) {
-        const bounds = [standaloneStart, standaloneStart, queuedPrefix.standalone.length];
-        mapSnapshotRanges(queuedPrefix.standalone, bounds, step.from, step.to);
-        standaloneStart = bounds[0];
+      if (queuedPrefix.standaloneRange) {
+        mapSourceRange(
+          queuedPrefix.standaloneRange,
+          queuedPrefix.standalone,
+          step.from,
+          step.to,
+          0,
+        );
       }
       queuedPrefix.standalone = queuedPrefix.standalone.replace(step.from, step.to);
     }
@@ -310,9 +331,6 @@ export function applyPluginTextReplacements(
       shift += delta;
       return to;
     });
-  }
-  if (queuedPrefix && standaloneStart) {
-    queuedPrefix.sourceStart = Math.max(queuedPrefix.sourceStart ?? 0, standaloneStart);
   }
   return next;
 }
@@ -419,7 +437,7 @@ function transformAssistantEventText(
               const proven: QueuedPrefix = {
                 length: sourceEnd,
                 sourceStart,
-                reconstructed,
+                reconstructed: reconstructed && !timing?.trackTextAppends,
                 standalone:
                   standalone ??
                   (liveRange && sourceEnd < source.length ? source.slice(0, sourceEnd) : undefined),
@@ -431,11 +449,14 @@ function transformAssistantEventText(
                   undefined,
                   proven,
                 );
-                if (sourceEnd <= sourceStart || (proven.sourceStart ?? 0) > outputStart) {
-                  proven.length = 0;
-                }
-                if (proven.pending && proven.pending[1] > outputStart) {
-                  proven.length = Math.min(proven.length, proven.pending[0]);
+                for (const range of [proven, proven.standaloneRange]) {
+                  if (sourceEnd <= sourceStart || (range?.sourceStart ?? 0) > outputStart) {
+                    proven.length = 0;
+                    break;
+                  }
+                  if (range?.pending && range.pending[1] > outputStart) {
+                    proven.length = Math.min(proven.length, range.pending[0]);
+                  }
                 }
               }
               const early =
@@ -447,7 +468,7 @@ function transformAssistantEventText(
                       copyReplacementState(initial),
                     ));
               if (
-                reconstructed &&
+                proven.reconstructed &&
                 sourceStart > 0 &&
                 sourceEnd < source.length &&
                 early ===
