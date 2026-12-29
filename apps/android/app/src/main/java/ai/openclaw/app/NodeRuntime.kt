@@ -143,7 +143,6 @@ import ai.openclaw.wear.shared.WearRealtimeTalkSnapshot
 import ai.openclaw.wear.shared.WearReplyText
 import ai.openclaw.wear.shared.WearReplyTextPage
 import ai.openclaw.wear.shared.WearReplyTextStatus
-import ai.openclaw.wear.shared.WearRpcMethod
 import ai.openclaw.wear.shared.isWearNotificationReplyTerminal
 import ai.openclaw.wear.shared.wearSha256Hex
 import android.Manifest
@@ -213,6 +212,7 @@ private const val LEGACY_METADATA_REFRESH_INTERVAL_MS = 30_000L
 private const val MAX_PENDING_NOTIFICATION_EVENTS = 128
 private const val NODE_APPROVAL_COMMAND_FRESH_MS = 30_000L
 private const val CRON_RUN_TRACKING_POLL_MS = 2_000L
+private const val MIC_LIVE_TEXT_WAIT_MS = 1_000L
 private const val CRON_JOBS_PAGE_SIZE = 200
 private const val CRON_JOBS_MAX_PAGES = 100
 private const val CRON_JOBS_MAX_COUNT = CRON_JOBS_PAGE_SIZE * CRON_JOBS_MAX_PAGES
@@ -1613,11 +1613,17 @@ class NodeRuntime internal constructor(
 
   private val secondaryOperatorSessions = ConcurrentHashMap<String, SecondaryOperatorRuntime>()
 
-  private fun wearProxyController(lease: GatewaySession.RequestLease?): WearProxyController =
+  private fun wearProxyController(
+    lease: GatewaySession.RequestLease?,
+    sourceNodeId: String,
+  ): WearProxyController =
     WearProxyController(
       // The roster identifies its physical connection without exposing the endpoint address.
       gatewayRoute = lease?.endpointStableId?.let(::wearSha256Hex),
-      requestGateway = { method, params, sendRoute -> requestWearGateway(lease, method, params, sendRoute) },
+      requestGateway = { method, params, sendRoute ->
+        if (method == "chat.history") followOnWatch(lease, sourceNodeId, params)
+        requestWearGateway(lease, method, params, sendRoute)
+      },
       isGatewayConnected = operatorSession::isReady,
       gatewayStatusText = { synchronized(gatewayStatusLock) { operatorStatusText } },
       gatewayProblemCode = { synchronized(gatewayStatusLock) { operatorConnectionProblem?.code } },
@@ -1770,14 +1776,17 @@ class NodeRuntime internal constructor(
   internal suspend fun handleWearProxyRequest(
     sourceNodeId: String,
     request: WearMessage.Request,
-  ): WearMessage.Response {
-    val lease = operatorSession.captureRequestLease()
-    val sessionKey = (request.params["sessionKey"] as? JsonPrimitive)?.contentOrNull
-    if (request.method == WearRpcMethod.ChatHistory && lease != null && sessionKey != null) {
-      val liveText = wearLiveText.getOrPut(sourceNodeId) { liveTextSubscription("android-wear-$sourceNodeId") }
-      scope.launch(start = CoroutineStart.UNDISPATCHED) { liveText.ensure(lease.endpointStableId, sessionKey, agentId = null) }
-    }
-    return wearProxyController(lease).handle(request, sourceNodeId)
+  ): WearMessage.Response = wearProxyController(operatorSession.captureRequestLease(), sourceNodeId).handle(request, sourceNodeId)
+
+  private fun followOnWatch(
+    lease: GatewaySession.RequestLease?,
+    sourceNodeId: String,
+    params: JsonObject,
+  ) {
+    val sessionKey = (params["sessionKey"] as? JsonPrimitive)?.contentOrNull
+    if (lease == null || sessionKey == null) return
+    val liveText = wearLiveText.getOrPut(sourceNodeId) { liveTextSubscription("android-wear-$sourceNodeId") }
+    scope.launch(start = CoroutineStart.UNDISPATCHED) { liveText.ensure(lease.endpointStableId, sessionKey, agentId = null) }
   }
 
   private suspend fun requestWearGateway(
@@ -2242,7 +2251,8 @@ class NodeRuntime internal constructor(
         // call so pendingRunId is set before any chat events can arrive.
         onRunIdKnown(idempotencyKey)
         val sessionKey = resolveMainSessionKey()
-        micLiveText.ensure(gatewayId, sessionKey, agentId = null)
+        val following = scope.launch { micLiveText.ensure(gatewayId, sessionKey, agentId = null) }
+        withTimeoutOrNull(MIC_LIVE_TEXT_WAIT_MS) { following.join() }
         val params =
           buildJsonObject {
             put("sessionKey", JsonPrimitive(sessionKey))

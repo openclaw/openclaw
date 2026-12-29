@@ -369,6 +369,12 @@ class NodeRuntimeWearProxyTest {
         awaitLiveText("subscribe android-wear-watch-1 agent:main:a")
         openOnWatch("watch-2", "agent:main:b")
         awaitLiveText("subscribe android-wear-watch-2 agent:main:b")
+        val otherGateway =
+          buildJsonObject {
+            put("sessionKey", "agent:main:a")
+            put("gatewayRoute", "other")
+          }
+        assertFalse(runtime.handleWearProxyRequest("watch-2", request(WearRpcMethod.ChatHistory).copy(params = otherGateway)).ok)
         val mic = ReflectionHelpers.getField<Lazy<MicCaptureManager>>(runtime, "micCapture\$delegate").value
         mic.submitTranscribedMessage("Hello")
         withTimeout(WEAR_GATEWAY_READY_TIMEOUT_MS) { while (gateway.wearSends.isEmpty()) delay(10) }
@@ -380,6 +386,11 @@ class NodeRuntimeWearProxyTest {
         withTimeout(WEAR_GATEWAY_READY_TIMEOUT_MS) { mic.conversation.first { entries -> entries.any { it.text == "Hi" && it.isStreaming } } }
         gateway.publishChat("""{"state":"aborted",$run}""")
         awaitLiveText("unsubscribe android-voice $micSession")
+        gateway.liveTextGate = CompletableDeferred()
+        mic.submitTranscribedMessage("Again")
+        awaitLiveText("send $micSession")
+        gateway.liveTextGate?.complete(Unit)
+        awaitLiveText("subscribe android-voice $micSession")
       } finally {
         gateway.releaseOperatorHellos()
         gateway.releaseNodeHellos()
