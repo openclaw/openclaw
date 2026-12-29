@@ -29,7 +29,7 @@ import { resolveTranscriptWaiter, startMaxDurationTimer } from "./timers.js";
 const log = createSubsystemLogger("voice-call/events");
 
 export type ProcessEventResult =
-  | { kind: "ignored"; replayable?: true }
+  | { kind: "ignored"; replayable?: true; rejectedCapacity?: true }
   | { kind: "processed"; replayable?: true; rejectedCapacity?: true }
   | {
       kind: "final-speech";
@@ -254,7 +254,9 @@ async function processEventInQueue(
       event.direction === "inbound" ? await findRecentOutboundCallback(ctx, event.from) : undefined;
     const pid = providerCallId;
     if (event.direction === "inbound" && ctx.rejectedProviderCallIds.has(pid)) {
-      return { kind: "ignored" };
+      return retained?.metadata?.rejectionReason === "max-concurrent-calls"
+        ? { kind: "ignored", rejectedCapacity: true }
+        : { kind: "ignored" };
     }
     const pendingAdmissionKey =
       event.direction === "inbound"

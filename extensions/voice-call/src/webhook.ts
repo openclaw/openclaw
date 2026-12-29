@@ -859,8 +859,7 @@ export class VoiceCallWebhookServer {
     if (result.kind !== "final-speech") {
       return {
         replayable: result.replayable === true,
-        rejectedCapacity:
-          (result.kind === "processed" && result.rejectedCapacity === true) || false,
+        rejectedCapacity: result.rejectedCapacity === true,
       };
     }
     if (result.waiterResolved) {

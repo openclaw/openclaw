@@ -858,7 +858,7 @@ describe("processEvent (functional inbound calls)", () => {
         id: "evt-capacity-replay",
         timestamp: event.timestamp + 1,
       }),
-    ).toEqual({ kind: "ignored" });
+    ).toEqual({ kind: "ignored", rejectedCapacity: true });
     expect(hangup).toHaveBeenCalledTimes(1);
 
     ctx.activeCalls.delete("existing-outbound");
