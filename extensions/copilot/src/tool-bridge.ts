@@ -19,6 +19,8 @@ import {
   resolveHostToolConstructionPlan,
   type ToolGrantOptions,
   boundAgentHarnessToolResult,
+  presentAgentHarnessToolError,
+  presentAgentHarnessToolErrorResult,
   getInternalToolResultContentSource,
   createAgentHarnessToolSurfaceRuntimeAsync,
   readToolExecutionRefusal,
@@ -429,7 +431,15 @@ function convertOpenClawToolToSdkTool(
       error: errorMessage,
       startedAt,
     });
-    return createFailureResult(message, error);
+    return createFailureResult(
+      presentAgentHarnessToolError({
+        toolName: sourceTool.name,
+        toolCallId: invocation.toolCallId,
+        text: message,
+        error,
+      }),
+      error,
+    );
   };
   const executeOnce = async (
     args: unknown,
@@ -499,8 +509,13 @@ function convertOpenClawToolToSdkTool(
     );
     const sanitizedResult = sanitizeToolResult(result);
     const resultIsError = isToolResultError(sanitizedResult);
+    const modelResult = presentAgentHarnessToolErrorResult(
+      rawResult,
+      { toolName: sourceTool.name, toolCallId: invocation.toolCallId },
+      result,
+    );
     const sdkResult = sdk.convertMcpCallToolResult({
-      content: result.content,
+      content: modelResult.content,
       isError: resultIsError,
     });
     const resultError = resultIsError ? extractToolErrorMessage(sanitizedResult) : undefined;

@@ -9,6 +9,7 @@ import { DEFAULT_UPDATE_STEP_TIMEOUT_MS } from "../../infra/update-run-timeouts.
 import { reportUpdateStepCompletion } from "../../infra/update-runner-command.js";
 import type { UpdateStepResult } from "../../infra/update-step-result.js";
 import { withSystemPackageOwnershipRun } from "../../infra/update-system-package-ownership.js";
+import { selectInstalledNodeVersion } from "../../node-host/installed-version-selection.js";
 import { resolveDebugProxySettings } from "../../proxy-capture/env.js";
 import { withDeferredDebugProxyCapture } from "../../proxy-capture/runtime-deferral.js";
 import { defaultRuntime } from "../../runtime.js";
@@ -48,7 +49,7 @@ import { resolveServiceRefreshEnv, withUpdateInProgressEnv } from "./update-comm
 import type { UpdateCommandRecoveryState } from "./update-command-service.js";
 import { resolveUpdateCommandTarget } from "./update-command-target.js";
 
-type PreparedUpdate = NonNullable<Awaited<ReturnType<typeof prepareUpdateCommand>>>;
+type PreparedUpdate = Parameters<typeof tryRunReleaseUpdateCommand>[1];
 
 export async function updateCommand(
   inputOpts: UpdateCommandOptions,
@@ -116,8 +117,15 @@ async function updateCommandWithRuntime(
       return await withUpdateDatabaseEngine(
         env,
         async (configReadable, malformedConfig) => {
-          if (await tryRunReleaseUpdateCommand(inputOpts, prepared, env)) {
-            return;
+          const startedAtMs = Date.now();
+          const settleNode = async (owned = false) => {
+            const installed = recoveryState.triageTarget.failureResult ?? { root };
+            if (!inputOpts.dryRun) {
+              await selectInstalledNodeVersion(env, installed.root, startedAtMs, owned);
+            }
+          };
+          if (configReadable && (await tryRunReleaseUpdateCommand(inputOpts, prepared, env))) {
+            return await settleNode(true);
           }
           if (inputOpts.dryRun && resolveDebugProxySettings(env).enabled) {
             defaultRuntime.error("Warning: Debug HTTP capture is disabled during update dry runs.");
@@ -171,9 +179,9 @@ async function updateCommandWithRuntime(
                 malformedConfig,
               },
               executorOptions,
-            );
+            ).then(() => settleNode());
           }
-          return await execute();
+          return await execute().then(() => settleNode());
         },
         inputOpts,
       );
@@ -293,6 +301,7 @@ async function updateCommandInternal(
     const schemaPreflight = await preflightUpdateCommandSchemas({
       ...target,
       callerLegacyConfigPlan: initialization?.callerLegacyConfigPlan,
+      preparesRelease: prepared.preparesRelease,
       shouldRestart,
       updateStepTimeoutMs,
       invocationCwd,

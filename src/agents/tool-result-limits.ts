@@ -74,6 +74,17 @@ export function toolResultFitsBudget(text: string, budget?: ToolResultBudget): b
   );
 }
 
+export function toolResultFitsReader(
+  text: string,
+  budget?: ToolResultBudget,
+  maxBytes?: number,
+): boolean {
+  return (
+    (maxBytes === undefined || Buffer.byteLength(text) <= maxBytes) &&
+    toolResultFitsBudget(text, budget)
+  );
+}
+
 type ToolResultDelivery = "direct" | "value";
 
 const toolResultDelivery = resolveGlobalSingleton(

@@ -20,6 +20,11 @@ export type TelegramSendChatActionHandler = {
     action: ChatAction,
     threadParams?: TelegramSendChatActionParams,
   ) => Promise<void>;
+  getNextAllowedDelayMs?: (
+    chatId: number | string,
+    action: ChatAction,
+    threadParams?: TelegramSendChatActionParams,
+  ) => number | undefined;
   isSuspended: () => boolean;
   reset: () => void;
 };
@@ -230,6 +235,24 @@ export function createTelegramSendChatActionHandler({
     }
   };
 
+  const getNextAllowedDelayMs = (
+    chatId: number | string,
+    action: ChatAction,
+    threadParams?: TelegramSendChatActionParams,
+  ): number | undefined => {
+    const now = Date.now();
+    const cooldownRemainingMs = transientCooldownUntilMs - now;
+    const scopeKey = resolveScopeKey(chatId, threadParams?.message_thread_id);
+    const blockedUntil = blockedUntilByScope.get(scopeKey)?.get(action);
+    const scopeRemainingMs =
+      blockedUntil !== undefined && Number.isFinite(blockedUntil) ? blockedUntil - now : 0;
+    const remainingMs = Math.max(cooldownRemainingMs, scopeRemainingMs);
+    if (remainingMs <= 0) {
+      return undefined;
+    }
+    return Math.min(TELEGRAM_CHAT_ACTION_INTERVAL_MS, Math.max(1, Math.ceil(remainingMs)));
+  };
+
   return {
     apiTransformer,
     sendChatAction: async (...args: Parameters<typeof sendChatAction>): Promise<void> => {
@@ -241,6 +264,7 @@ export function createTelegramSendChatActionHandler({
         }
       }
     },
+    getNextAllowedDelayMs,
     noteMessageDelivered: (chatId: number | string, threadId?: number) => {
       blockedUntilByScope.delete(resolveScopeKey(chatId, threadId));
     },

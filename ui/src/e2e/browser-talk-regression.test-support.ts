@@ -1,6 +1,7 @@
 import type { Page } from "playwright";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import {
+  FAKE_MEDIA_LAUNCH_OPTIONS,
   TALK_READY_HISTORY_MESSAGE,
   videoTalkCatalog,
 } from "./browser-talk-start-stop.fixtures.ts";
@@ -9,9 +10,7 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 export const createTalkRegressionSuite = (name: string) =>
   createControlUiE2eSuite({
     name,
-    browserLaunchOptions: {
-      args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"],
-    },
+    browserLaunchOptions: FAKE_MEDIA_LAUNCH_OPTIONS,
   });
 
 export function installTalkGateway(

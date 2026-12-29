@@ -47,6 +47,18 @@ it.each<{
     cause: "node-unsupported",
   },
   {
+    label: "failed service start without a rollback",
+    steps: [
+      {
+        step: "verify",
+        status: "failed",
+        failureFacts: [{ check: "gateway", code: "service-not-running" }],
+      },
+    ],
+    result: { status: "failed", reason: "state-migrated-no-rollback" },
+    cause: "service-failed",
+  },
+  {
     label: "success",
     result: { status: "succeeded" },
     cause: "none",

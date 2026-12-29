@@ -11,6 +11,9 @@ const catalog = {
       textOnlySuggestions: "Suggestions are text only.",
       composerInput: "Chat composer",
       workspaceRemoved: "This conversation’s workspace was removed.",
+      workspaceRestoring: "Restoring workspace…",
+      workspaceUnavailableDetail:
+        "OpenClaw can’t restore this conversation’s workspace automatically. Ask an administrator to recover the original workspace, or start a new conversation.",
       predictionHint: "Tab to complete",
       predictionAvailable:
         "Suggested message: {text}. Press Tab to use it, or Escape to dismiss. It won’t be sent automatically.",
@@ -163,6 +166,7 @@ const catalog = {
       splitTalkProvidersUnavailable: "Talk needs a transcription provider and a speech provider.",
       splitTalkSpeechUnavailable: "No speech provider is configured.",
       dictationProviderUnavailableShort: "No transcription provider is configured.",
+      dictationDeferred: "Dictation isn’t available in external sessions.",
       talkCapabilityChecking: "Checking provider availability…",
       talkCapabilityUnknown: "Couldn’t check provider availability. Try again.",
       configureCapability: "Configure",
@@ -289,6 +293,7 @@ const catalog = {
     },
     permissions: {},
     voice: {
+      remoteEnded: "The remote Talk session ended.",
       asking: "Asking the agent…",
       replyFailed: "The voice reply was interrupted. Start Talk again to retry.",
       replyTimedOut: "Talk stopped waiting for the reply. Check Chat for a response.",

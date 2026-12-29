@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { pathForRoute } from "../../app-route-paths.ts";
 import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
 import { IconButton } from "../../components/solid/icon-button.tsx";
@@ -29,6 +29,7 @@ import "../../styles/model-providers.css";
 import { MODEL_SETTINGS_TARGET_IDS } from "../config/route-data.ts";
 import type { ModelProviderRowMessage } from "./config-mutation.ts";
 import { DefaultModels } from "./default-models-view.tsx";
+import { HowToStart, type HowToStartAnswer } from "./how-to-start.tsx";
 import { ProviderCatalog } from "./provider-catalog.tsx";
 import {
   ApiKeyInput,
@@ -59,6 +60,18 @@ function AddProvider(props: ModelProvidersViewProps) {
   );
   const provider = () =>
     props.unconfiguredProviders.find((entry) => entry.id === props.addProviderId);
+  const description = () => {
+    const label = replacement.label();
+    const shared = replacement.shared();
+    const agent = props.credentialAgentLabel;
+    if (props.addStartChat || replacement.needsChoice() || shared === undefined) {
+      return label ?? t("modelProviders.credentials.label", { agent });
+    }
+    const scope = shared
+      ? t("modelProviders.apiKey.shared")
+      : t("modelProviders.apiKey.agentOnly", { agent });
+    return label ? `${label} · ${scope}` : scope;
+  };
   return (
     <Show when={props.addProviderOpen}>
       <openclaw-modal-dialog
@@ -90,10 +103,7 @@ function AddProvider(props: ModelProvidersViewProps) {
               onClick={() => props.onAddProviderToggle()}
             />
             <div class="oc-dialog__description">
-              <p>
-                {replacement.label() ??
-                  t("modelProviders.credentials.label", { agent: props.credentialAgentLabel })}
-              </p>
+              <p>{description()}</p>
             </div>
           </div>
           <div class="oc-dialog__body model-setup-wizard__body">
@@ -204,7 +214,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
     props.configuredModels.some(available) ||
     providerSetUp() ||
     props.decisionModels.length > 0;
-  const defaultsBelow = () => first() === true && !savedDefaults();
+  const defaultsBelow = () => settingUp() && !savedDefaults();
   const defaults = () => (
     <div id={MODEL_SETTINGS_TARGET_IDS.behavior}>
       <DefaultModels
@@ -224,24 +234,89 @@ export function ModelProviders(props: ModelProvidersViewProps) {
     props.modelRequired &&
     props.cards.some(hasVerifiedProvider) &&
     !props.configuredModels.some(available);
+  const [startAnswer, setStartAnswer] = createSignal<HowToStartAnswer>();
+  let catalogSearch: HTMLInputElement | undefined;
+  // A link to one provider or AI already found on this Gateway skips the question. Once asked, it
+  // stays until a model is selected: a saved sign-in whose first reply failed is not a finished
+  // setup, also after a reload.
+  const canStartFree = () =>
+    props.freeProvider !== undefined && !props.providerQuery && !props.agentModelRef;
+  const unfinished = () =>
+    first() === true ||
+    (first() === false &&
+      props.firstRunSetup !== undefined &&
+      props.cards.every(
+        (card) =>
+          card.id === props.freeProvider?.id ||
+          !isProviderUsable(card) ||
+          providerSignInRejected(card),
+      ));
+  const needsStart = createMemo<boolean>(
+    (asked) =>
+      canStartFree() && (asked === true || (props.aiAlreadyFound === false && unfinished())),
+  );
+  // Asking before the search ends could send someone away from AI they already have.
+  const findingAi = () =>
+    canStartFree() && !needsStart() && props.aiAlreadyFound === undefined && unfinished();
+  const settingUp = () => first() === true || needsStart();
+  const canAskHowToStart = () => needsStart() && !props.error;
+  const asksHowToStart = createMemo(() => canAskHowToStart() && startAnswer() === undefined);
+  const connectDisabled = () =>
+    configMutationDisabled(props) ||
+    props.loginBusy ||
+    props.addProviderOpen ||
+    props.firstRunUnresolved === true;
+  const howToStart = () => (
+    <HowToStart
+      freeProvider={props.freeProvider?.label ?? ""}
+      freeDisabled={connectDisabled()}
+      discoverDisabled={props.discoverDisabled}
+      onAnswer={(answer) => {
+        setStartAnswer(answer);
+        onSettled(() => catalogSearch?.focus({ preventScroll: true }));
+      }}
+      onStartFree={() => props.onStartFree?.()}
+      onDiscover={() => props.onDiscover()}
+    />
+  );
+  const listedAnswer = () => (needsStart() ? startAnswer() : undefined);
+  const catalogProviders = createMemo(() => {
+    const answer = listedAnswer();
+    return answer
+      ? props.catalogProviders.filter((provider) =>
+          answer === "api-key"
+            ? provider.apiKeyProviders.length > 0 ||
+              provider.choices.some((choice) => choice.kind === "secret")
+            : provider.choices.some((choice) => choice.kind !== "secret"),
+        )
+      : props.catalogProviders;
+  });
   const catalog = () => (
     <ProviderCatalog
-      providers={props.catalogProviders}
+      providers={catalogProviders()}
       connected={connected()}
-      first={first() === true}
-      agentLabel={props.credentialAgentLabel}
-      disabled={
-        configMutationDisabled(props) ||
-        props.loginBusy ||
-        props.addProviderOpen ||
-        props.firstRunUnresolved === true
+      first={settingUp()}
+      description={
+        listedAnswer() === "subscription"
+          ? t("modelProviders.start.subscriptionDescription")
+          : undefined
       }
+      agentLabel={props.credentialAgentLabel}
+      disabled={connectDisabled()}
       loading={props.loading}
       providerQuery={props.providerQuery}
-      searchRef={props.catalogSearchRef}
+      searchRef={(element) => {
+        catalogSearch = element;
+        props.catalogSearchRef(element);
+      }}
       onConnect={props.onCatalogConnect}
       onDiscover={props.onDiscover}
       discoverDisabled={props.discoverDisabled}
+      onBack={
+        canAskHowToStart() && startAnswer() !== undefined
+          ? () => setStartAnswer(undefined)
+          : undefined
+      }
     />
   );
   const providerDetails = () => (
@@ -271,22 +346,32 @@ export function ModelProviders(props: ModelProvidersViewProps) {
     <>
       <SettingsPage carapace>
         {props.accountRecovery}
-        {props.firstRunSetup}
+        {props.firstRunSetup?.(findingAi)}
         <Show when={signedInNoModels()}>
           <InlineAlert tone="warning" role="status" data-model-readiness="no-models">
             {t("modelProviders.readiness.signedInNoModels")}
           </InlineAlert>
         </Show>
-        <Show when={hasDefaults() && (first() === false || savedDefaults())}>{defaults()}</Show>
+        <Show when={hasDefaults() && (savedDefaults() || (first() === false && !needsStart()))}>
+          {defaults()}
+        </Show>
         <Show
-          when={first() !== undefined}
+          when={first() !== undefined && !findingAi()}
           fallback={
             <div class="model-providers__loading">
               <SettingsLoadingSkeleton rows={2} />
             </div>
           }
         >
-          <For each={first() ? [catalog, providerDetails] : [providerDetails, catalog]}>
+          <For
+            each={
+              asksHowToStart()
+                ? [howToStart]
+                : settingUp()
+                  ? [catalog, providerDetails]
+                  : [providerDetails, catalog]
+            }
+          >
             {(renderSection) => renderSection()}
           </For>
           {props.providerUsageStalled ? (

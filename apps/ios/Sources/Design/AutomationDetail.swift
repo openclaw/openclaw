@@ -526,7 +526,9 @@ struct AutomationRuns: View {
             }
         }
         .tint(Color.primary)
-        .navigationTitle("Run history").task { await self.load(0) }.refreshable { await self.load(0) }
+        .navigationTitle("Run history")
+        .loadOnce(id: self.jobID, isLoaded: { self.loaded }, reset: {}, load: { await self.load(0) })
+        .refreshable { await self.load(0) }
     }
 
     private func load(_ offset: Int) async {

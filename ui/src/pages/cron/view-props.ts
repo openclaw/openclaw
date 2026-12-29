@@ -7,6 +7,7 @@ import { hasCronFormErrors } from "../../lib/cron/form.ts";
 import { getCronFeedback, isCronMutationBlocked } from "../../lib/cron/index.ts";
 import { validateCronModelThinkingSelection } from "../../lib/cron/model-thinking-validation.ts";
 import { getCronRunsForDisplay, getCronRunsViewState } from "../../lib/cron/runs.ts";
+import { resolveGatewayStatus } from "../../lib/gateway-status.ts";
 import type { ModelCatalogPresentation } from "../../lib/model-catalog-store.ts";
 import { presenceViewerLabel, profilePresenceViewer } from "../../lib/presence-users.ts";
 import { profileDirectory } from "../../lib/profile-directory.ts";
@@ -115,9 +116,11 @@ export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
     canManage,
     ownerOptions,
     connected: page.cron().connected,
+    connectionStatus: resolveGatewayStatus(page.context().gateway.snapshot),
     status: page.cron().cronStatus,
     statusError: page.cron().cronStatusError,
     jobs: page.cron().cronJobs,
+    jobsLoaded: page.cron().cronJobsSnapshotRevision !== null,
     reads: page.reads,
     editingJob: page.cron().cronEditingJob,
     transferConflict: cron.cronTransferConflict?.job,

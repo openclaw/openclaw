@@ -1,9 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
-import { afterEach, assert, expect, it, vi } from "vitest";
+import { assert, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as configEnv from "../config/config-env-vars.js";
 import {
   createSessionEntryWithTranscript,
@@ -22,6 +21,7 @@ import { closeAgentWorkAdmissions } from "../sessions/session-controller.lifecyc
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { invalidateOpenClawAgentDatabaseIntegrityBeforeMutation } from "../state/openclaw-agent-db-lease.js";
+import { useAgentDatabaseDirectories } from "../state/openclaw-agent-db-lifecycle.test-support.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -35,7 +35,6 @@ import * as writerAdmission from "../state/openclaw-agent-write-admission.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import {
   closeOpenClawStateDatabaseAsync,
-  closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
@@ -62,7 +61,9 @@ import { withSessionCostUsageWorkerDatabases as withUsageDatabases } from "./ses
 import * as integrityWorker from "./sqlite-integrity-worker.js";
 import * as databaseIdentity from "./sqlite-worker-identity.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useAgentDatabaseDirectories(() => {
+  vi.restoreAllMocks();
+});
 
 function storedRow(key = "session.jsonl", valueJson = '{"totalTokens":7}', updatedAt = 1) {
   return { key, valueJson, updatedAt, bodyBytes: 0 };
@@ -77,12 +78,6 @@ function holdWriter(options: Parameters<typeof writerAdmission.runOpenClawAgentW
   });
   return { entered, release, reservation };
 }
-
-afterEach(async () => {
-  vi.restoreAllMocks();
-  await closeOpenClawAgentDatabasesAsync();
-  closeOpenClawStateDatabaseForTest();
-});
 
 it("refreshes queued usage after another transcript record is appended", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {

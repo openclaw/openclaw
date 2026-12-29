@@ -42,7 +42,7 @@ export function applyMattermostSetupConfigPatch(params: {
 
 const accountCredentialKeys = ["botToken", "baseUrl"];
 
-export const mattermostSetupAdapter: ChannelSetupAdapter = {
+const mattermostSetupAdapter: ChannelSetupAdapter = {
   singleAccountKeysToMove: accountCredentialKeys,
   namedAccountPromotionKeys: accountCredentialKeys,
   resolveAccountId: ({ accountId }) => normalizeAccountId(accountId),

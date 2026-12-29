@@ -56,6 +56,10 @@ import { stagePlacementTurnClaimWorkerPublication } from "./worker-environments/
 import type { ensureWorkerSessionPlacement } from "./worker-environments/session-placement-lifecycle.js";
 import { createWorkerPlacementRedispatch } from "./worker-environments/worker-placement-redispatch.js";
 
+function mainSessionIdentity(sessionId: string) {
+  return { agentId: "main", sessionKey: `agent:main:${sessionId}`, sessionId };
+}
+
 function requiredDevice(
   settings: { device: string; inference?: "gateway" | "worker" },
   { provider = "device", requiredProfile = "dedicated-native" } = {},
@@ -422,11 +426,7 @@ test.each(["device", "Device"])(
     await config.writeConfigFile({
       cloudWorkers: requiredDevice({ device: "node", inference: "gateway" }, { provider }),
     });
-    const identity = {
-      agentId: "main",
-      sessionKey: "agent:main:required-sandbox",
-      sessionId: "required-sandbox",
-    };
+    const identity = mainSessionIdentity("required-sandbox");
     await upsertSessionEntryCore(
       { ...identity, storePath },
       { sessionId: identity.sessionId, updatedAt: Date.now(), sandbox: "required" },
@@ -458,11 +458,7 @@ test.each([
         profiles: { "required-worker": { provider: "fake" } },
       },
     });
-    const identity = {
-      agentId: "main",
-      sessionKey: "agent:main:recorded-sandbox",
-      sessionId: "recorded-sandbox",
-    };
+    const identity = mainSessionIdentity("recorded-sandbox");
     await upsertSessionEntryCore(
       { ...identity, storePath },
       { sessionId: identity.sessionId, updatedAt: Date.now(), sandbox: "required" },
@@ -537,11 +533,7 @@ test("required preparation awaits rejection of a missing repository workspace be
   await config.writeConfigFile({
     cloudWorkers: requiredDevice({ device: "node" }),
   });
-  const identity = {
-    agentId: "main",
-    sessionKey: "agent:main:missing-required-workspace",
-    sessionId: "missing-required-workspace",
-  };
+  const identity = mainSessionIdentity("missing-required-workspace");
   await upsertSessionEntryCore(
     { ...identity, storePath },
     { sessionId: identity.sessionId, updatedAt: Date.now(), repositoryWorkspaceId: "missing" },
@@ -566,16 +558,8 @@ test.each(["unchanged", "caller", "runtime"] as const)(
     await config.writeConfigFile({
       cloudWorkers: requiredDevice({ device: "test-node" }),
     });
-    const identity = {
-      agentId: "main",
-      sessionKey: "agent:main:required-commit",
-      sessionId: "required-commit",
-    };
-    const caller = {
-      agentId: "main",
-      sessionKey: "agent:main:required-caller",
-      sessionId: "required-caller",
-    };
+    const identity = mainSessionIdentity("required-commit");
+    const caller = mainSessionIdentity("required-caller");
     await upsertSessionEntryCore(
       { ...identity, storePath },
       { sessionId: identity.sessionId, updatedAt: 1 },
@@ -704,12 +688,9 @@ test("required worker-inference profiles are refused before dispatch", async () 
   const dispatch = vi.fn<WorkerPlacementDispatchService["dispatch"]>();
   const prepare = createRequiredWorkerSessionPreparation(config.getRuntimeConfig, dispatch);
   const task = vi.fn();
-  await expect(
-    prepare(
-      { agentId: "main", sessionKey: "agent:main:worker-inference", sessionId: "worker-inference" },
-      task,
-    ),
-  ).rejects.toThrow('Required profile "dedicated-native" uses worker-local inference');
+  await expect(prepare(mainSessionIdentity("worker-inference"), task)).rejects.toThrow(
+    'Required profile "dedicated-native" uses worker-local inference',
+  );
   expect(task).not.toHaveBeenCalled();
   expect(dispatch).not.toHaveBeenCalled();
 });
@@ -728,9 +709,9 @@ test("required profiles on a native Windows target are refused before provisioni
     environments: { get: () => undefined, sandboxExecTargetError },
   });
   const task = vi.fn();
-  await expect(
-    prepare({ agentId: "main", sessionKey: "agent:main:windows", sessionId: "windows" }, task),
-  ).rejects.toThrow("targets native Windows");
+  await expect(prepare(mainSessionIdentity("windows"), task)).rejects.toThrow(
+    "targets native Windows",
+  );
   expect(sandboxExecTargetError).toHaveBeenCalledWith("dedicated-windows");
   expect(task).not.toHaveBeenCalled();
   expect(dispatch).not.toHaveBeenCalled();
@@ -742,11 +723,7 @@ test("required preparation asks for the Doctor fix on an unmigrated placement", 
   await config.writeConfigFile({
     cloudWorkers: requiredDevice({ device: "new-node", inference: "gateway" }),
   });
-  const identity = {
-    agentId: "main",
-    sessionKey: "agent:main:required-legacy",
-    sessionId: "required-legacy",
-  };
+  const identity = mainSessionIdentity("required-legacy");
   await upsertSessionEntryCore(
     { ...identity, storePath },
     { sessionId: identity.sessionId, updatedAt: Date.now() },
@@ -780,11 +757,7 @@ test.each([
     await config.writeConfigFile({
       cloudWorkers: requiredDevice({ device: "new-node", inference: "gateway" }),
     });
-    const identity = {
-      agentId: "main",
-      sessionKey: "agent:main:required-retry",
-      sessionId: "required-retry",
-    };
+    const identity = mainSessionIdentity("required-retry");
     await upsertSessionEntryCore(
       { ...identity, storePath },
       { sessionId: identity.sessionId, updatedAt: Date.now() },
@@ -855,7 +828,7 @@ test.each([
                           install: "bundle",
                           settings: { device: "new-node", inference: "gateway" },
                         }
-                      : profileSnapshot,
+                      : { ...profileSnapshot, executionMode: "remote-exec" },
                   },
                 }),
           }),
@@ -904,11 +877,7 @@ test.each(["failed", "reclaimed"] as const)(
     await config.writeConfigFile({
       cloudWorkers: requiredDevice({ device: "new-node" }),
     });
-    const identity = {
-      agentId: "main",
-      sessionKey: "agent:main:required-recovery",
-      sessionId: "required-recovery",
-    };
+    const identity = mainSessionIdentity("required-recovery");
     await upsertSessionEntryCore(
       { ...identity, storePath },
       { sessionId: identity.sessionId, updatedAt: Date.now() },
@@ -993,7 +962,10 @@ test.each(["failed", "reclaimed"] as const)(
           profileId: "dedicated-native",
           requiredProfile: "dedicated-native",
           deviceId: "original-node",
-          inheritedProfile: { providerId: "device", profileSnapshot },
+          inheritedProfile: {
+            providerId: "device",
+            profileSnapshot: { ...profileSnapshot, executionMode: "remote-exec" },
+          },
           expectedPlacement: {
             state,
             generation: terminal.generation,

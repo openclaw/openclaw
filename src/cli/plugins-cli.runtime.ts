@@ -236,14 +236,14 @@ export async function runPluginsRegistryCommand(opts: PluginRegistryOptions): Pr
 
   const currentTotal = inspection.current.plugins.length;
   const currentEnabled = countEnabledPlugins(inspection.current.plugins);
-  const persistedTotal = inspection.persisted?.plugins.length ?? 0;
-  const persistedEnabled = inspection.persisted
-    ? countEnabledPlugins(inspection.persisted.plugins)
-    : 0;
+  const persisted = inspection.persisted?.plugins;
+  const persistedCount = persisted
+    ? `${countEnabledPlugins(persisted)}/${persisted.length} enabled plugins`
+    : "unavailable";
   const lines = [
     `${theme.muted("State:")} ${inspection.state === "fresh" ? theme.success(inspection.state) : theme.warn(inspection.state)}`,
     `${theme.muted("Current:")} ${currentEnabled}/${currentTotal} enabled plugins`,
-    `${theme.muted("Persisted:")} ${persistedEnabled}/${persistedTotal} enabled plugins`,
+    `${theme.muted("Persisted:")} ${persistedCount}`,
   ];
   if (inspection.refreshReasons.length > 0) {
     lines.push(

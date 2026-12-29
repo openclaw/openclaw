@@ -289,6 +289,17 @@ describe("native device settings wire contract", () => {
       ...legacy.permissions.entries,
       ...additionalEntries,
     ]);
+    publish({
+      ...wire,
+      permissions: {
+        ...wire.permissions,
+        additionalEntries: [{ id: "eventPosting", status: "notDetermined", limitedToApps: true }],
+      },
+    });
+    expect(capability?.snapshot?.permissions.entries.at(-1)).toEqual({
+      id: "eventPosting",
+      status: "limited",
+    });
     const listener = vi.fn();
     capability?.subscribe(listener);
     publish({

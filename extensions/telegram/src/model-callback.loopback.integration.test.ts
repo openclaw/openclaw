@@ -207,6 +207,7 @@ function configureRouter(apiRoot: string, storePath: string, steps: string[] = [
     } as unknown as RegisterTelegramHandlerParams,
     message,
     authorization,
+    cancelPending: () => 0,
   });
   bot.on("callback_query", async (context) => {
     await router.route(context);

@@ -60,7 +60,7 @@ The default model is `fal/fal-ai/flux/dev`. Other fal image model ids also work 
 | Size overrides | `1024x1024`, `1024x1536`, `1536x1024`, `1024x1792`, `1792x1024`                         |
 | Aspect ratio   | Supported everywhere except Flux image-to-image                                         |
 | Resolution     | `1K`, `2K`, `4K` (per-model limits below)                                               |
-| Output format  | `png` (default) or `jpeg`; GPT Image 2.5 also supports `webp`; Krea 2 rejects overrides |
+| Output format  | `png` (default) or `jpeg`. GPT Image 2.5 also supports `webp`. Krea 2 ignores overrides |
 
 Edits with reference images have per-model limits:
 
@@ -120,8 +120,10 @@ openclaw infer image edit \
 - `fal/krea/v2/large/text-to-image`: slower; photoreal, raw texture, film grain, and detailed looks
 
 `fal.creativity` accepts `raw`, `low`, `medium` (default), and `high`. Use
-`aspectRatio`; OpenClaw maps `size` to the closest supported ratio. Krea rejects
-`resolution` and `outputFormat`.
+`aspectRatio` to set the shape. OpenClaw maps `size` to the closest supported
+ratio. Krea 2 does not support `resolution` or `outputFormat`. If you request
+an output format, OpenClaw reports the ignored setting and generates the image
+in Krea's default format.
 
 To use Krea 2 Medium:
 
@@ -159,14 +161,11 @@ The default model is `fal/fal-ai/minimax/video-01-live`. Jobs time out after 20 
     - `fal/fal-ai/wan/v2.2-a14b/text-to-video`
     - `fal/fal-ai/wan/v2.2-a14b/image-to-video`
 
-    **Seedance 2.0:**
+    **Seedance:** `fal/bytedance/seedance-<version>/<mode>`, for example
+    `fal/bytedance/seedance-2.6/flash/text-to-video`
 
-    - `fal/bytedance/seedance-2.0/fast/text-to-video`
-    - `fal/bytedance/seedance-2.0/fast/image-to-video`
-    - `fal/bytedance/seedance-2.0/fast/reference-to-video`
-    - `fal/bytedance/seedance-2.0/text-to-video`
-    - `fal/bytedance/seedance-2.0/image-to-video`
-    - `fal/bytedance/seedance-2.0/reference-to-video`
+    - `<version>`: `2.0`, `2.0/fast`, `2.0/mini`, `2.0/us`, `2.5`, `2.5/flash`, `2.5/us`, `2.6`, or `2.6/flash`
+    - `<mode>`: `text-to-video`, `image-to-video`, or `reference-to-video`
 
     Use a `text-to-video` model for a prompt alone. The
     `image-to-video` models need one starting image. For a video reference,
@@ -182,8 +181,14 @@ The default model is `fal/fal-ai/minimax/video-01-live`. Jobs time out after 20 
     | --- | --- | --- | --- |
     | [Kling v2.1 master](https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/kling-video/v2.1/master/text-to-video) | 5 or 10 seconds | Ignored | Ignored |
     | [Wan v2.2 a14b](https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/wan/v2.2-a14b/text-to-video) | Whole seconds from 2 to 10 | `480p`, `580p`, `720p` | Ignored |
-    | [Seedance 2.0 fast](https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bytedance/seedance-2.0/fast/text-to-video) | Whole seconds from 4 to 15 | `480p`, `720p` | Supported |
-    | [Seedance 2.0](https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bytedance/seedance-2.0/text-to-video) | Whole seconds from 4 to 15 | `480p`, `720p`, `1080p`, `4k` | Supported |
+    | [Seedance 2.0](https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bytedance/seedance-2.0/text-to-video), 2.0 US | Whole seconds from 4 to 15 | `480p`, `720p`, `1080p`, `4k` | Supported |
+    | [Seedance 2.0 fast](https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bytedance/seedance-2.0/fast/text-to-video), 2.0 mini | Whole seconds from 4 to 15 | `480p`, `720p` | Supported |
+    | [Seedance 2.5](https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bytedance/seedance-2.5/text-to-video), 2.5 US | Whole seconds from 4 to 30 | `480p`, `720p`, `1080p`, `4k` | Supported |
+    | [Seedance 2.5 Flash](https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bytedance/seedance-2.5/flash/text-to-video) | Whole seconds from 4 to 30 | `480p`, `720p` | Supported |
+    | [Seedance 2.6](https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bytedance/seedance-2.6/text-to-video) | Whole seconds from 4 to 30 | `720p`, `1080p`, `4k` | Supported |
+    | [Seedance 2.6 Flash](https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bytedance/seedance-2.6/flash/text-to-video) | Whole seconds from 4 to 30 | `720p`, `1080p` | Supported |
+
+    Seedance 2.5 and 2.6 `image-to-video` ignore `aspectRatio`.
 
     Custom models that are not listed here receive `size`, `aspectRatio`, `resolution`, and
     `durationSeconds` unchecked.

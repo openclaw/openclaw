@@ -1,8 +1,8 @@
+import { runOwnedReadSnapshotSync } from "../infra/database-engine/owned-read-snapshot.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
-import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import type { WorkerWriteOperationContext } from "../state/worker-operation-registry.js";
-import { transcriptReadResult } from "./library-read.read.worker.js";
 import { ensureMeetingTranscriptsSchema } from "./sqlite-schema.js";
+import { TranscriptLibraryError } from "./store-errors.js";
 import {
   queryTranscriptReadEntries,
   readLatestTranscriptEntry,
@@ -45,7 +45,14 @@ function readTranscript<Key extends keyof TranscriptReadRequests>(
       ...context.stateOptions(),
       readOnly: input.readOnly,
     });
-    return transcriptReadResult<Key>(() => read(database.db, input.params));
+    try {
+      return { ok: true, value: read(database.db, input.params) };
+    } catch (error) {
+      if (!(error instanceof TranscriptLibraryError)) {
+        throw error;
+      }
+      return error.toReadFailure();
+    }
   };
 }
 
@@ -65,7 +72,7 @@ export const transcriptReadOperations = {
   ),
   "transcripts.summarySnapshot": readTranscript<"transcripts.summarySnapshot">(
     (db, { session, maxUtterances, minimumNextSequence }) =>
-      runSqliteReadSnapshotSync(db, () =>
+      runOwnedReadSnapshotSync(db, () =>
         readTranscriptSummarySnapshot(db, session, maxUtterances, minimumNextSequence),
       ),
   ),
@@ -73,7 +80,7 @@ export const transcriptReadOperations = {
     readTranscriptSessionEntries,
   ),
   "transcripts.matches": readTranscript<"transcripts.matches">((db, { value }) =>
-    runSqliteReadSnapshotSync(db, () => readTranscriptSessionMatches(db, value)),
+    runOwnedReadSnapshotSync(db, () => readTranscriptSessionMatches(db, value)),
   ),
   "transcripts.session": readTranscript<"transcripts.session">((db, { session }) =>
     readTranscriptSessionByIdentity(db, session),
@@ -86,7 +93,7 @@ export const transcriptReadOperations = {
     readStoredTranscriptNotes(db, session),
   ),
   "transcripts.libraryEntry": readTranscript<"transcripts.libraryEntry">((db, params) =>
-    runSqliteReadSnapshotSync(db, () => readTranscriptLibraryEntry(db, params)),
+    runOwnedReadSnapshotSync(db, () => readTranscriptLibraryEntry(db, params)),
   ),
   "transcripts.recentStopped": readTranscript<"transcripts.recentStopped">(
     (db, { source, stoppedAfter, stoppedBefore }) =>

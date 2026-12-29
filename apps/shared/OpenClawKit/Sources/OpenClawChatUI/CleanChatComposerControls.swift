@@ -109,7 +109,6 @@ enum CleanChatComposerMetrics {
 
     static let editorInlineInset: CGFloat = 14
     static let footerInlineInset: CGFloat = 8
-    static let footerBlockInset: CGFloat = 6
     static let rowGap: CGFloat = 4
     #if !os(iOS) && !os(macOS)
     static let regularModelMaxWidth: CGFloat = 148

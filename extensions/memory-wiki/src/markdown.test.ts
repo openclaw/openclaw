@@ -133,6 +133,16 @@ describe("renderWikiMarkdown", () => {
 });
 
 describe("toWikiPageSummary", () => {
+  it.each([
+    ["Release `Guide`\n=============\n", "Release `Guide`"],
+    ["First line\r\nsecond line\r\n===\r\n", "First line second line"],
+    ["Subtitle\n--------\n\n  # Real title ##\n", "Real title"],
+    ["Subtitle\n--------\n", "test"],
+    ["---\ntitle: Explicit\n---\nBody title\n==========\n", "Explicit"],
+  ])("uses the first level-one Markdown heading as the fallback title for %j", (raw, title) => {
+    expect(scanWikiSummary(raw).title).toBe(title);
+  });
+
   it("reports and excludes sequence frontmatter roots from page scans", () => {
     const raw = "---\n- pageType: synthesis\n---\n\n# Invalid Root";
     const relativePath = "syntheses/invalid-root.md";
@@ -143,6 +153,32 @@ describe("toWikiPageSummary", () => {
     expect(result.error.message).toBe("Wiki frontmatter must be a YAML mapping");
     expect(toWikiPageSummary(params)).toBeNull();
     expect(() => parseWikiMarkdown(raw)).toThrow("Wiki frontmatter must be a YAML mapping");
+  });
+
+  it("parses and updates UTF-8 BOM frontmatter", () => {
+    const raw =
+      "\uFEFF---\r\n# keep\r\npageType: entity\r\n---draft: true\r\nid: entity.alpha\r\ntitle: Alpha\r\nstatus: active\r\n---\r\n\r\n# Alpha\r\n";
+    const frontmatter = {
+      pageType: "entity",
+      "---draft": true,
+      id: "entity.alpha",
+      title: "Alpha",
+      status: "active",
+    };
+    expect(parseWikiMarkdown(raw)).toEqual({
+      hasFrontmatter: true,
+      frontmatter,
+      body: "\r\n# Alpha\r\n",
+    });
+    expect(scanWikiSummary(raw)).toMatchObject({ hasFrontmatter: true, id: "entity.alpha" });
+    const updated = renderWikiMarkdown({
+      frontmatter: { ...frontmatter, status: "review" },
+      body: "# Alpha\n",
+      original: raw,
+    });
+    expect(updated).toContain("# keep\n");
+    expect(parseWikiMarkdown(updated).frontmatter).toEqual({ ...frontmatter, status: "review" });
+    expect(() => parseWikiMarkdown("\uFEFF---\n- bad\n---\n")).toThrow("must be a YAML mapping");
   });
 });
 

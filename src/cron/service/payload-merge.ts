@@ -87,6 +87,11 @@ function mergePayloadFields(existing: CronPayload, patch: CronPayloadPatch): Cro
         delete next[field];
       }
     }
+    if (typeof patch.tokenBudget === "number") {
+      next.tokenBudget = patch.tokenBudget;
+    } else if (patch.tokenBudget === null) {
+      delete next.tokenBudget;
+    }
     if (Array.isArray(patch.fallbacks)) {
       next.fallbacks = patch.fallbacks;
     } else if (patch.fallbacks === null) {

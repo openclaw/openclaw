@@ -308,10 +308,17 @@ describeBrowserLayout.concurrent("chat footer browser layout", () => {
   it("paints message footer focus outlines past virtual row boundaries", async () => {
     await withBrowserPage(openBrowserPage(600, 300), async (page) => {
       await page.setContent(
-        `<!doctype html><html><head><style>${readUiCss()}</style></head><body>
+        `<!doctype html><html><head><style>${readUiCss()}
+            .chat-thread-inner--virtual { display: flex; flex-flow: column; height: 160px; }
+            .chat-virtual-sizer { flex: 1; }
+            .chat-virtual-clip { inset: -64px 0 0; }
+            .chat-virtual-track {
+              display: flex; flex-flow: column; position: absolute;
+              inset: calc(128px - 100%) 0 calc(64px - 100%);
+            }</style></head><body>
           <div class="chat-thread" style="width: 500px; height: 200px; --accent: rgb(255, 0, 0);">
             ${nest(
-              "chat-thread-inner chat-thread-inner--virtual > chat-virtual-sizer > chat-virtual-block",
+              "chat-thread-inner chat-thread-inner--virtual > chat-virtual-sizer > chat-virtual-clip > chat-virtual-track > chat-virtual-layer > chat-virtual-block",
               `<div class="chat-virtual-row" data-focused-row>${nest(
                 "chat-group assistant chat-group--with-footer",
                 `${nest("chat-group-messages > chat-bubble", "Message")}${nest(
@@ -487,11 +494,11 @@ describeBrowserLayout.concurrent("chat footer browser layout", () => {
         await setHtml(
           page,
           ".agent-chat__composer-notices",
-          '<span class="chat-composer-lit-content" style="display:contents"><div class="app-toast chat-error">Model unavailable</div></span>',
+          '<span class="chat-composer-lit-content" style="display:contents"><div class="chat-composer-neighbor-card chat-provider-policy-notice">Reviewing this response</div></span>',
         );
         await waitForLayoutSettled(page, ".chat-main__conversation, .agent-chat__composer-shell");
         expect(await page.getByText("Disk space low").isVisible()).toBe(true);
-        expect(await page.getByText("Model unavailable").isVisible()).toBe(true);
+        expect(await page.getByText("Reviewing this response").isVisible()).toBe(true);
         const after = await geometry();
 
         for (const key of ["composer", "conversation", "thread", "footer", "input"] as const) {
@@ -557,11 +564,11 @@ describeBrowserLayout.concurrent("chat footer browser layout", () => {
             option.dataset.selected = "true";
           });
         });
-        await waitForLayoutSettled(page, ".slash-menu, .chat-error");
+        await waitForLayoutSettled(page, ".slash-menu, .chat-provider-policy-notice");
         expect(await geometry()).toEqual(after);
         const option = page.getByRole("option");
         const optionBounds = await getBoundingBox(page, ".slash-menu-item");
-        const noticeBounds = await getBoundingBox(page, ".chat-error");
+        const noticeBounds = await getBoundingBox(page, ".chat-provider-policy-notice");
         expect(await position(".slash-menu")).toBe(
           menuPlacement === "inline" ? "sticky" : "absolute",
         );
@@ -582,7 +589,7 @@ describeBrowserLayout.concurrent("chat footer browser layout", () => {
         expect(await option.getAttribute("data-selected")).toBe("true");
         await page.locator(".slash-menu").evaluate((node) => node.remove());
         const noticePoint = center(noticeBounds);
-        expect(await hitTest(page, ".chat-error", noticePoint)).toBe(true);
+        expect(await hitTest(page, ".chat-provider-policy-notice", noticePoint)).toBe(true);
         const artifactDir = process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR?.trim();
         if (artifactDir) {
           await mkdir(artifactDir, { recursive: true });

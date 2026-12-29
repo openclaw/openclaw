@@ -35,8 +35,8 @@ hide or show the list.
 activity link. Their card shows their device and how they connect: **Web**, **App**,
 **Terminal**, or **Command line**.
 
-**Search.** Choose a message excerpt to open the original message. Messages from
-before you cleared the chat open in **Review**. If search fails, try again.
+**Search.** Open messages from excerpts. Messages from before clearing a chat open in **Review**.
+Up to three archived chats appear, with archived message matches last.
 
 **Account menu.** Switch gateways, open **Gateway settings**, choose **Set as
 primary**, or open **Updates**. In the Mac app, Command-click a gateway to open it in
@@ -365,7 +365,7 @@ an `origin`, it starts from the checkout's current commit. Device and cloud sess
 **Model, Effort, and Speed** are separate composer controls. Choose **Speed** in the
 Effort menu. Search the model picker by name, ID, provider, or runtime.
 
-**Draft** keeps a new session private until you publish it.
+**Draft** hides a new session from other people's lists until you publish it; admins can see it. [Draft visibility](/concepts/multi-user#drafts) is not a security boundary: people allowed unsandboxed commands can still read drafts. A role's [required sandbox](/gateway/operator-scopes#sandbox-requirement) blocks this for covered session commands; [exclusions apply](/gateway/operator-scopes#sandbox-exclusions).
 
 **Incognito** creates a web-only thread that lasts 24 hours or until the Gateway
 restarts. The model provider still processes messages, tools can still write files, and
@@ -477,7 +477,7 @@ processes that run as the same OS user.
     controlUi: {
       github: {
         host: "ghe.example.test",
-        token: { source: "store", provider: "default", id: "example-enterprise-service-token" },
+        token: { source: "store", provider: "default", id: "GHE_SERVICE_TOKEN" },
       },
     },
     projects: {

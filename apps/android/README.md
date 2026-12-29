@@ -422,6 +422,25 @@ For sidebar attention proof, use `openclaw.screenshotScene=attention`. The nativ
 
 For session snooze proof, run `pnpm android:screenshots --snooze-proof before` before adding the feature, then `pnpm android:screenshots --snooze-proof after`. The synthetic `snooze` scene supplies one active and one snoozed session through the production list parser. The capture steps open Threads and both row menus, saving PNGs under `.artifacts/android-snooze-proof/before/` and `after/`. This mode requires no existing ADB devices, starts and stops its own phone emulator, and leaves store screenshots unchanged.
 
+With a prebuilt Play debug APK and a retained phone AVD, run
+`bash scripts/android-screenshots.sh --skip-build --snooze-proof after` (or
+`before` with the matching pre-feature fixture APK). The standalone Bash entry
+requires Node.js on PATH for snooze captures. The XML reader ships with the
+checkout, so this path can run offline without Python, a host compiler or
+installed JavaScript packages.
+If the offline host previously used only Python, install a Node.js version
+supported by this checkout before disconnecting, then use the same Bash command.
+
+For the hosted Android Emulator Diagnostic, choose `snooze`, set
+`snooze_apk_artifact` to the 4 KiB Android access CI artifact ID and copy the
+checkout SHA from its name into `target_sha`. The workflow ref selects the
+capture tools independently. The job verifies the producing job, archive and
+APK digest, builds the pre-feature app with the same synthetic session fixture,
+and captures both phases offline. The artifact contains four PNG/XML pairs and
+the raw UI dump per phase, plus both source revisions and APK digests.
+Select `snooze_after_only` to replay the prebuilt after APK when the before
+evidence is already available.
+
 For completed-work proof, use `openclaw.screenshotScene=completed-work`,
 `active-work`, or `work-boundaries`. These scenes use the same Chat screen with
 synthetic history in a node-owned app conversation. They cover disclosure

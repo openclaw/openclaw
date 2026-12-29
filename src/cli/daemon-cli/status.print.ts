@@ -25,6 +25,7 @@ import { classifySystemdUnavailableDetail } from "../../daemon/systemd-unavailab
 import { resolveControlUiLinks } from "../../gateway/control-ui-links.js";
 import { isGatewayExternallySupervised } from "../../infra/gateway-supervision.js";
 import { formatOpenClawPathLookupCommand } from "../../infra/openclaw-path-lookup.js";
+import { formatPortCommandLine } from "../../infra/ports-format.js";
 import { formatGatewayRestartHandoffDiagnostic } from "../../infra/restart-handoff.js";
 import { isWSLEnv } from "../../infra/wsl.js";
 import { formatOfflinePluginUpdateHint } from "../../plugins/offline-plugin-update-hint.js";
@@ -35,7 +36,7 @@ import {
 import { defaultRuntime } from "../../runtime.js";
 import { displayPath } from "../../utils.js";
 import { formatCliCommand } from "../command-format.js";
-import { quoteCliArg } from "../quote-cli-arg.js";
+import { formatServiceCommand, quoteCliArg } from "../quote-cli-arg.js";
 import {
   createCliStatusTextStyles,
   formatGatewayCrashHistory,
@@ -49,6 +50,7 @@ import {
 } from "./shared.js";
 import type { DaemonStatus } from "./status.gather.js";
 import {
+  maskStatusCommandLines,
   renderPortDiagnosticsForCli,
   resolvePortListeningAddresses,
 } from "./status.port-format.js";
@@ -57,7 +59,7 @@ import { printExtraGatewayServices } from "./status.print-extra-services.js";
 export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; deep?: boolean }) {
   if (opts.json) {
     defaultRuntime.writeJson({
-      ...status,
+      ...maskStatusCommandLines(status),
       extraServices: status.extraServices.map(({ sourcePath: _sourcePath, ...service }) => service),
       service: projectDaemonServiceForJson(status.service, { includeDefinitionPaths: false }),
     });
@@ -115,7 +117,7 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
   if (service.command?.programArguments?.length) {
     printInfo(
       managerUnavailable ? "Recorded command:" : "Command:",
-      terminalText`${service.command.programArguments.join(" ")}`,
+      terminalText`${formatServiceCommand(service.command.programArguments)}`,
     );
   }
   if (service.command?.sourcePath) {
@@ -179,6 +181,7 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
   }
 
   if (status.config) {
+    const displayLimit = 5;
     for (const [kind, config] of [
       ["cli", status.config.cli],
       ["service", status.config.daemon],
@@ -191,20 +194,26 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
       if (!config.valid && config.issues?.length) {
         const issueLabel =
           kind === "cli" ? "Warning: Config issue:" : "Warning: Service config issue:";
-        for (const issue of config.issues.slice(0, 5)) {
+        for (const issue of config.issues.slice(0, displayLimit)) {
           printWarning(
             terminalText`${issueLabel} ${formatConfigIssueLine(issue, "", { normalizeRoot: true })}`,
           );
+        }
+        if (config.issues.length > displayLimit) {
+          printWarning(`Showing ${displayLimit} of ${config.issues.length} config issues.`);
         }
       }
       if (config.warnings?.length && (kind === "cli" || config !== status.config.cli)) {
         const warningsLabel =
           config.path === status.config.cli.path ? "Config warnings:" : "Service config warnings:";
         printWarning(warningsLabel);
-        for (const warning of config.warnings.slice(0, 5)) {
+        for (const warning of config.warnings.slice(0, displayLimit)) {
           printWarning(
             terminalText`${formatConfigIssueLine(warning, "-", { normalizeRoot: true })}`,
           );
+        }
+        if (config.warnings.length > displayLimit) {
+          printWarning(`Showing ${displayLimit} of ${config.warnings.length} config warnings.`);
         }
       }
     }
@@ -412,9 +421,8 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
       const direction = ` ${connection.direction}`;
       const command = connection.command ? ` ${connection.command}` : "";
       const address = connection.address ? ` ${connection.address}` : "";
-      const commandLine = connection.commandLine
-        ? ` cmd=${displayPath(connection.commandLine)}`
-        : "";
+      const displayedCommandLine = connection.commandLine && formatPortCommandLine(connection);
+      const commandLine = displayedCommandLine ? ` cmd=${displayPath(displayedCommandLine)}` : "";
       const connectionLine = terminalText`${pid}${ppid}${direction}${command}${address}${commandLine}`;
       defaultRuntime.log(`  ${infoText(connectionLine)}`);
     }

@@ -4,6 +4,7 @@ import {
   normalizeOptionalString,
   readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
+import type { MessagingToolSend } from "../agents/embedded-agent-messaging.types.js";
 import type { FailoverReason } from "../agents/failover/signal.js";
 import type { ProgressContinuationCapability } from "../channels/progress-continuation.js";
 import type { ReplyToMode } from "../config/types.base.js";
@@ -104,7 +105,7 @@ const REPLY_MEDIA_FAILURE_MESSAGES: Record<ReplyMediaFailureCode, string> = {
   "file-not-found": "File not found. Check the path and try again.",
   "file-too-large": "Too large to attach. Look for this file in Files.",
   "unsupported-format": "Rejected by the local attachment allowlist. Send a supported file type.",
-  "delivery-failed": "Delivery failed. Try sending this file again.",
+  "delivery-failed": "Delivery failed. Try again.",
   "invalid-reference":
     "Use a public HTTPS URL without credentials or attach a local file by a safe path.",
 };
@@ -246,6 +247,7 @@ export type AcpSourceRange = {
 };
 
 export type ReplyPayloadMetadata = {
+  providerNoticeSentence?: string;
   providerNoticeRendered?: true;
   silentReply?: true;
   postCompactionModelFailure?: true;
@@ -253,6 +255,18 @@ export type ReplyPayloadMetadata = {
   assistantTranscriptSource?: Readonly<AgentAssistantSourceReceipt>;
   assistantMessageStartIndex?: number;
   precedingInputAnswer?: true;
+  deferredFromFirstInput?: true;
+  precedingInputSends?: {
+    messagingToolSentTargets: MessagingToolSend[];
+    sentTexts: string[];
+    sentMediaUrls?: string[];
+  };
+  carriedMediaSends?: readonly {
+    sources: readonly string[];
+    messagingToolSentTargets: MessagingToolSend[];
+    messagingToolSentMediaUrls: string[];
+  }[];
+  toolVoiceMediaUrls?: readonly string[];
   blockSourceText?: string;
   blockSourceRange?: readonly [start: number, end: number];
   streamedSourceBoundary?: true;
@@ -264,6 +278,7 @@ export type ReplyPayloadMetadata = {
   ttsTextFallback?: true;
   assistantTranscriptMediaUrls?: string[];
   replyMediaSourceUrls?: ReadonlyMap<string, readonly string[]>;
+  toolCreatedMediaUrls?: readonly string[];
   imageComparison?: { explicit: ReadonlySet<string>; inspected: ReadonlySet<string> };
   replyMediaSelectionChanged?: true;
   assistantMediaFailures?: ReplyMediaFailure[];
@@ -323,6 +338,7 @@ export type ReplyPayloadMetadata = {
   providerFailure?: {
     reason: FailoverReason | null;
     rawError?: string;
+    code?: string;
     rateLimitResetAt?: number;
     rateLimitRetriesExhausted?: number;
   };

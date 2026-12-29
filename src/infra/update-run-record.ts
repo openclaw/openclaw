@@ -187,6 +187,7 @@ export type FinishUpdateRunResult = {
   reason?: string;
   nextAction?: string;
   after?: UpdateRunRecord["after"];
+  confirmedAtMs?: number;
   downtimeMs?: number;
 };
 
@@ -227,6 +228,7 @@ export function finishUpdateRunRecord(
     facts: record.steps.flatMap((step) => step.failureFacts ?? []),
   });
   record.finishedAtMs = now;
+  record.confirmedAtMs ??= result.confirmedAtMs ?? null;
   record.after = { ...record.after, ...result.after };
   // One source: the old Gateway's restart fence to the end of the restarting phase, when the
   // new Gateway is ready. A failed run may end that phase before rollback restores service, so

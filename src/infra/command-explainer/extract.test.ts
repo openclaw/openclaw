@@ -119,7 +119,10 @@ describe("command explainer tree-sitter runtime", () => {
   it.each(["[", "[["])("extracts %s test arguments", async (bracket) => {
     const source = `${bracket} -f package.json ${bracket === "[" ? "]" : "]]"}`;
     const explanation = await explainShellCommand(source);
-    expectCommand(explanation.topLevelCommands, [bracket, "-f", "package.json"]);
+    expectCommand(
+      explanation.topLevelCommands,
+      bracket === "[" ? ["[", "-f", "package.json", "]"] : ["[[", "-f", "package.json"],
+    );
   });
 
   it("projects declaration arguments, substitutions, and dynamic argument spans", async () => {
@@ -188,6 +191,13 @@ describe("command explainer tree-sitter runtime", () => {
       String.raw`printf \u03bb\U0001F980`,
     ],
     ["bash -c 'printf λ🦀'", ["printf", "λ🦀"], "printf λ🦀"],
+    ["sh -c '[ ]'", ["[", "]"], "[ ]"],
+    ["sh -c '[ ok ]'", ["[", "ok", "]"], "[ ok ]"],
+    ['sh -c true""', ["true"], "true"],
+    ["sh -c \"true\"''", ["true"], "true"],
+    ["sh -c 'printf'' %s ok'", ["printf", "%s", "ok"], "printf'' %s ok"],
+    ["sh -c 'printf %s '\\$", ["printf", "%s", "$"], "printf %s '\\$"],
+    ["sh -c 'printf %s '\"value\"", ["printf", "%s", "value"], "printf %s '\"value"],
     ['bash -c "printf a\\\nb"', ["printf", "ab"], "printf a\\\nb"],
     ["bash -c 'cat <<EOF\nλ🦀\nEOF'", ["cat"], "cat"],
   ])("preserves decoded argv and wrapper source spans: %s", async (source, argv, rawCommand) => {
@@ -195,9 +205,21 @@ describe("command explainer tree-sitter runtime", () => {
     expect(explanation.ok).toBe(true);
     expectCommand(explanation.nestedCommands, argv);
     const command = explanation.nestedCommands[0]!;
+    const executable = command.executableSpan;
+    expect(source.slice(executable.startIndex, executable.endIndex)).toBe(argv[0]);
     expect(source.slice(command.span.startIndex, command.span.endIndex)).toBe(rawCommand);
     expect(command.span.startIndex).toBe(source.indexOf(rawCommand));
     expect(command.span.startPosition).toEqual({ row: 0, column: source.indexOf(rawCommand) });
+  });
+
+  it("keeps both executable boundaries across nested quote joins", async () => {
+    const source = `sh -c 'sh -c "printf'' x | ''wc -c"'`;
+    const { nestedCommands } = await explainShellCommand(source);
+    expect(
+      nestedCommands.map(({ executableSpan }) =>
+        source.slice(executableSpan.startIndex, executableSpan.endIndex),
+      ),
+    ).toEqual(["sh", "printf", "wc"]);
   });
 
   it("rejects CRLF shell text rather than normalizing it as a continuation", async () => {
@@ -208,6 +230,10 @@ describe("command explainer tree-sitter runtime", () => {
 
   it("normalizes static shell words before classifying commands", async () => {
     for (const [source, argv] of [
+      ["true $ tail$ == =~ input", ["true", "$", "tail$", "==", "=~", "input"]],
+      ["true 'left'\\$right", ["true", "left$right"]],
+      ["cat 'v{1..3}'x \"v{a..z}\"x", ["cat", "v{1..3}x", "v{a..z}x"]],
+      ["[ a == a ]", ["[", "a", "==", "a", "]"]],
       ["e'c'ho a\\ b \"c d\"", ["echo", "a b", "c d"]],
       ["$'ec\\x68o' hi", ["echo", "hi"]],
     ] as const) {

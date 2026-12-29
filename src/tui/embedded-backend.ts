@@ -19,6 +19,7 @@ import { resolveAgentVerboseDefault, resolveDefaultAgentId } from "../agents/age
 import { resolveAgentDir, resolveSessionAgentId } from "../agents/agent-scope.js";
 import { ensureContextWindowCacheLoaded } from "../agents/context.js";
 import { claimPendingEmbeddedAgentQuestionAnswer } from "../agents/embedded-agent-runner/runs.js";
+import { isAgentHarnessPreflightError } from "../agents/harness/errors.js";
 import { NO_MODEL_CONFIGURED_MESSAGE, resolveThinkingDefault } from "../agents/model-selection.js";
 import { resolvePublishedModelCatalogOwner } from "../agents/prepared-model-catalog-owner.js";
 import {
@@ -54,6 +55,7 @@ import {
   shouldSuppressAssistantEventForLiveChat,
 } from "../gateway/live-chat-projector.js";
 import { buildModelsListResult } from "../gateway/server-methods/models-list-result.js";
+import { createSessionPatchCatalogPreparation } from "../gateway/server-methods/sessions-patch-catalog-preparation.js";
 import { createGatewaySession } from "../gateway/session-create-service.js";
 import { performGatewaySessionReset } from "../gateway/session-reset-service.js";
 import {
@@ -504,7 +506,10 @@ export class EmbeddedTuiBackend implements TuiBackend {
       });
     }
 
-    const defaults = getSessionDefaults(cfg, undefined, { allowPluginNormalization: false });
+    const defaults = getSessionDefaults(cfg, undefined, {
+      agentId: sessionAgentId,
+      allowPluginNormalization: false,
+    });
     const projection = await this.sessionProjection;
     const target = {
       key: canonicalKey,
@@ -559,6 +564,9 @@ export class EmbeddedTuiBackend implements TuiBackend {
       key: opts.key,
       agentId: opts.agentId,
     });
+    const catalogs = createSessionPatchCatalogPreparation((agentId) =>
+      loadPreparedModelCatalogSnapshot({ config: cfg, agentId, readOnly: true }),
+    );
     const applied = await applySessionPatchProjection<{ ok: false; error: ErrorShape }>({
       ...(opts.label === undefined ? { sessionKeys: target.storeKeys } : {}),
       storePath: target.storePath,
@@ -580,12 +588,7 @@ export class EmbeddedTuiBackend implements TuiBackend {
           storeKey: primaryKey,
           agentId: target.agentId,
           patch: opts,
-          loadGatewayModelCatalogSnapshot: () =>
-            loadPreparedModelCatalogSnapshot({
-              config: cfg,
-              agentId: target.agentId,
-              readOnly: true,
-            }),
+          loadGatewayModelCatalogSnapshot: () => catalogs.load(target.agentId),
         }),
     });
     if (!applied.ok) {
@@ -597,7 +600,10 @@ export class EmbeddedTuiBackend implements TuiBackend {
       cfg,
       entries: [{ agentId: target.agentId, sessionKey: canonicalKey, entry: applied.entry }],
     });
+    const catalog = await catalogs.available(target.agentId);
     const projected = projectSessionPatchResult({
+      modelCatalog: catalog?.entries,
+      modelCatalogRouteVariants: catalog?.routeVariants,
       canonicalKey,
       cfg,
       entry: applied.entry,
@@ -765,7 +771,14 @@ export class EmbeddedTuiBackend implements TuiBackend {
     await this.ready;
     await this.preparedModelRuntime.waitUntilReady();
     const cfg = getRuntimeConfig();
-    const agentId = opts?.agentId ?? resolveDefaultAgentId(cfg);
+    const selected = opts?.sessionKey
+      ? await loadGatewaySessionEntryReadOnlyInWorker({
+          cfg,
+          key: opts.sessionKey,
+          agentId: opts.agentId,
+        })
+      : undefined;
+    const agentId = selected?.agentId ?? opts?.agentId ?? resolveDefaultAgentId(cfg);
     return await withPreparedModelCatalogOwner(
       { config: cfg, agentId, readOnly: true },
       async (snapshot) =>
@@ -779,6 +792,12 @@ export class EmbeddedTuiBackend implements TuiBackend {
               },
             },
             agentId,
+            readScope: selected && {
+              agentId,
+              sessionKey: selected.canonicalKey,
+              storePath: selected.storePath,
+              sessionEntry: selected.entry,
+            },
             params: { includeDetails: true },
           })
         ).models,
@@ -1235,7 +1254,12 @@ export class EmbeddedTuiBackend implements TuiBackend {
         this.emitChatTerminal(runId, run, "final", stopReason);
       }
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error);
+      const errorMessage =
+        isAgentHarnessPreflightError(error) && error.userMessage
+          ? error.userMessage
+          : error instanceof Error
+            ? error.message
+            : String(error);
       const outcome = findAgentRunTerminalOutcome(error);
       this.projectTerminalOutcome(
         runId,
