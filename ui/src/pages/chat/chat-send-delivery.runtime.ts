@@ -320,6 +320,13 @@ export async function sendPreparedChatQueueItem(
           );
       const sendingItem = updateQueuedSendItem(host, storageMode, id, (item) => ({
         ...item,
+        ...(!item.intent &&
+        !item.offlineTarget &&
+        !item.localCommandName &&
+        !item.queueMode &&
+        expectedLeafEntryId
+          ? { expectedLeafEntryId: item.expectedLeafEntryId ?? expectedLeafEntryId }
+          : {}),
         sendAttempts: (item.sendAttempts ?? 0) + 1,
         displayTargetRunId,
         waitingForInjection,
@@ -391,8 +398,8 @@ export async function sendPreparedChatQueueItem(
           return "failed";
         }
         const deliveryLeafEntryId =
-          prepared.intent || prepared.offlineTarget
-            ? prepared.expectedLeafEntryId
+          prepared.intent || prepared.offlineTarget || sendingItem.expectedLeafEntryId !== undefined
+            ? sendingItem.expectedLeafEntryId
             : expectedLeafEntryId === undefined && sendingItem.sessionId
               ? null
               : expectedLeafEntryId;

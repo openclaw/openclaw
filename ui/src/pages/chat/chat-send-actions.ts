@@ -10,6 +10,7 @@ import {
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import {
   hasValidQueuedRoutingSessionKey,
+  needsDeliveryCheck,
   sameQueuedDeliveryVersion,
 } from "../../lib/chat/outbox-store-codec.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
@@ -244,6 +245,29 @@ export async function retryQueuedChatMessage(host: ChatHost, id: string, intent:
     item.sendState === "sending" ||
     item.sendState === "waiting-model"
   ) {
+    return;
+  }
+  if (needsDeliveryCheck(item)) {
+    const located = chatOutboxOwner(host).locate(host, id);
+    const current = captureChatConnectionOwner(host);
+    if (
+      userInitiated &&
+      located &&
+      host.connected &&
+      host.currentSessionId === item.sessionId &&
+      hasValidQueuedRoutingSessionKey(item, located.scope) &&
+      chatOutboxItemMatchesPane(host, located.scope, item)
+    ) {
+      const { loadChatHistory } = await retryControlUiImport(() => import("./chat-history.ts"));
+      if (
+        current() &&
+        host.chatQueue.includes(item) &&
+        host.currentSessionId === item.sessionId &&
+        chatOutboxItemMatchesPane(host, located.scope, item)
+      ) {
+        await loadChatHistory(host, { reconcileBeforeSend: true });
+      }
+    }
     return;
   }
   if (item.offlineTarget === "guarded" && item.retryAbortedAttempt) {

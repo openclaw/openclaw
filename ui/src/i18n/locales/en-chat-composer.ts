@@ -233,6 +233,7 @@ const catalog = {
       initialTurnPending: "Follow-ups are on hold. Check the first message.",
       notSent: "Not sent",
       retry: "Retry",
+      checkDelivery: "Check delivery",
       retryQueuedMessage: "Retry queued message",
       discard: "Discard",
       discardPendingMessage:

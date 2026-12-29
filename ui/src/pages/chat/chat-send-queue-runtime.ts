@@ -9,7 +9,10 @@ import {
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { t } from "../../i18n/index.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
-import { sameQueuedDeliveryVersion } from "../../lib/chat/outbox-store-codec.ts";
+import {
+  isBranchBoundInput,
+  sameQueuedDeliveryVersion,
+} from "../../lib/chat/outbox-store-codec.ts";
 import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
 import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
@@ -97,6 +100,39 @@ export function settleQueuedChatSendFailure(
     }
     reportFailure();
     return "failed";
+  }
+  const attempted = readQueuedMessageById(host, id);
+  if (
+    attempted &&
+    isBranchBoundInput(attempted) &&
+    !queued.sendAttempts &&
+    err instanceof GatewayProtocolRequestTimeoutError &&
+    !err.requestSent
+  ) {
+    finishSending();
+    const retained = updateQueuedSendItem(host, storageMode, id, (item) => ({
+      ...item,
+      sendAttempts: 0,
+      sendRequestStartedAtMs: undefined,
+      sendState: "held",
+      sendError: error,
+    }));
+    return retained ? "pending" : storageFailed();
+  }
+  if (
+    attempted &&
+    isBranchBoundInput(attempted) &&
+    (err instanceof GatewayProtocolRequestTimeoutError
+      ? err.requestSent
+      : err instanceof GatewayRequestError
+        ? err.code === "UNAVAILABLE" &&
+          !isChatSessionBusyError(err) &&
+          !isGatewayRestartUnavailableError(err) &&
+          !isGatewaySuspendUnavailableError(err)
+        : /gateway closed|websocket|disconnected/i.test(error))
+  ) {
+    finishSending();
+    return setState("held", error) ? "pending" : storageFailed();
   }
   if (err instanceof GatewayProtocolRequestTimeoutError) {
     finishSending();

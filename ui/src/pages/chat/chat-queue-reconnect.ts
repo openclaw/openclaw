@@ -2,7 +2,10 @@ import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { pendingReconnectDispatch, pendingReconnectRunId } from "../../app/connection-bootstrap.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { outboxOwnerKey } from "../../lib/chat/outbox-owner-registry.ts";
-import { hasValidQueuedRoutingSessionKey } from "../../lib/chat/outbox-store-codec.ts";
+import {
+  hasValidQueuedRoutingSessionKey,
+  isBranchBoundInput,
+} from "../../lib/chat/outbox-store-codec.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import type { SessionScopeHost } from "../../lib/sessions/index.ts";
 import { visibleDeliverySessionMatches } from "../../lib/sessions/navigation.ts";
@@ -126,7 +129,10 @@ function disconnectedSend(item: ChatQueueItem): ChatQueueItem {
   return {
     ...item,
     sendState:
-      item.offlineTarget === "guarded" && item.retryAbortedAttempt ? "held" : "waiting-reconnect",
+      (item.offlineTarget === "guarded" && item.retryAbortedAttempt) ||
+      (item.sendAttempts && isBranchBoundInput(item))
+        ? "held"
+        : "waiting-reconnect",
   };
 }
 

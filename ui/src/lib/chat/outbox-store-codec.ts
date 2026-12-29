@@ -59,6 +59,22 @@ export type StoredComposerSession = StoredGoalDraft & {
   updatedAt: number;
 };
 
+export function isBranchBoundInput(item: ChatQueueItem): boolean {
+  return Boolean(
+    item.sessionId &&
+    item.expectedLeafEntryId &&
+    item.sendRunId &&
+    !item.offlineTarget &&
+    !item.localCommandName &&
+    !item.intent &&
+    !item.queueMode,
+  );
+}
+
+export function needsDeliveryCheck(item: ChatQueueItem): boolean {
+  return item.sendState === "held" && Boolean(item.sendAttempts) && isBranchBoundInput(item);
+}
+
 export function sameQueuedDeliveryDestination(left: ChatQueueItem, right: ChatQueueItem): boolean {
   return (
     left.agentId === right.agentId &&
@@ -82,11 +98,10 @@ export function sameQueuedDeliveryVersion(left: ChatQueueItem, right: ChatQueueI
     left.sendRunId === right.sendRunId &&
     left.retryAbortedAttempt === right.retryAbortedAttempt &&
     left.supersededFailureRunId === right.supersededFailureRunId &&
+    left.expectedLeafEntryId === right.expectedLeafEntryId &&
     left.offlineTarget === right.offlineTarget &&
     (!left.offlineTarget ||
-      (left.sessionId === right.sessionId &&
-        left.expectedLeafEntryId === right.expectedLeafEntryId &&
-        left.queueMode === right.queueMode)) &&
+      (left.sessionId === right.sessionId && left.queueMode === right.queueMode)) &&
     left.sendAttempts === right.sendAttempts &&
     left.sendState === right.sendState &&
     sameQueuedDeliveryDestination(left, right) &&
@@ -272,7 +287,7 @@ export function normalizeStoredQueueItem(
     }
   }
   if (
-    (item.intent || item.offlineTarget) &&
+    (item.intent || item.sessionId) &&
     (entry.expectedLeafEntryId === null || typeof entry.expectedLeafEntryId === "string")
   ) {
     item.expectedLeafEntryId = entry.expectedLeafEntryId;
@@ -408,6 +423,9 @@ export function normalizeStoredQueueItem(
     entry.sendState !== "failed" &&
     item.sendState === "failed"
   ) {
+    item.sendState = "held";
+  }
+  if (attempted && item.sendState === "waiting-reconnect" && isBranchBoundInput(item)) {
     item.sendState = "held";
   }
   if (!hasValidQueuedRoutingSessionKey(item, scope)) {

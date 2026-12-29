@@ -114,7 +114,7 @@ export function ChatSendStatus(props: {
             kind="retry"
             id={status().id}
             callback={retry()}
-            label={action()?.label}
+            label={status().checkDelivery ? t("chat.queue.checkDelivery") : action()?.label}
           />
           <SendStatusAction kind="discard" id={status().id} callback={discard()} />
         </span>
