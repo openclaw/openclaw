@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import { App } from "@slack/bolt";
 import type { RichTextBlock, RichTextSection } from "@slack/types";
 import { WebAPIRateLimitedError, LogLevel, type WebClientOptions } from "@slack/web-api";
+import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   registerSessionBindingAdapter,
@@ -228,12 +229,15 @@ describe("slack prepareSlackMessage inbound contract", () => {
     return createInboundSlackTestContext({ cfg: slackConfig(), ...params });
   }
 
-  function createLookupApp(fetch: NonNullable<WebClientOptions["fetch"]>) {
+  function createLookupApp(
+    fetch: NonNullable<WebClientOptions["fetch"]>,
+    options: WebClientOptions = {},
+  ) {
     return new App({
       token: "synthetic-token",
       signingSecret: "synthetic-signing-secret",
       tokenVerificationEnabled: false,
-      clientOptions: { fetch, logLevel: LogLevel.ERROR },
+      clientOptions: { ...options, fetch, logLevel: LogLevel.ERROR },
     });
   }
 
@@ -1840,6 +1844,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     ["when the initial opener lookup fails", false, false, 717, "initial"],
     ["when the queued opener lookup fails", false, false, 718, "queued"],
     ["when an answered reply is edited", true, false, 719, undefined, true],
+    ["when a batch completes before a reply edit", false, true, 722, undefined, true],
   ] as const)(
     "refreshes selected DM history %s",
     async (
@@ -1904,7 +1909,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       if (answeredBeforeQueue) {
         await answer();
       }
-      if (editReply) {
+      if (editReply && answeredBeforeQueue && !batched) {
         await appendSessionTranscriptMessageByIdentity({
           ...target,
           message: {
@@ -1930,9 +1935,17 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         }
         return slackReply(history.slice(0, params.limit === 1 ? 1 : history.length));
       });
+      const threadFetch: NonNullable<WebClientOptions["fetch"]> = async (_url, init) => {
+        assert(typeof init?.body === "string");
+        const fields = new URLSearchParams(init.body);
+        return Response.json({
+          ok: true,
+          ...(await replies({ limit: Number(fields.get("limit")) })),
+        });
+      };
       const ctx = createInboundSlackCtx({
         cfg: slackConfig({}, { session: { store: storePath } }),
-        appClient: { conversations: { replies } } as unknown as App["client"],
+        app: createLookupApp(threadFetch, { retryConfig: { retries: 0 } }),
       });
       setRuntimeConfigSnapshot(ctx.cfg);
       const prepared = await prepareInbound(ctx, {
@@ -1974,16 +1987,18 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         expect(prepared.ctxPayload.ThreadHistoryBodyForReusedSession).toBeUndefined();
         expect(await refreshedBody()).toBe(captured);
         await answer();
-        await appendSessionTranscriptMessageByIdentity({
-          ...target,
-          message: {
-            role: "user",
-            content: sibling.text,
-            timestamp: now + 1,
-            __openclaw: { transport: { channel: "slack", messageId: sibling.ts } },
-          },
-        });
-        await answer();
+        if (!batched) {
+          await appendSessionTranscriptMessageByIdentity({
+            ...target,
+            message: {
+              role: "user",
+              content: sibling.text,
+              timestamp: now + 1,
+              __openclaw: { transport: { channel: "slack", messageId: sibling.ts } },
+            },
+          });
+          await answer();
+        }
         if (lookupFailure === "queued") {
           await invalidate();
           replies.mockRejectedValue(new Error("opener lookup unavailable"));
@@ -2026,7 +2041,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
           expect(edited).not.toContain("port 3000");
           expect(edited).not.toContain(editReply ? root.text : sibling.text);
         }
-        if (!answeredBeforeQueue && !lookupFailure) {
+        if (!answeredBeforeQueue && !lookupFailure && !editReply) {
           filter?.mockRejectedValue(new Error("transcript history unavailable"));
           await invalidate();
           replies.mockResolvedValue(slackReply([{ ...root, subtype: "tombstone" }]));
@@ -2037,6 +2052,106 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         }
       } finally {
         filter?.mockRestore();
+      }
+    },
+  );
+
+  it.each(["rate limit", "stall", "abort"] as const)(
+    "settles an optional queued history read after %s",
+    async (failure) => {
+      const { storePath } = storeFixture.makeTmpStorePath();
+      const threadNumber = { "rate limit": 730, stall: 731, abort: 732 }[failure];
+      const root = { text: "Deployment context", user: "U1", ts: `${threadNumber}.000` };
+      const sibling = { text: "Use port 3000", user: "U1", ts: `${threadNumber}.100` };
+      const started = createDeferred();
+      const pending = createDeferred<Response>();
+      let queued = false;
+      let attempts = 0;
+      let transportSignal: AbortSignal | undefined;
+      const response = () => Response.json({ ok: true, ...slackReply([root, sibling]) });
+      const fetch: NonNullable<WebClientOptions["fetch"]> = async (_url, init) => {
+        assert(typeof init?.body === "string");
+        if (!queued) {
+          return Response.json({
+            ok: true,
+            ...slackReply(
+              new URLSearchParams(init.body).get("limit") === "1" ? [root] : [root, sibling],
+            ),
+          });
+        }
+        attempts += 1;
+        transportSignal = init.signal;
+        started.resolve();
+        if (failure === "rate limit") {
+          return attempts === 1
+            ? new Response("rate limited", { status: 429, headers: { "retry-after": "0" } })
+            : response();
+        }
+        return pending.promise;
+      };
+      const ctx = createInboundSlackCtx({
+        cfg: slackConfig({}, { session: { store: storePath } }),
+        app: createLookupApp(fetch, {
+          retryConfig: { retries: 1, minTimeout: 1, maxTimeout: 1 },
+        }),
+      });
+      setRuntimeConfigSnapshot(ctx.cfg);
+      const prepared = await prepareInbound(ctx, {
+        text: "Which port?",
+        ts: `${threadNumber + 1}.000`,
+        thread_ts: root.ts,
+      });
+      assert(prepared?.readQueuedThreadStarter);
+      const captured =
+        prepared.ctxPayload.ThreadHistoryBodyForReusedSession?.body ??
+        prepared.ctxPayload.ThreadHistoryBody;
+      const controller = new AbortController();
+      const cancellation = new Error("queued lookup cancelled");
+      const filter = vi
+        .spyOn(
+          await import("openclaw/plugin-sdk/session-transcript-runtime"),
+          "filterAnsweredChannelHistory",
+        )
+        .mockImplementation(async ({ history }) => history);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((delay) => {
+        const deadline = new AbortController();
+        setTimeout(() => deadline.abort(new DOMException("deadline", "TimeoutError")), delay);
+        return deadline.signal;
+      });
+      queued = true;
+      const refresh = prepared.readQueuedThreadStarter(controller.signal).then(
+        (latest) => ({ status: "returned", body: latest?.body }),
+        (error: unknown) => ({ status: error === cancellation ? "aborted" : "failed" }),
+      );
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await started.promise;
+        if (failure === "abort") {
+          controller.abort(cancellation);
+        }
+        const observation = Promise.race([
+          refresh,
+          new Promise<{ status: string }>((resolve) => {
+            timer = setTimeout(() => resolve({ status: "stalled" }), 2_000);
+          }),
+        ]);
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(await observation).toEqual(
+          failure === "abort" ? { status: "aborted" } : { status: "returned", body: captured },
+        );
+        expect(attempts).toBe(1);
+        if (failure !== "rate limit") {
+          expect(transportSignal?.aborted).toBe(true);
+        }
+      } finally {
+        clearTimeout(timer);
+        pending.resolve(response());
+        await refresh;
+        timeout.mockRestore();
+        vi.clearAllTimers();
+        vi.useRealTimers();
+        filter.mockRestore();
       }
     },
   );
