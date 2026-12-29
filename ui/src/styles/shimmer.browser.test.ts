@@ -336,6 +336,7 @@ fixture.describe("Control UI shimmer", () => {
       const text = "Reviewing every release note and checking each screenshot against main";
       const label = (style: string) =>
         `<div class="text-shimmer" style="overflow:hidden;white-space:nowrap;text-overflow:${style}">${text}${light(text)}</div>`;
+      const fitting = `<div><span class="text-shimmer" style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis">Checking main${light("Checking main")}</span></div>`;
       const pieces = `<span>2</span> <bdi style="display:inline-block;max-width:70px;overflow:hidden;text-overflow:ellipsis">مراجعة كل ملاحظات الإصدار</bdi>`;
       const split = `<div class="text-shimmer" style="display:inline-flex;gap:9px;white-space:nowrap">${pieces}<span class="shimmer-light" inert><span><span>${pieces}</span></span></span></div>`;
       const wrapped = `<div>Now <span class="text-shimmer">${text}${light(text)}</span> 4m</div>`;
@@ -345,10 +346,10 @@ fixture.describe("Control UI shimmer", () => {
         styleDocument(
           `${readStyles("styles/base", "styles/activity")}
           #labels { width: 200px; --muted: #888; --text: #888; }
-          .shimmer-light * { animation: none !important; mask: none !important; }
+          .shimmer-light * { animation: none !important; mask: none !important; transform: translateX(calc(var(--shimmer-travel) / 2)); }
           .lit .text-shimmer.text-shimmer { -webkit-text-fill-color: transparent; }
           .plain .shimmer-light { display: none; }`,
-          `<div id="labels" dir="${dir}" class="activity-feed plain">${label("clip")}${label("ellipsis")}${split}${wrapped}${recap("")}${recap('<i class="session-row__spinner"></i>')}</div>`,
+          `<div id="labels" dir="${dir}" class="activity-feed plain">${label("clip")}${label("ellipsis")}${fitting}${split}${wrapped}${recap("")}${recap('<i class="session-row__spinner"></i>')}</div>`,
         ),
       );
       const labels = page.locator("#labels");

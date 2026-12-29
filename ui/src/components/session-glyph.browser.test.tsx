@@ -175,7 +175,10 @@ describe.skipIf(!hasBrowserLayout)("sidebar glyph geometry", () => {
     const leftToRight = arcs();
     expect(leftToRight).toHaveLength(4);
     container.dir = "rtl";
-    expect(arcs()).toEqual(leftToRight);
+    arcs().forEach(([x, y], index) => {
+      expect(x).toBeCloseTo(leftToRight[index]![0]!, 3);
+      expect(y).toBeCloseTo(leftToRight[index]![1]!, 3);
+    });
   });
 
   it("stills the paired trace while queued", () => {

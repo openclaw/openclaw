@@ -1151,30 +1151,30 @@ textarea,
     > span,
     > span > span {
       position: absolute;
-      left: -230%;
-      width: 260%;
+      left: -300%;
+      width: 400%;
       height: 100%;
       animation: text-shimmer var(--text-shimmer-duration, 2.4s) ease-in-out infinite;
     }
 
     > span {
-      --shimmer-travel: 76.92%;
+      --shimmer-travel: 50%;
 
       mask: linear-gradient(
         90deg,
-        transparent,
-        #000 11.54%,
-        transparent 23.08% 76.92%,
-        #000 88.46%,
-        transparent
+        transparent 17.5%,
+        #000 25%,
+        transparent 32.5% 67.5%,
+        #000 75%,
+        transparent 82.5%
       );
     }
 
     > span > span {
       --shimmer-travel: -200%;
 
-      left: 88.46%;
-      width: 38.46%;
+      left: 75%;
+      width: 25%;
     }
 
     [data-text]::before {
