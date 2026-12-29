@@ -121,7 +121,7 @@ function buildMessages(params: {
 }
 
 function summarizeCompletionFailure(result: AssistantMessage) {
-  const { stopReason, errorCode, errorMessage } = result;
+  const { stopReason, errorCode, errorType, errorMessage } = result;
   if (stopReason !== "error" && stopReason !== "aborted") {
     return undefined;
   }
@@ -135,7 +135,11 @@ function summarizeCompletionFailure(result: AssistantMessage) {
       : {}),
     ...(typeof eventsEmitted === "boolean" ? { eventsEmitted } : {}),
   };
-  const failureKind = diagnosticErrorFailureKind({ code: errorCode, message: errorMessage });
+  const failureKind =
+    diagnosticErrorFailureKind({ code: errorCode }) ??
+    (details !== undefined || stopReason === "aborted" || (!errorCode && !errorType)
+      ? diagnosticErrorFailureKind({ message: errorMessage })
+      : undefined);
   return {
     ...(failureKind ? { failureKind } : {}),
     ...(transportFailure.phase || transportFailure.eventsEmitted !== undefined

@@ -824,6 +824,29 @@ describe("runtime.llm.complete", () => {
     }
   });
 
+  it("omits transport failureKind for provider validation errors mentioning timeout", async () => {
+    hoisted.completeWithHostAttributedSimpleCompletionModel.mockResolvedValueOnce(
+      makeAssistantMessageFixture({
+        content: [],
+        errorCode: "unknown_parameter",
+        errorType: "invalid_request_error",
+        errorMessage: "500 Unsupported parameter: timeout",
+        usage: createUsageFixture(0, 0, 0),
+        diagnostics: [],
+      }),
+    );
+    const llm = createRuntimeLlm({ getConfig: () => cfg, authority: { allowComplete: true } });
+
+    const result = await llm.complete({ messages: [{ role: "user", content: "Ping" }] });
+    expect(result.stopReason).toBe("error");
+    const payload = expectSingleLogPayload(hoisted.logger.info, "plugin llm completion", {
+      runId: expect.any(String),
+      stopReason: "error",
+    });
+    expect(payload).not.toHaveProperty("failureKind");
+    expect(payload).not.toHaveProperty("transportFailure");
+  });
+
   it.each([
     ["invalid prompt ECHOED_CODE_TEXT", "bad request ECHOED_TYPE_TEXT"],
     ["tenant-secret-123", "  tenant-secret-456  "],
