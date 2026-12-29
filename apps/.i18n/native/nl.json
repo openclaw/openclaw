@@ -1457,6 +1457,7 @@
     "native.android.b6a850f75a8ff0d7": "Plak een gedeeld Gateway-token of een door de beheerder verstrekt token.",
     "native.android.b6b59c587196816e": "Voor",
     "native.android.b6cbb8ccb07243d6": "${thousands}k",
+    "native.android.b6d478bc81620948": "Dit is het begin van het antwoord. %1$s",
     "native.android.b6d4a2bc10e2a8e9": "Chat vernieuwen",
     "native.android.b6fe88c88e3b6e43": "Gateway heeft de actieve provider voor ${issue.target.title} niet geïdentificeerd",
     "native.android.b703bcf5f901c629": "Video opnemen",
