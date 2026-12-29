@@ -276,6 +276,9 @@ it("unwraps provider-prefixed JSON and Retry-After tails in fallback notices", (
       'HTTP 503: Provider API error (400): {"error":{"code":"unknown_parameter","message":"Request failed."}}',
     ),
   ).toBeNull();
+  expect(
+    parseError('400: Proxy API error (503): {"error":{"code":"1261","message":"Request failed."}}'),
+  ).toBeNull();
 });
 
 it("does not attach invalid status prefixes to API payloads", () => {

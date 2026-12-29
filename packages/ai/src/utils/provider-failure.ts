@@ -16,7 +16,7 @@ const HTTP_STATUS_CODE_PREFIX_RE = new RegExp(
   "i",
 );
 const PROVIDER_WRAPPED_HTTP_STATUS_RE =
-  /^(?:[a-z][\w-]*(?:\s+[a-z][\w-]*){0,3}\s+)?api\s*error\s*(?:\(\s*|http\s+)(\d{3})(?:\s*\))?(?:\s*:\s*([\s\S]*))?$/i;
+  /^(?:[a-z][\w-]*(?:\s+[a-z][\w-]*){0,3}\s+)?api\s*error\s*\((\d{3})\)(?:\s*:\s*([\s\S]*))?$/i;
 const LABELED_HTTP_STATUS_RE =
   /^(?:status code|unexpected status|http status)\s*[:=]?\s*(\d{3})\b(?:\s*[:,]?\s*(?:message\s*:\s*)?([\s\S]*))?$/i;
 const ERROR_STATUS_ENVELOPE_RE = /^error\s*[:,]\s*/i;
@@ -88,17 +88,13 @@ export function extractErrorHttpStatus(
     extractLeadingHttpStatus(candidate) ??
     extractProviderWrappedHttpStatus(candidate) ??
     extractHttpStatusMatch(candidate.match(LABELED_HTTP_STATUS_RE));
-  if (!outer) {
+  if (purpose !== "rejection" || !outer) {
     return outer;
   }
-  const inner = extractErrorHttpStatus(outer.rest, purpose);
-  if (!inner || !isErrorStatus(inner.code)) {
-    return outer;
-  }
-  if (purpose === "rejection") {
-    return { code: isNonValidationStatus(outer.code) ? outer.code : inner.code, rest: inner.rest };
-  }
-  return inner.rest.startsWith("{") ? { code: outer.code, rest: inner.rest } : outer;
+  const inner = extractErrorHttpStatus(outer.rest);
+  return inner && isErrorStatus(inner.code)
+    ? { code: isNonValidationStatus(outer.code) ? outer.code : inner.code, rest: inner.rest }
+    : outer;
 }
 
 // The transport appends timing after a complete body. Leave the original
