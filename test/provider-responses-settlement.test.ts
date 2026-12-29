@@ -1259,7 +1259,7 @@ it.each(
 });
 
 it.each(
-  ["echo", "crossed", "revisions"].flatMap((mode) =>
+  ["echo", "echo growing", "crossed", "revisions", "live copy"].flatMap((mode) =>
     [false, true].map((projected) => ({ mode, projected })),
   ),
 )("Responses repeated index: $mode projected=$projected", async ({ mode, projected }) => {
@@ -1269,13 +1269,16 @@ it.each(
     await observeInterruptedResponses(projected ? "unused" : undefined);
   const block = (text: string) => ({ type: "output_text", text, annotations: [] });
   const item = { id: "msg", type: "message", role: "assistant" };
-  const echo = mode === "echo";
+  const echo = mode.startsWith("echo");
+  const copy = mode === "live copy";
   const crossed = mode === "crossed";
-  const texts = echo
-    ? ["Hello world"]
-    : crossed
-      ? ["header", "status ready", "footer"]
-      : ["go now"];
+  const texts = copy
+    ? ["Status ready"]
+    : echo
+      ? ["Hello world"]
+      : crossed
+        ? ["header", "status ready", "footer"]
+        : ["go now"];
   const final = { ...item, content: texts.map(block) };
   const add = (index: number, text: string) => ({
     type: "response.content_part.added",
@@ -1296,25 +1299,42 @@ it.each(
     yield {
       type: "response.output_item.added",
       output_index: 0,
-      item: { ...item, content: echo ? [block("Hello")] : [] },
+      item: {
+        ...item,
+        content: echo ? [block(mode === "echo" ? "Hello" : "Hel")] : copy ? [block("")] : [],
+      },
     };
     if (!echo) {
-      yield add(1, crossed ? "ready" : "go");
+      yield add(1, crossed || copy ? "ready" : "go");
     }
     clock.mockReturnValue(start + 40);
-    yield echo ? add(0, "Hello") : crossed ? add(0, "header") : done("go now");
-    clock.mockReturnValue(start + 60);
-    yield echo
+    yield copy
       ? {
           type: "response.output_text.delta",
           item_id: "msg",
           output_index: 0,
-          content_index: 0,
-          delta: " world",
+          content_index: 1,
+          delta: "Status ready",
         }
-      : crossed
-        ? add(0, "status ready")
-        : done("go? go now");
+      : echo
+        ? add(0, "Hello")
+        : crossed
+          ? add(0, "header")
+          : done("go now");
+    clock.mockReturnValue(start + 60);
+    yield copy
+      ? done("Status ready")
+      : echo
+        ? {
+            type: "response.output_text.delta",
+            item_id: "msg",
+            output_index: 0,
+            content_index: 0,
+            delta: " world",
+          }
+        : crossed
+          ? add(0, "status ready")
+          : done("go? go now");
     clock.mockReturnValue(start + 100);
     yield { type: "response.output_item.done", output_index: 0, item: final };
     yield {
@@ -1338,9 +1358,9 @@ it.each(
   expect(rendered).toEqual([texts.join("")]);
   expect((await stream.result()).content).toMatchObject([{ type: "text", text: texts.join("") }]);
   expect(await exportedTiming()).toEqual({
-    bound: crossed ? 40 : 20,
-    first: undefined,
-    generation: undefined,
+    bound: copy ? undefined : crossed ? 40 : 20,
+    first: copy ? 40 : undefined,
+    generation: copy ? 60 : undefined,
   });
 });
 

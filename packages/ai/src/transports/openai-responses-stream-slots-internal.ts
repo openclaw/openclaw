@@ -607,13 +607,18 @@ function alignTextSnapshots(
     let at = inside;
     while (source.next) {
       const successor = source.next;
-      const samePart =
-        !projected && successor.refusal === origin.refusal ? successor.text.indexOf(fragment) : -1;
-      const next =
-        samePart >= 0 && !successor.text.includes(fragment, samePart + 1)
-          ? samePart
-          : ((source.align ??= alignTextParts([source], [successor]))(0, fragment, at) ??
-            (samePart >= 0 ? samePart : undefined));
+      let next = (source.align ??= alignTextParts([source], [successor]))(0, fragment, at);
+      if (
+        next === undefined &&
+        !projected &&
+        successor.refusal === origin.refusal &&
+        uniquePosition(source.text, fragment) === at
+      ) {
+        const samePart = successor.text.indexOf(fragment);
+        if (samePart >= 0) {
+          next = samePart;
+        }
+      }
       if (next === undefined) {
         return undefined;
       }
@@ -1004,7 +1009,10 @@ export function createResponsesOutputTracker(
         const previous = current.get(part.index);
         const source: TextOrigin = { ...part };
         if (previous) {
-          if (part.revision || (previous.refusal === part.refusal && previous.text === part.text)) {
+          if (
+            part.revision ||
+            (previous.refusal === part.refusal && part.text.startsWith(previous.text))
+          ) {
             previous.next = source;
           } else {
             (history.priorParts ??= []).push(previous);
