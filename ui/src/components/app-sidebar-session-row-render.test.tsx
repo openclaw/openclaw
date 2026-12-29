@@ -373,7 +373,7 @@ function mountBranch(children: Array<Partial<GatewaySessionRow> & Pick<GatewaySe
     <SessionTree host={host} session={session!} />
   ));
   const toggle = () => fixture.dom.query<HTMLButtonElement>("[data-child-session-toggle]");
-  const marker = () => toggle()?.querySelector(".sidebar-child-session-toggle__marker--running");
+  const marker = () => toggle()?.querySelector(".session-run-spinner");
   return { ...fixture, toggle, marker, update };
 }
 
@@ -381,7 +381,7 @@ it("marks a collapsed branch only while a visible child session runs", () => {
   const { toggle, marker, update } = mountBranch([
     { key: "agent:main:research", hasActiveRun: true, status: "running" },
   ]);
-  expect(marker()).not.toBeNull();
+  expect(marker()?.closest(".sidebar-child-session-toggle__count")?.textContent).toBe("1");
   expect(toggle()?.getAttribute("aria-description")).toBe("Active run");
 
   toggle()?.click();

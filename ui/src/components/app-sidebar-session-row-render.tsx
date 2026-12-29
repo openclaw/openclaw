@@ -395,11 +395,13 @@ function renderRecentSessionRow(params: RecentSessionParams) {
         >
           <span class="sidebar-child-session-toggle__icon" aria-hidden="true">
             <Icon name={childrenExpanded() ? "chevronDown" : "chevronRight"} />
+          </span>
+          <span class="sidebar-child-session-toggle__count">
+            {childCount()}
             <Show when={collapsedChildRunning()}>
-              <span class="sidebar-child-session-toggle__marker sidebar-child-session-toggle__marker--running session-run-spinner" />
+              <span class="session-run-spinner" aria-hidden="true" />
             </Show>
           </span>
-          <span class="sidebar-child-session-toggle__count">{childCount()}</span>
         </button>
       </Show>
       <span class="sidebar-recent-session__aside session-row-aside">

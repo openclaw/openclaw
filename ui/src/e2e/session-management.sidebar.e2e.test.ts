@@ -205,7 +205,7 @@ suite.define(() => {
       await initialToggle.waitFor();
       expect(await initialToggle.getAttribute("aria-expanded")).toBe("false");
       await expect.poll(() => page.locator(".sidebar-recent-session--child").count()).toBe(0);
-      const runningMarker = initialToggle.locator(".sidebar-child-session-toggle__marker--running");
+      const runningMarker = initialToggle.locator(".session-run-spinner");
       await expect.poll(() => runningMarker.count()).toBe(1);
       expect(await parent.locator(".sidebar-session-indicator .session-glyph__ring").count()).toBe(
         0,
