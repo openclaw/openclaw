@@ -1,5 +1,6 @@
 import type { ImageGenerationRequest } from "openclaw/plugin-sdk/image-generation";
 import { generateImage } from "openclaw/plugin-sdk/image-generation-runtime";
+import { encodePngRgba } from "openclaw/plugin-sdk/media-runtime";
 import * as providerAuth from "openclaw/plugin-sdk/provider-auth-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createModelProviderConfig } from "../test-support/model-provider-config.test-support.js";
@@ -143,6 +144,7 @@ describe("fal image-generation provider", () => {
     size?: string;
     resolution?: "2K";
     applied?: string;
+    output?: Buffer;
     mode: "generate" | "style" | "edit";
   }>([
     {
@@ -179,6 +181,7 @@ describe("fal image-generation provider", () => {
       size: "1080x1350",
       applied: "4:5",
       mode: "generate",
+      output: encodePngRgba(Buffer.alloc(4 * 5 * 4, 255), 4, 5),
     },
     {
       model: "fal-ai/nano-banana-2/edit",
@@ -214,7 +217,7 @@ describe("fal image-generation provider", () => {
     const inputImages = testCase.mode === "generate" ? undefined : [image];
     fetchWithSsrFGuardMock
       .mockResolvedValueOnce(releasedJson({ images: [{ url: "https://v3.fal.media/out.png" }] }))
-      .mockResolvedValueOnce(releasedImage(Buffer.from("png-data")));
+      .mockResolvedValueOnce(releasedImage(testCase.output ?? Buffer.from("png-data")));
 
     const result = await generateImage(
       {
@@ -246,7 +249,9 @@ describe("fal image-generation provider", () => {
     expect(result.normalization?.aspectRatio).toEqual(
       testCase.requested && testCase.requested !== testCase.applied
         ? { requested: testCase.requested, applied: testCase.applied }
-        : undefined,
+        : testCase.size && !testCase.requested && testCase.applied
+          ? { applied: testCase.applied, derivedFrom: "size" }
+          : undefined,
     );
     expectFalJsonPost({
       url: `https://fal.run/${testCase.model}`,

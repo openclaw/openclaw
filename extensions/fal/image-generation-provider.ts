@@ -33,6 +33,10 @@ const FAL_KREA_2_MODEL_PREFIX = "krea/v2/";
 const FAL_KREA_2_MEDIUM_MODEL = "krea/v2/medium/text-to-image";
 const FAL_KREA_2_LARGE_MODEL = "krea/v2/large/text-to-image";
 const FAL_NANO_BANANA_MODEL = "fal-ai/nano-banana";
+const FAL_NANO_BANANA_2_MODELS: readonly string[] = [
+  `${FAL_NANO_BANANA_MODEL}-2`,
+  `${FAL_NANO_BANANA_MODEL}-2/edit`,
+];
 const FAL_NANO_BANANA_2_LITE_MODEL = "google/nano-banana-2-lite";
 const FAL_GROK_IMAGINE_MODEL = "xai/grok-imagine-image";
 const FAL_GPT_IMAGE_25_MODELS = [
@@ -447,8 +451,9 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
         sizes: [...FAL_SUPPORTED_SIZES],
         sizesByModel: {
           ...mapGptImage25Models(() => []),
-          [`${FAL_NANO_BANANA_MODEL}-2`]: [],
-          [`${FAL_NANO_BANANA_MODEL}-2/edit`]: [],
+          ...Object.fromEntries(
+            FAL_NANO_BANANA_2_MODELS.map<[string, string[]]>((model) => [model, []]),
+          ),
           [FAL_KREA_2_MEDIUM_MODEL]: [],
           [FAL_KREA_2_LARGE_MODEL]: [],
         },
@@ -580,6 +585,7 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
           ? normalized
           : "medium";
       }
+      let sizeDerivedAspectRatio: string | undefined;
       if (schema.geometry === "native_aspect_ratio") {
         if (req.resolution && schema.referenceImages === "image_style_references") {
           throw new Error("fal Krea 2 supports aspectRatio but not resolution overrides");
@@ -603,6 +609,9 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
               ? candidate
               : best;
           }, undefined);
+          if (FAL_NANO_BANANA_2_MODELS.includes(requestedModel)) {
+            sizeDerivedAspectRatio = nativeAspectRatio;
+          }
         }
         if (nativeAspectRatio) {
           requestBody.aspect_ratio = nativeAspectRatio;
@@ -712,7 +721,19 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
         return {
           images,
           model,
-          metadata: payload.prompt ? { prompt: payload.prompt } : undefined,
+          metadata:
+            payload.prompt || sizeDerivedAspectRatio
+              ? {
+                  ...(payload.prompt ? { prompt: payload.prompt } : {}),
+                  ...(sizeDerivedAspectRatio
+                    ? {
+                        requestedSize: req.size,
+                        normalizedAspectRatio: sizeDerivedAspectRatio,
+                        aspectRatioDerivedFromSize: true,
+                      }
+                    : {}),
+                }
+              : undefined,
         };
       } finally {
         await release();
