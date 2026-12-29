@@ -411,6 +411,42 @@ describe("CronService restart catch-up", () => {
     );
   });
 
+  it("keeps a delayed startup retry eligible for announcement", async () => {
+    const start = Date.now();
+    const report = job({
+      schedule: { kind: "cron", expr: "0 17 * * *", tz: "UTC", staggerMs: 0 },
+      sessionTarget: "isolated",
+      payload: { kind: "agentTurn", message: "daily report" },
+      delivery: { mode: "announce", channel: "telegram", to: "123" },
+      state: { nextRunAtMs: start },
+    });
+    const run = vi
+      .fn<CronServiceDeps["runIsolatedAgentJob"]>()
+      .mockResolvedValueOnce({
+        status: "error",
+        executionStarted: false,
+        error: "preflight failed",
+        errorClassification: { kind: "transient-preflight" },
+      })
+      .mockResolvedValue({ status: "ok", delivered: true });
+    const { deps } = await fixture([report], {
+      runIsolatedAgentJob: run,
+      startupDeferredMissedAgentJobDelayMs: 120_000,
+    });
+    const state = createCronServiceState(deps);
+    await onTimer(state);
+    expect(state.store?.jobs[0]?.state.nextRunAtMs).toBe(start + 30_000);
+    vi.setSystemTime(start + 4 * 3_600_000);
+    await runMissedJobs(state, { deferAgentWork: true });
+    expect(run).toHaveBeenCalledOnce();
+    vi.setSystemTime(Date.now() + 120_000);
+    await onTimer(state);
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(
+      resolveStaleCronDeliveryError({ job: run.mock.calls[1]![0].job, runStartedAt: Date.now() }),
+    ).toBeUndefined();
+  });
+
   it("keeps a rate-limit retry preserved by a manual run until its scheduled time", async () => {
     const retryAt = time("2025-12-13T04:30:00Z");
     vi.setSystemTime(time("2025-12-13T04:05:01Z"));

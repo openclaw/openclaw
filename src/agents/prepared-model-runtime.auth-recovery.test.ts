@@ -1207,7 +1207,7 @@ describe("scheduled catalog recovery across host thaw", () => {
     expect(mocks.resolveAmbientCredentials).toHaveBeenCalledTimes(2);
   });
 
-  it.for(["after-settlement", "concurrent"] as const)(
+  it.for(["after-settlement", "concurrent", "concurrent-scheduled"] as const)(
     "recovers after a host thaw fires while a scheduled recovery attempt is in flight (%s)",
     async (waiterTiming, { signal }) => {
       const { input } = await failCatalogRecovery();
@@ -1225,8 +1225,13 @@ describe("scheduled catalog recovery across host thaw", () => {
       try {
         await withinTest(attempt.entered, signal);
         notifyPreparedModelRuntimeHostThaw();
-        if (waiterTiming === "concurrent") {
-          waiter = loadPublishedDispatch({ agentId: "default", demand: "scheduled" });
+        if (waiterTiming !== "after-settlement") {
+          waiter = loadPublishedDispatch({
+            agentId: "default",
+            demand: "scheduled",
+            waitForReplacement:
+              waiterTiming === "concurrent-scheduled" ? (pending) => pending : undefined,
+          });
         }
         attempt.release();
         const firstError = await first.catch((error: unknown) => error);

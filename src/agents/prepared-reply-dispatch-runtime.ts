@@ -169,9 +169,21 @@ export class PreparedReplyDispatchPublicationOwner {
         assertPreparedModelRuntimeAdmissionCanWait(pendingOwner);
       }
       if (!demandPrepared) {
-        await this.host.ensureReady(params);
         demandPrepared = true;
-        if (!replacement || !params.waitForReplacement) {
+        const wait = params.waitForReplacement;
+        if (!replacement || !wait) {
+          await this.host.ensureReady(params);
+          continue;
+        }
+        let observed = false;
+        await this.host.ensureReady({
+          ...params,
+          waitForReplacement: (pending, signal) => {
+            observed = true;
+            return wait(pending, signal);
+          },
+        });
+        if (observed) {
           continue;
         }
       }

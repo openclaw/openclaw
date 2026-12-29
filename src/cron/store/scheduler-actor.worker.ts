@@ -99,6 +99,16 @@ function readJobs(database: OpenClawStateDatabase, storeKey: string): CronJob[] 
   ).store.jobs;
 }
 
+function scheduleStartupCatchup(job: CronJob, wakeAtMs: number | undefined) {
+  const retry = pendingCronRetry(job);
+  setCronOccurrence(
+    job,
+    wakeAtMs,
+    retry && wakeAtMs !== undefined ? { ...retry, retryAtMs: wakeAtMs } : undefined,
+  );
+  job.state.startupCatchupAtMs = wakeAtMs;
+}
+
 function startupCatchupWakeAtMs(job: CronJob): number | undefined {
   return (
     job.state.admissionDeferred?.retryAtMs ??
@@ -162,8 +172,7 @@ export function settleCronStartupBatchInWorker(
             job.state.admissionDeferred.retryAtMs = wakeAtMs;
           } else {
             delete job.state.admissionDeferred;
-            job.state.nextRunAtMs = wakeAtMs;
-            job.state.startupCatchupAtMs = wakeAtMs;
+            scheduleStartupCatchup(job, wakeAtMs);
           }
         }
         updateCronRuntimeRow(db, storeKey, job, previousEnabled);
@@ -392,7 +401,7 @@ function boundedCatchup(
         });
         if (
           wakeAtMs !== undefined &&
-          (job.state.restartRetryConsumed || pendingCronRetry(job) || job.schedule.kind === "at")
+          (job.state.restartRetryConsumed || job.schedule.kind === "at")
         ) {
           job.state.admissionDeferred = {
             reason: "Waiting after restart",
@@ -402,8 +411,7 @@ function boundedCatchup(
           };
           job.state.startupCatchupAtMs = undefined;
         } else {
-          job.state.nextRunAtMs = wakeAtMs;
-          job.state.startupCatchupAtMs = wakeAtMs;
+          scheduleStartupCatchup(job, wakeAtMs);
         }
         if (delayMs === undefined && wakeAtMs !== undefined) {
           overflow.set(job.id, {
