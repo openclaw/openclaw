@@ -242,7 +242,6 @@ export async function admitScheduledOccurrence(
     }
     const { admitCronGuest } = await import("../gateway/operator-run-recovery.js");
     return admitCronGuest(
-      job.guestLimit.profileId,
       agentId,
       job.guestLimit,
       params.resolveGatewayContext?.(),

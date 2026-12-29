@@ -202,7 +202,6 @@ async function admitQueuedSource(
 }
 
 export async function admitCronGuest(
-  profileId: string,
   agentId: string,
   ceiling: BoundParticipationCeiling,
   context: GatewayRequestContext | undefined,
@@ -212,7 +211,7 @@ export async function admitCronGuest(
   if (!context) {
     throw new GatewayOperatorAccessUnavailableError();
   }
-  const facts = { kind: "person", snapshot: { profileId }, agentId } as const;
+  const facts = { kind: "person", snapshot: { profileId: ceiling.profileId }, agentId } as const;
   const admitted = decideOperatorAdmission(facts, await prepareOperatorAdmission(facts, context));
   if (
     ![admitted.authority.scopes, scopeLimit ?? admitted.authority.scopes].every((scopes) =>

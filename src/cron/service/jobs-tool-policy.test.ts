@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { createDueIsolatedJob } from "../../../test/helpers/cron/service-regression-fixtures.js";
 import { resolveCronRunAdmissionSource } from "../run-authority.js";
+import { participationAllowsTool } from "../../agents/participation-ceiling.js";
 import { resolveCronRunToolsAllow } from "../tools-allow.js";
 import type { CronStoredJob, CronToolsAllowExecTarget } from "../types.js";
 import {
@@ -163,4 +164,58 @@ it("changes an older automation's sign-in record only for a new owner or an Open
   expect(edited({ profileId: "alice" })).toBeUndefined();
   expect(edited(structuredClone(throughOpenClawId))).toEqual({ kind: "openclaw-id", lineage });
   expect(edited({ profileId: "bob" }, "bob")).toEqual({ kind: "gateway" });
+});
+
+it("keeps a guest's automation within the invitation it was saved under", () => {
+  const invitation = (
+    tools: string[],
+    sessionKey = "agent:main:invited",
+  ): NonNullable<CronStoredJob["guestLimit"]> => ({
+    kind: "send",
+    profileId: "guest",
+    sessionKey,
+    tools,
+    permission: "read-only",
+    source: {
+      agentId: "main",
+      sessionId: "session",
+      lifecycleRevision: null,
+      creatorProfileId: "alice",
+      root: "/workspace",
+    },
+  });
+  const allowed = (limit: CronStoredJob["guestLimit"]) =>
+    limit && ["read", "exec", "write"].filter((tool) => participationAllowsTool(limit, tool));
+  const created = toolJob(["read"]);
+  applyCronSaver({
+    job: created,
+    saver: { profileId: "guest", guestLimit: invitation(["read", "exec"]) },
+  });
+  expect(created).toMatchObject({
+    ownerProfileId: "guest",
+    guestLimit: { sessionKey: "agent:main:invited", tools: ["read", "exec"] },
+  });
+
+  const edited = (
+    saver: Parameters<typeof applyCronSaver>[0]["saver"],
+    change: Partial<CronStoredJob> = {
+      payload: { kind: "script", script: "return { edited: true }", toolsAllow: ["read"] },
+    },
+  ) => {
+    const job: CronStoredJob = { ...structuredClone(created), ...change };
+    applyCronSaver({ job, previousJob: created, saver });
+    return job.guestLimit;
+  };
+  expect(allowed(edited({ profileId: "guest", guestLimit: invitation(["read"]) }))).toEqual([
+    "read",
+  ]);
+  expect(
+    allowed(edited({ profileId: "guest", guestLimit: invitation(["read", "exec", "write"]) })),
+  ).toEqual(["read", "exec"]);
+  expect(
+    edited({ profileId: "guest", guestLimit: invitation(["write"], "agent:main:other") }),
+  ).toEqual(created.guestLimit);
+  expect(edited(undefined)).toEqual(created.guestLimit);
+  expect(edited({ profileId: "guest" }, { description: "Renamed" })).toEqual(created.guestLimit);
+  expect(edited({ profileId: "alice" }, { ownerProfileId: "alice" })).toBeUndefined();
 });
