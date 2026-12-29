@@ -1841,7 +1841,9 @@ export async function runAcpHarnessAttempt(params: {
               assertActive();
             }
             const messageBoundary =
-              event.messageId && segmentMessageId ? event.messageId !== segmentMessageId : undefined;
+              event.messageId && segmentMessageId
+                ? event.messageId !== segmentMessageId
+                : undefined;
             const sameIdentifiedSegment = Boolean(segmentText && messageBoundary === false);
             if (segmentText && (messageBoundary ?? fallbackBoundary)) {
               finishSegment();

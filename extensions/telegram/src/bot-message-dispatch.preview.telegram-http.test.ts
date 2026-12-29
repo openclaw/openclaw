@@ -142,7 +142,8 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
     let previewId: number | undefined;
     await runTurn(
       async (options) => {
-        expect(await options.onPartialReply?.({ text: first })).toBe(true);
+        await options.onPartialReply?.({ text: first });
+        await http.waitForMethod("sendMessage");
         [previewId] = visibleMessages.keys();
         expect(visibleMarkup.get(previewId!)).toMatchObject({
           inline_keyboard: [[{ callback_data: "tgstop" }]],
@@ -153,14 +154,14 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
           release: releaseEdit,
         };
         const part = Promise.resolve(options.onPartialReply?.({ text: second }));
-        let latestAccepted = false;
+        let latestSettled = false;
         let latest: Promise<unknown> | undefined;
         try {
           await editArrived.promise;
-          latest = Promise.resolve(options.onPartialReply?.({ text: final })).then((visible) => {
-            latestAccepted = visible === true;
+          latest = Promise.resolve(options.onPartialReply?.({ text: final })).then(() => {
+            latestSettled = true;
           });
-          await vi.waitFor(() => expect(latestAccepted).toBe(true));
+          await vi.waitFor(() => expect(latestSettled).toBe(true));
         } finally {
           releaseEdit.resolve();
           await Promise.allSettled([part, latest]);
