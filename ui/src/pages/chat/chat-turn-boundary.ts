@@ -164,7 +164,7 @@ export function chatItemStartsUserTurn(item: ChatItem | MessageGroup): boolean {
   const role = item.role.toLowerCase();
   return (
     role === "user" ||
-    messageStartsProjectedTurnBoundary(item.messages[0]?.message) ||
+    (!item.continuesTurn && messageStartsProjectedTurnBoundary(item.messages[0]?.message)) ||
     (role === "assistant" && assistantGroupIsIndependentBoundary(item))
   );
 }
