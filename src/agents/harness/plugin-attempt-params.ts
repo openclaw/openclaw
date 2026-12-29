@@ -69,7 +69,6 @@ export async function preparePluginHarnessParams<
     pluginHarnessToolPolicySafeDeniedTools:
       policies.safeDeniedToolNames.length > 0 ? policies.safeDeniedToolNames : undefined,
     pluginHarnessToolPolicyRestricted: policies.toolPolicyRestricted,
-    pluginHarnessScheduledOwnerToolPolicyRestricted: policies.scheduledOwnerToolPolicyRestricted,
     pluginHarnessToolPolicyScope: hasRuntimePluginToolGrant ? "turn" : policies.toolPolicyScope,
   };
   const effectiveParams = nativePermissionsConsented

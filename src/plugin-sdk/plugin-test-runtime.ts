@@ -79,11 +79,7 @@ type AgentHarnessHostTestAttempt = Omit<
   Parameters<
     typeof import("../agents/harness/host-capability.js").createAgentHarnessHostCapabilities
   >[0]["attempt"],
-  | "admittedRunContext"
-  | "hostCapabilities"
-  | "disableToolSearch"
-  | "sessionReadScopeKey"
-  | "pluginHarnessScheduledOwnerToolPolicyRestricted"
+  "admittedRunContext" | "hostCapabilities" | "disableToolSearch" | "sessionReadScopeKey"
 >;
 
 type PluginHarnessTestOperatorSource = Pick<

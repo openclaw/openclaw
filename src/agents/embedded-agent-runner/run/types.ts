@@ -134,7 +134,6 @@ export type EmbeddedRunAttemptParams = HarnessAttemptBase & {
   hostCapabilities?: import("../../harness/host-capability-types.js").AgentHarnessHostCapabilities;
   operation?: "attempt" | "settled-tool-finalization";
   pluginHarnessToolPolicyRestricted?: boolean;
-  pluginHarnessScheduledOwnerToolPolicyRestricted?: boolean;
   preparedWebSearchPolicy?: {
     allowed: boolean;
     persistentAllowed: boolean;

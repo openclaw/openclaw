@@ -3,10 +3,10 @@ import type { CodexRunAttemptParams } from "./attempt-params.js";
 export function resolveScheduledCodexAppGrant(
   params: Pick<
     CodexRunAttemptParams,
-    "scheduledRuntimeAuthority" | "pluginHarnessScheduledOwnerToolPolicyRestricted"
+    "scheduledRuntimeAuthority" | "scheduledOwnerToolPolicyRestricted"
   >,
 ): CodexRunAttemptParams["scheduledRuntimeAuthority"] {
-  return params.pluginHarnessScheduledOwnerToolPolicyRestricted === true
+  return params.scheduledOwnerToolPolicyRestricted === true
     ? undefined
     : params.scheduledRuntimeAuthority;
 }
