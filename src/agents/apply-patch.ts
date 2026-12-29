@@ -32,6 +32,7 @@ import {
   resolveFileMutationQueueKey,
   withFileMutationQueueKeysResolution,
 } from "./sessions/tools/file-mutation-queue.js";
+import { fileWriteObserver } from "./sessions/tools/file-write-verification.js";
 import { ToolInputError } from "./tool-input-error.js";
 import { assertNoGitPathSegment, resolveHostRootAsync } from "./workspace-write-scope.js";
 
@@ -587,6 +588,7 @@ async function commitPatchHunks(
         ops: fileOps,
         operation: "add",
       });
+      fileWriteObserver.getStore()?.(target.resolved, "", hunk.contents);
       changedPaths.added.add(target.display);
       continue;
     }
@@ -610,6 +612,7 @@ async function commitPatchHunks(
         operation: "move",
       });
       await fileOps.remove(target.resolved);
+      fileWriteObserver.getStore()?.(moveTarget.resolved, "", applied);
       changedPaths.modified.add(moveTarget.display);
       continue;
     }
@@ -619,6 +622,7 @@ async function commitPatchHunks(
     } else {
       noOpPaths.delete(target.display);
       await fileOps.writeFile(target.resolved, applied);
+      fileWriteObserver.getStore()?.(target.resolved, existing, applied);
       changedPaths.modified.add(target.display);
     }
   }

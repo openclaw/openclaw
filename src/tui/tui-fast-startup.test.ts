@@ -225,22 +225,32 @@ describe("runTui progressive non-blocking startup", () => {
     ctrl.resolveMainHistory();
     try {
       await vi.waitFor(() => expect(term.renderedText()).toContain("local ready"));
-      for (const [field, name] of [
-        ["identity", "Clawtrice"],
-        ["identity.name", "Nova"],
+      for (const [field, main, other] of [
+        ["main", "Clawtrice", "Robin"],
+        ["main.identity.name", "Nova", "Robin"],
+        ["other.identity", "Nova", "Pip"],
       ] as const) {
         vi.mocked(ctrl.backend.listAgents).mockResolvedValue({
           defaultId: "main",
           mainKey: "main",
           scope: "per-sender",
-          agents: [{ id: "main", name }],
+          agents: [
+            { id: "main", name: main },
+            { id: "other", name: other },
+          ],
         });
         ctrl.backend.onEvent?.({
           event: "config.changed",
-          payload: { changedPaths: [`agents.entries.main.${field}`] },
+          payload: { changedPaths: [`agents.entries.${field}`] },
         });
+        const switching = field.startsWith("other.");
+        if (switching) {
+          term.emitInput("/agent other");
+          term.emitInput("\r");
+        }
+        const agent = switching ? `other (${other})` : `main (${main})`;
         await vi.waitFor(() =>
-          expect(term.renderedText()).toContain(`agent main (${name}) | session main`),
+          expect(term.renderedText()).toContain(`agent ${agent} | session main`),
         );
       }
     } finally {

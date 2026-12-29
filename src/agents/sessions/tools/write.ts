@@ -14,6 +14,7 @@ import {
 import { assertFileToolNotAborted } from "./file-tool-abort.js";
 import { planFileWriteDiff } from "./file-tool-planning.js";
 import {
+  fileWriteObserver,
   type PersistedFileStat,
   readPersistedFileStat,
   verifyPersistedUtf8File,
@@ -172,6 +173,7 @@ export function createWriteTool(
               } satisfies WriteToolDetails,
             );
           }
+          let beforeText = precheck.beforeStat === null ? "" : precheck.beforeText;
           let details: WriteToolDetails;
           if (Buffer.byteLength(content, "utf8") > WRITE_DIFF_MAX_BYTES) {
             details =
@@ -182,7 +184,6 @@ export function createWriteTool(
                   : { changed: true };
           } else {
             const beforeStat = precheck.beforeStat;
-            let beforeText = precheck.beforeText;
             if (
               beforeText === undefined &&
               !precheck.readAttempted &&
@@ -219,6 +220,7 @@ export function createWriteTool(
                 `Write verification failed for ${path}: the persisted regular file does not match the requested content. Inspect the target and retry.`,
               );
             }
+            fileWriteObserver.getStore()?.(absolutePath, beforeText, content);
             return successfulWriteResult(path, content, details);
           } catch (error: unknown) {
             if (isWriteRecoveryCandidate(error, signal)) {
@@ -228,6 +230,7 @@ export function createWriteTool(
                 (precheck.state === "unknown" &&
                   (await didWriteMetadataChange(absolutePath, precheck.beforeStat, ops, signal)));
               if (verified && changed) {
+                fileWriteObserver.getStore()?.(absolutePath, beforeText, content);
                 return successfulWriteResult(path, content, details);
               }
             }

@@ -19,6 +19,7 @@ import {
 import { assertFileToolNotAborted } from "./file-tool-abort.js";
 import { planFileEdit } from "./file-tool-planning.js";
 import {
+  fileWriteObserver,
   type PersistedFileStat,
   readPersistedFileStat,
   verifyPersistedUtf8File,
@@ -175,6 +176,7 @@ export function createEditTool(
               );
             }
 
+            fileWriteObserver.getStore()?.(absolutePath, rawContent, plan.content);
             return textResult<EditToolDetails>(
               `Successfully replaced ${editCount} block(s) in ${path}.`,
               { changed: true, ...plan.receipt },
@@ -186,6 +188,7 @@ export function createEditTool(
               recoveryContent !== undefined &&
               (await verifyPersistedUtf8File(absolutePath, recoveryContent, ops, signal))
             ) {
+              fileWriteObserver.getStore()?.(absolutePath, rawContent, recoveryContent);
               return textResult<EditToolDetails>(
                 `Successfully replaced ${editCount} block(s) in ${path}.`,
                 { changed: true, diff: "" },

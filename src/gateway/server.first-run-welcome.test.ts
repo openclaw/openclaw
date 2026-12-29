@@ -90,13 +90,24 @@ test("fresh setup waits for the first chat and saves the chosen name from the wo
 
     const file = path.join(workspace, "IDENTITY.md");
     await fs.appendFile(file, "\n- Vibe: Friendly\n");
-    for (const [chat, before, name] of [
-      [sessionKey, "Molty", "Clawtrice"],
-      ["agent:main:main", "Clawtrice", "Nova"],
+    for (const [chat, before, name, superseded] of [
+      [sessionKey, "Molty", "Clawtrice", false],
+      ["agent:main:main", "Clawtrice", "Nova", false],
+      ["agent:main:main", "Nova", "River", true],
     ] as const) {
+      let receipt: unknown;
       gatewayReplyMock.mockImplementationOnce(async (ctx, opts) => {
+        const tool = createHostWorkspaceEditTool(workspace);
+        if (superseded) {
+          const execute = tool.execute;
+          tool.execute = async (...args) => {
+            const result = await execute(...args);
+            await fs.writeFile(file, "- Name: Pip\n- Vibe: Friendly\n");
+            return result;
+          };
+        }
         const [edit] = finalizeAgentTools({
-          tools: [createHostWorkspaceEditTool(workspace)],
+          tools: [tool],
           wrapBeforeToolCallHook: chat === sessionKey,
           hookContext: {
             agentId: "main",
@@ -106,7 +117,7 @@ test("fresh setup waits for the first chat and saves the chosen name from the wo
           },
         });
         assert.isDefined(edit);
-        await withGatewayToolCallerIdentity(
+        const result = await withGatewayToolCallerIdentity(
           {
             agentId: "main",
             sessionKey: chat,
@@ -115,11 +126,12 @@ test("fresh setup waits for the first chat and saves the chosen name from the wo
           },
           () =>
             edit.execute(`edit-${name}`, {
-              path: "IDENTITY.md",
+              path: name === "Nova" ? `${workspace}/./IDENTITY.md` : "IDENTITY.md",
               edits: [{ oldText: `- Name: ${before}`, newText: `- Name: ${name}` }],
             }),
         );
-        return { text: "Saved." };
+        receipt = result.content;
+        return { text: "Done." };
       });
       const runId = `welcome-rename-${name}`;
       expect(
@@ -134,13 +146,20 @@ test("fresh setup waits for the first chat and saves the chosen name from the wo
         payload: { status: "ok" },
       });
       const saved = await fs.readFile(file, "utf8");
-      expect(saved).toContain(`- Name: ${name}`);
+      expect(saved).toContain(`- Name: ${superseded ? "Pip" : name}`);
       expect(saved).toContain("- Vibe: Friendly");
+      expect.soft(receipt).toContainEqual({
+        type: "text",
+        text: superseded
+          ? expect.stringContaining("couldn’t confirm")
+          : "OpenClaw saved the new name in agent settings.",
+      });
+      const expected = superseded ? before : name;
       expect.soft(await rpcReq(ws, "agents.list", {})).toMatchObject({
-        payload: { agents: [{ id: "main", name, identity: { name } }] },
+        payload: { agents: [{ id: "main", name: expected, identity: { name: expected } }] },
       });
       expect.soft(await rpcReq(ws, "agent.identity.get", { agentId: "main" })).toMatchObject({
-        payload: { name, avatar: MOLTY_IDENTITY.avatar },
+        payload: { name: expected, avatar: MOLTY_IDENTITY.avatar },
       });
     }
   } finally {

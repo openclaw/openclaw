@@ -14,7 +14,11 @@ import {
   listAgentEntries,
   pruneAgentConfig,
 } from "../../commands/agents.config.js";
-import { mutateConfigFileWithRetry, transformConfigFileWithRetry } from "../../config/config.js";
+import {
+  mutateConfigFileWithRetry,
+  readConfigFileSnapshot,
+  transformConfigFileWithRetry,
+} from "../../config/config.js";
 import { containsEnvVarReference } from "../../config/env-substitution.js";
 import type { ConfigWriteOptions } from "../../config/io.js";
 import {
@@ -171,81 +175,83 @@ export async function updateAgentConfigEntry(
   });
 }
 
-export async function prepareAgentIdentityEdit(
+export async function saveAgentIdentityEdit(
   cfg: OpenClawConfig,
   agentId: string,
+  edit: { filePath: string; before?: string; content: string },
   assertCurrent: (() => void) | undefined,
-) {
+): Promise<string | undefined> {
   const previous = resolveAgentConfig(cfg, agentId)?.identity?.name;
   const dir = resolveAgentWorkspaceDir(cfg, agentId);
-  if (!isConfiguredAgent(cfg, agentId) || getAgentWorkspaceAccess(dir)) {
-    return;
+  if (
+    !isConfiguredAgent(cfg, agentId) ||
+    getAgentWorkspaceAccess(dir) ||
+    path.resolve(dir, DEFAULT_IDENTITY_FILENAME) !== edit.filePath
+  ) {
+    return undefined;
   }
-  const readName = async () => {
-    const file = await readWorkspaceFileWithGuards({
-      workspaceDir: dir,
-      filePath: path.join(dir, DEFAULT_IDENTITY_FILENAME),
-      rejectAliases: true,
-    });
-    if (!file.ok && file.reason !== "path") {
-      return null;
-    }
-    return file.ok ? parseIdentityMarkdown(file.content)?.name : undefined;
-  };
-  const before = await readName();
-  return async () => {
-    const updated = await readName();
-    if (before === null || updated === null) {
-      return "Could not verify the agent name. Do not report a successful rename.";
-    }
-    if (!updated || updated === previous) {
-      return undefined;
-    }
-    if (!assertCurrent) {
-      return "The name in IDENTITY.md differs from agent settings. Only the owner can save the new name in settings.";
-    }
-    if (updated === before) {
-      return `The name in IDENTITY.md is unchanged and differs from settings. If the user asked to save that name, run openclaw agents set-identity --agent ${agentId} --name "<name>" with the name safely quoted. Confirm only on success.`;
-    }
-    const name = sanitizeAgentIdentityLine(updated);
-    const failed = "The identity file changed, but I couldn’t confirm the name in agent settings.";
-    if (containsEnvVarReference(name)) {
-      throw new Error(failed);
-    }
-    const application = createRuntimeConfigWriteApplication(
-      captureGatewayRootWorkAdmissionContinuationScope()?.run,
-    );
-    let alreadySaved = false;
-    try {
-      await updateAgentConfigEntry(
-        {
-          agentId,
-          identity: { name },
-          assertCurrent,
-          validate: (latest) => {
-            if (resolveAgentWorkspaceDir(latest, agentId) !== dir || getAgentWorkspaceAccess(dir)) {
-              throw new AgentConfigPreconditionError("Agent workspace changed");
-            }
-            const current = resolveAgentConfig(latest, agentId)?.identity?.name;
-            if (current !== previous) {
-              alreadySaved = current === name;
-              throw new AgentConfigPreconditionError("Agent identity changed");
-            }
-          },
+  const updated = parseIdentityMarkdown(edit.content)?.name;
+  if (!updated || updated === previous) {
+    return undefined;
+  }
+  if (!assertCurrent) {
+    return "The name in IDENTITY.md differs from agent settings. Only the owner can save the new name in settings.";
+  }
+  const failed = "The identity file changed, but I couldn’t confirm the name in agent settings.";
+  const pending =
+    "The name was saved in settings. Restart the Gateway to apply it before confirming the live name.";
+  if (edit.before === undefined || parseIdentityMarkdown(edit.before)?.name === updated) {
+    return "The file edit did not verify a name change. Check the live agent name before confirming a rename.";
+  }
+  const name = sanitizeAgentIdentityLine(updated);
+  const file = await readWorkspaceFileWithGuards({
+    workspaceDir: dir,
+    filePath: edit.filePath,
+    rejectAliases: true,
+  });
+  if (
+    !file.ok ||
+    parseIdentityMarkdown(file.content)?.name !== updated ||
+    containsEnvVarReference(name)
+  ) {
+    return failed;
+  }
+  const application = createRuntimeConfigWriteApplication(
+    captureGatewayRootWorkAdmissionContinuationScope()?.run,
+  );
+  let alreadySaved = false;
+  try {
+    await updateAgentConfigEntry(
+      {
+        agentId,
+        identity: { name },
+        assertCurrent,
+        validate: (latest) => {
+          if (resolveAgentWorkspaceDir(latest, agentId) !== dir || getAgentWorkspaceAccess(dir)) {
+            throw new AgentConfigPreconditionError("Agent workspace changed");
+          }
+          const current = resolveAgentConfig(latest, agentId)?.identity?.name;
+          if (current !== previous) {
+            alreadySaved = current === name;
+            throw new AgentConfigPreconditionError("Agent identity changed");
+          }
         },
-        attachRuntimeConfigWriteApplication({}, application),
-      );
-    } catch (error) {
-      if (alreadySaved && error instanceof AgentConfigPreconditionError) {
-        return undefined;
-      }
-      throw new Error(failed, { cause: error });
+      },
+      attachRuntimeConfigWriteApplication({}, application),
+    );
+  } catch (error) {
+    if (alreadySaved && error instanceof AgentConfigPreconditionError) {
+      return pending;
     }
-    if (!application.claimed || (await application.result) !== "applied") {
-      throw new Error(failed);
-    }
-    return "OpenClaw saved the new name in agent settings.";
-  };
+    throw new Error(failed, { cause: error });
+  }
+  if (!application.claimed || (await application.result) !== "applied") {
+    const saved = await readConfigFileSnapshot();
+    return saved.valid && resolveAgentConfig(saved.sourceConfig, agentId)?.identity?.name === name
+      ? pending
+      : failed;
+  }
+  return "OpenClaw saved the new name in agent settings.";
 }
 
 export async function deleteAgentConfigEntry(params: {

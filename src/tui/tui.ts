@@ -2431,10 +2431,13 @@ async function runConfiguredTui(
 
   const handleConfigChanged = (payload: unknown) => {
     const paths = asOptionalObjectRecord(payload)?.changedPaths;
-    const entry = `agents.entries.${state.currentAgentId}`;
     if (
       !Array.isArray(paths) ||
-      !["name", "identity", "identity.name"].some((key) => paths.includes(`${entry}.${key}`))
+      !paths.some(
+        (key) =>
+          typeof key === "string" &&
+          /^agents(?:\.entries(?:\.[^.]+(?:\.(?:name|identity(?:\.name)?))?)?)?$/.test(key),
+      )
     ) {
       return;
     }

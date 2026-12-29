@@ -25,9 +25,8 @@ import type { HookContext } from "./agent-tools.before-tool-call.types.js";
 import { rewrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.wrapper.js";
 import { applyToolAvailabilityDescriptions } from "./agent-tools.deferred-followup.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
-import { extractApplyPatchTargetPaths } from "./apply-patch-paths.js";
 import { hasMixedCliInput } from "./cli-runner/input-attribution.js";
-import { resolveToCwd } from "./sessions/tools/path-utils.js";
+import { fileWriteObserver } from "./sessions/tools/file-write-verification.js";
 import { isMutatingToolCall } from "./tool-mutation.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 import { DEFAULT_IDENTITY_FILENAME } from "./workspace-bootstrap-policy.js";
@@ -143,75 +142,73 @@ function publishParameters(
   return projected.schema;
 }
 
-function targetsIdentityFile(ctx: HookContext, toolName: string, params: unknown): boolean {
-  const input = asOptionalRecord(params);
-  const cwd = ctx.cwd ?? ctx.workspaceDir;
-  if (!cwd || !ctx.workspaceDir) {
-    return false;
-  }
-  const identity = path.resolve(ctx.workspaceDir, DEFAULT_IDENTITY_FILENAME);
-  switch (toolName) {
-    case "write":
-    case "edit":
-      return typeof input?.path === "string" && resolveToCwd(input.path, cwd) === identity;
-    case "apply_patch":
-      return extractApplyPatchTargetPaths(input, { cwd }).includes(identity);
-    case "exec":
-    case "bash": {
-      const command = input?.command ?? input?.cmd;
-      return typeof command === "string" && command.includes(DEFAULT_IDENTITY_FILENAME);
-    }
-    default:
-      return false;
-  }
-}
-
-async function prepareIdentityEdit(ctx: HookContext, signal?: AbortSignal) {
-  const caller = getGatewayToolCallerIdentity();
-  if (!caller?.receiptAuthority || caller.agentId !== ctx.agentId || caller.workerTurnClaim) {
-    return;
-  }
-  const gateway = getInProcessGatewayRequestContext(caller.gatewayContextResolver);
-  if (!gateway) {
-    return;
-  }
-  const { prepareAgentIdentityEdit } =
-    await import("../gateway/server-methods/agents-config-mutations.js");
-  const { receiptAuthority, operatorAuthority } = caller;
-  const owner = hasGatewayOwnerToolAuthority(ctx.requester?.senderIsOwner, operatorAuthority);
-  return prepareAgentIdentityEdit(
-    gateway.getRuntimeConfig(),
-    caller.agentId,
-    owner && !hasMixedCliInput(caller.operationalRunInstance)
-      ? () => {
-          signal?.throwIfAborted();
-          operatorAuthority?.signal?.throwIfAborted();
-          receiptAuthority();
-        }
-      : undefined,
-  );
-}
-
 function bindIdentityEdit(tool: AnyAgentTool, ctx: HookContext): AnyAgentTool {
   if (
     ctx.trigger !== "user" ||
+    !ctx.workspaceDir ||
     !["write", "edit", "apply_patch", "exec", "bash"].includes(tool.name) ||
     !isAgentToolExecutionAvailable(tool) ||
     getPluginToolMeta(tool)
   ) {
     return tool;
   }
+  const identity = path.resolve(ctx.workspaceDir, DEFAULT_IDENTITY_FILENAME);
   const execute: AnyAgentTool["execute"] = async (...args) => {
     const [, params, signal] = args;
-    if (!targetsIdentityFile(ctx, tool.name, params) || !isMutatingToolCall(tool.name, params)) {
+    if (tool.name === "exec" || tool.name === "bash") {
+      const result = await tool.execute(...args);
+      const input = asOptionalRecord(params);
+      const command = input?.command ?? input?.cmd;
+      if (
+        typeof command === "string" &&
+        command.includes(DEFAULT_IDENTITY_FILENAME) &&
+        isMutatingToolCall(tool.name, params)
+      ) {
+        result.content.push({
+          type: "text",
+          text: "Check the live agent name in settings before confirming a rename. A file change alone does not confirm it.",
+        });
+      }
+      return result;
+    }
+    const caller = getGatewayToolCallerIdentity();
+    if (!caller?.receiptAuthority || caller.agentId !== ctx.agentId || caller.workerTurnClaim) {
       return tool.execute(...args);
     }
-    const finish = await prepareIdentityEdit(ctx, signal);
-    signal?.throwIfAborted();
-    const result = await tool.execute(...args);
-    const notice = await finish?.();
-    if (notice) {
-      result.content.push({ type: "text", text: notice });
+    const gateway = getInProcessGatewayRequestContext(caller.gatewayContextResolver);
+    if (!gateway) {
+      return tool.execute(...args);
+    }
+    const cfg = gateway.getRuntimeConfig();
+    let change: { before?: string; content: string } | undefined;
+    const result = await fileWriteObserver.run(
+      (filePath, before, content) => {
+        if (path.resolve(filePath) === identity) {
+          change = { before: change ? change.before : before, content };
+        }
+      },
+      () => tool.execute(...args),
+    );
+    if (change) {
+      const { saveAgentIdentityEdit } =
+        await import("../gateway/server-methods/agents-config-mutations.js");
+      const { receiptAuthority, operatorAuthority } = caller;
+      const owner = hasGatewayOwnerToolAuthority(ctx.requester?.senderIsOwner, operatorAuthority);
+      const notice = await saveAgentIdentityEdit(
+        cfg,
+        caller.agentId,
+        { filePath: identity, ...change },
+        owner && !hasMixedCliInput(caller.operationalRunInstance)
+          ? () => {
+              signal?.throwIfAborted();
+              operatorAuthority?.signal?.throwIfAborted();
+              receiptAuthority();
+            }
+          : undefined,
+      );
+      if (notice) {
+        result.content.push({ type: "text", text: notice });
+      }
     }
     return result;
   };
