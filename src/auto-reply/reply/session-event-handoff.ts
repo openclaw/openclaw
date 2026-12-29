@@ -311,13 +311,8 @@ export function enqueueSessionEventForHost(
       throw new Error("Session event agent is being deleted");
     }
     options.scheduledAutomation?.assertCurrent();
-    if (
-      operation &&
-      (operation.abortSignal.aborted || !isCurrentSessionControllerOperation(operation))
-    ) {
-      if (options.execResultStored && startedAtMs === undefined) {
-        operation.abortSignal.throwIfAborted();
-      }
+    operation?.abortSignal.throwIfAborted();
+    if (operation && !isCurrentSessionControllerOperation(operation)) {
       throw new Error("Session event admission no longer owns its destination");
     }
   };
