@@ -21,7 +21,7 @@ import { t } from "../lib/reactive/i18n.ts";
 import { observeResize } from "../lib/reactive/observers.ts";
 import { projectOwner } from "../lib/reactive/projection.ts";
 import { observeWindowResize } from "../lib/reactive/window-resize.ts";
-import { setShellSidebarWidth } from "../lib/right-dock-width.ts";
+import { onChatPanelResize, setShellSidebarWidth } from "../lib/right-dock-width.ts";
 import { resolveUiSelectedSessionAgentId } from "../lib/sessions/session-key.ts";
 import { registerToastContainer } from "../lib/toast.ts";
 import { PluginSurface } from "../plugins/control-ui-view.solid.tsx";
@@ -100,6 +100,7 @@ export function ApplicationShell(props: {
       setShellSidebarWidth(0);
     };
   });
+  onSettled(() => onChatPanelResize(() => props.host.fitNavigationToContent(content.offsetWidth)));
   onSettled(() => {
     props.host.fitNavigationToContent(content.offsetWidth);
     return observeResize(

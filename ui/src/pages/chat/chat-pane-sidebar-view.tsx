@@ -14,6 +14,8 @@ import "../../styles/chat/mobile-host.css";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import { elementRef } from "../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { observeResize } from "../../lib/reactive/observers.ts";
+import { reserveChatPanel } from "../../lib/right-dock-width.ts";
 import type { ElementProperties } from "../../types/solid-elements.d.ts";
 import type {
   RegionProps,
@@ -76,6 +78,19 @@ export function SidebarRegionView(props: SidebarRegionViewProps) {
   let region!: HTMLDivElement;
   let header!: HTMLDivElement;
   let primary!: HTMLDivElement;
+  // The measured width covers every layout: a panel below the chat takes none of it.
+  onSettled(() => {
+    const stop = observeResize([region, primary], () =>
+      reserveChatPanel(
+        primary,
+        primary.offsetWidth && Math.max(0, region.clientWidth - primary.offsetWidth),
+      ),
+    );
+    return () => {
+      stop();
+      reserveChatPanel(primary, 0);
+    };
+  });
   let outlet!: HTMLDivElement;
   const elements: NonNullable<RegionProps["elements"]> = {
     get shell() {

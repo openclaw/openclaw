@@ -106,5 +106,35 @@ export function reserveRightDock(dock: RightDock, visible: boolean) {
 // Browser, Desktop and Link Reader unmount on session routes. Only these
 // shell docks can still need the space gained by auto-collapsing navigation.
 export function hasSessionRightDock() {
-  return [...openDocks].some(({ prefix }) => prefix === "terminal" || prefix === "assistant");
+  return (
+    chatPanelWidth() > 0 ||
+    [...openDocks].some(({ prefix }) => prefix === "terminal" || prefix === "assistant")
+  );
+}
+
+// A panel inside a chat takes its width from the page, so the page's own width
+// does not show it to the shell. Each open chat reports it here instead.
+const chatPanels = new Map<Element, number>();
+const chatPanelListeners = new Set<() => void>();
+
+// Split chats can be stacked, so adding their panels up would count the same width twice.
+export function chatPanelWidth() {
+  return Math.max(0, ...chatPanels.values());
+}
+
+export function reserveChatPanel(chat: Element, width: number) {
+  if ((chatPanels.get(chat) ?? 0) === width) {
+    return;
+  }
+  if (width > 0) {
+    chatPanels.set(chat, width);
+  } else {
+    chatPanels.delete(chat);
+  }
+  chatPanelListeners.forEach((listener) => listener());
+}
+
+export function onChatPanelResize(listener: () => void) {
+  chatPanelListeners.add(listener);
+  return () => void chatPanelListeners.delete(listener);
 }

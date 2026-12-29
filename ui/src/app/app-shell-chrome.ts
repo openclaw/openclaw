@@ -32,6 +32,7 @@ import {
   resolveNewSessionShortcut,
 } from "../lib/keyboard-shortcut-contract.ts";
 import { listen } from "../lib/reactive/listener.ts";
+import { chatPanelWidth } from "../lib/right-dock-width.ts";
 import { isTerminalAvailable } from "../lib/terminal-availability.ts";
 import {
   CHAT_HISTORY_RECOVERY_CHANGED_EVENT,
@@ -76,6 +77,7 @@ import {
 } from "./native-web-chrome.ts";
 import { NavDrawerSwipeLoader } from "./nav-drawer-swipe-loader.ts";
 import {
+  CHAT_BESIDE_PANEL_MIN_WIDTH,
   NAVIGATION_AUTO_COLLAPSE_IDLE,
   NAVIGATION_OPENED_BY_USER,
   nextNavigationAutoCollapse,
@@ -373,7 +375,7 @@ export class ShellChromeOwner {
     const host = this.host;
     host.desktopNavigationExpanded = false;
     host.navigationAutoCollapse = visible
-      ? nextNavigationAutoCollapse(NAVIGATION_OPENED_BY_USER, this.centerColumnWidth(), false)
+      ? this.nextAutoCollapse(NAVIGATION_OPENED_BY_USER, false)
       : NAVIGATION_AUTO_COLLAPSE_IDLE;
     host.context?.navigation.update({ navCollapsed: !visible });
   };
@@ -386,9 +388,8 @@ export class ShellChromeOwner {
     const firstFit = this.contentWidth === undefined;
     this.contentWidth = contentWidth;
     const previous = host.navigationAutoCollapse;
-    host.navigationAutoCollapse = nextNavigationAutoCollapse(
+    host.navigationAutoCollapse = this.nextAutoCollapse(
       previous,
-      this.centerColumnWidth(),
       host.context?.navigation.snapshot.navCollapsed ?? false,
     );
     if (firstFit && host.navigationAutoCollapse.collapsed !== previous.collapsed) {
@@ -396,10 +397,21 @@ export class ShellChromeOwner {
     }
   };
 
+  private nextAutoCollapse(state: NavigationAutoCollapse, preferenceCollapsed: boolean) {
+    return nextNavigationAutoCollapse(
+      state,
+      this.centerColumnWidth(),
+      preferenceCollapsed,
+      chatPanelWidth() > 0 ? CHAT_BESIDE_PANEL_MIN_WIDTH : undefined,
+    );
+  }
+
   private centerColumnWidth(): number | null {
     const host = this.host;
     const context = host.context;
-    const rightDockWidth = (host.shellElement?.clientWidth ?? 0) - (this.contentWidth ?? 0);
+    const panelWidth = chatPanelWidth();
+    const rightDockWidth =
+      (host.shellElement?.clientWidth ?? 0) - (this.contentWidth ?? 0) + panelWidth;
     if (
       this.contentWidth === undefined ||
       rightDockWidth < 1 ||
@@ -413,7 +425,7 @@ export class ShellChromeOwner {
     const railWidth = host.shellElement?.classList.contains("shell--navigation-rail")
       ? NAVIGATION_RAIL_WIDTH
       : 0;
-    return this.contentWidth - railWidth - context.navigation.snapshot.navWidth;
+    return this.contentWidth - panelWidth - railWidth - context.navigation.snapshot.navWidth;
   }
 
   readonly handleNativeToggleSearch = (event: Event): void => {
