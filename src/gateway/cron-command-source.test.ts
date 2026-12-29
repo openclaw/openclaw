@@ -193,6 +193,78 @@ it("stops a running command with its owner's work", async () => {
   );
 });
 
+it("waits until a running command has ended when its owner's OpenClaw ID is unlinked", async () => {
+  await withOpenClawTestState(
+    { scenario: "minimal", prepareProfileCatalog: true },
+    async ({ stateDir }) => {
+      const context = createContext();
+      const resolveGatewayContext = () => context;
+      context.resolveGatewayContext = resolveGatewayContext;
+      const profile = await ensureCanonicalGatewayOwnerProfile("Synthetic owner");
+      const cron = new CronService({
+        storePath: path.join(stateDir, "cron", "jobs.json"),
+        scheduler: createTestGatewayScheduler(),
+        cronEnabled: true,
+        defaultAgentId: "main",
+        log: silent,
+        enqueueSystemEvent: () => {},
+        runIsolatedAgentJob: async () => ({ status: "ok" }),
+        runCommandJob: (params) => runCronHostCommand(params, resolveGatewayContext),
+      });
+      context.cron = cron;
+      const started = path.join(stateDir, "command-started");
+      const isRunning = (pid: number) => {
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      try {
+        const job = await cron.add(
+          {
+            name: "device command",
+            enabled: true,
+            schedule: { kind: "every", everyMs: 3_600_000 },
+            sessionTarget: "isolated",
+            wakeMode: "next-heartbeat",
+            payload: {
+              kind: "command",
+              argv: [
+                process.execPath,
+                "-e",
+                `process.on("SIGTERM", () => {});
+                 setTimeout(() => {}, 60_000);
+                 require("node:fs").writeFileSync(${JSON.stringify(started)}, String(process.pid));`,
+              ],
+              timeoutSeconds: 60,
+            },
+          },
+          { saver: { profileId: profile.id } },
+        );
+        const running = cron.run(job.id, "force");
+        const pid = await vi.waitFor(
+          () => {
+            const value = Number(fs.readFileSync(started, "utf8"));
+            expect(value).toBeGreaterThan(0);
+            return value;
+          },
+          { timeout: 15_000 },
+        );
+        expect(isRunning(pid)).toBe(true);
+        expect(await cron.stopOpenClawIdRuns()).toEqual({ stopRequested: 1 });
+        expect(isRunning(pid)).toBe(false);
+        await running;
+        expect(cron.getJob(job.id)?.state.lastRunStatus).toBe("error");
+        expect(cron.getJob(job.id)?.enabled).toBe(true);
+      } finally {
+        cron.stop();
+      }
+    },
+  );
+});
+
 it("the role writer settles the selected direct Cron process tree and preserves another requester", async () => {
   await withOpenClawTestState(
     { scenario: "minimal", prepareProfileCatalog: true },
