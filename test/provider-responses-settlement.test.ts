@@ -1168,6 +1168,12 @@ it.each(
               "readded",
               "readded cleared",
               "readded cleared projected",
+              "readded done",
+              "readded done confirmed",
+              "readded done projected",
+              "readded done confirmed projected",
+              "filled",
+              "filled projected",
             );
           }
           if (!added.length) {
@@ -1189,6 +1195,8 @@ it.each(
     const projected = history.endsWith("projected");
     const competing = history.startsWith("competing");
     const cleared = history.startsWith("readded cleared");
+    const revised = history.startsWith("readded done");
+    const filled = history.startsWith("filled");
     const { model, source, stream, requestObservation, projectSnapshotText } =
       await observeInterruptedResponses(projected ? "Status: " : undefined);
     const block = (text: string) => ({ type: "output_text", text, annotations: [] });
@@ -1201,11 +1209,13 @@ it.each(
       id: "text",
       type: "message",
       role: "assistant",
-      content: competing
-        ? [block("Status: ready")]
-        : repeated
-          ? [block("Status: ready / ready."), block("footer")]
-          : [...(interleaved ? [block(liveText)] : []), block("answer"), ...added.map(block)],
+      content: filled
+        ? [block("Status: ready!")]
+        : competing
+          ? [block("Status: ready")]
+          : repeated
+            ? [block("Status: ready / ready."), block("footer")]
+            : [...(interleaved ? [block(liveText)] : []), block("answer"), ...added.map(block)],
     };
     const thought = {
       id: "reason",
@@ -1226,11 +1236,13 @@ it.each(
                 content:
                   history === "null"
                     ? null
-                    : populated
-                      ? [block("old answer x"), block("answer"), block("end")]
-                      : readded
-                        ? [block(cleared ? "draft" : "draft answer")]
-                        : [],
+                    : filled
+                      ? [block("ready"), block("")]
+                      : populated
+                        ? [block("old answer x"), block("answer"), block("end")]
+                        : readded
+                          ? [block(cleared || revised ? "draft" : "draft answer")]
+                          : [],
               },
       };
       if (populated && history !== "populated") {
@@ -1245,14 +1257,32 @@ it.each(
             : { type: "response.content_part.done", part: block(sibling) }),
         };
       }
-      if (cleared) {
+      if (filled) {
+        clock.mockReturnValue(start + 30);
+        yield {
+          type: "response.output_text.delta",
+          item_id: "text",
+          content_index: 0,
+          output_index: 0,
+          delta: "!",
+        };
+        clock.mockReturnValue(start + 40);
+        yield {
+          type: "response.content_part.added",
+          item_id: "text",
+          content_index: 1,
+          output_index: 0,
+          part: block("Status: ready!"),
+        };
+      }
+      if (cleared || revised) {
         clock.mockReturnValue(start + 30);
         yield {
           type: "response.output_text.done",
           output_index: 0,
           item_id: "text",
           content_index: 0,
-          text: "",
+          text: revised ? "draft" : "",
         };
       }
       if (readded) {
@@ -1265,7 +1295,7 @@ it.each(
           part: block("answer"),
         };
       }
-      if (cleared) {
+      if (cleared || history.includes("confirmed")) {
         clock.mockReturnValue(start + 50);
         yield {
           type: "response.output_text.done",
@@ -1275,7 +1305,7 @@ it.each(
           text: "answer",
         };
       }
-      const order = populated || readded ? [] : history === "reversed" ? [1, 0] : [0, 1];
+      const order = populated || readded || filled ? [] : history === "reversed" ? [1, 0] : [0, 1];
       for (const [arrival, index] of order.entries()) {
         const text = competing
           ? index === 0
@@ -1367,20 +1397,24 @@ it.each(
     expect((await stream.result()).content).toMatchObject([
       {
         type: "text",
-        text: competing
+        text: filled
           ? projected
-            ? "ready"
-            : "Status: ready"
-          : repeated
-            ? "Status: ready / ready.footer"
-            : (interleaved ? liveText : "") + "answer" + added.join(""),
+            ? "ready!"
+            : "Status: ready!"
+          : competing
+            ? projected
+              ? "ready"
+              : "Status: ready"
+            : repeated
+              ? "Status: ready / ready.footer"
+              : (interleaved ? liveText : "") + "answer" + added.join(""),
       },
       { type: "thinking", thinking: "live" },
     ]);
     expect(await exportedTiming()).toEqual({
-      bound: history === "reversed" || repeated || populated ? 20 : 40,
-      first: undefined,
-      generation: undefined,
+      bound: filled ? undefined : history === "reversed" || repeated || populated ? 20 : 40,
+      first: filled ? 30 : undefined,
+      generation: filled ? 70 : undefined,
     });
   },
 );
