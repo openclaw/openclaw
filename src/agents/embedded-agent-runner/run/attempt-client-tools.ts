@@ -146,7 +146,11 @@ export function prepareEmbeddedAttemptClientTools(params: {
       : coreBuiltinToolNames;
     const clientToolNameConflicts = findClientToolNameConflicts({
       tools: params.clientTools ?? [],
-      existingToolNames: [...clientConflictToolNames, ...AGENT_RESERVED_TOOL_NAMES],
+      existingToolNames: [
+        ...clientConflictToolNames,
+        ...AGENT_RESERVED_TOOL_NAMES,
+        ...(params.toolSearchCatalogRef?.reservedNativeNames ?? []),
+      ],
     });
     if (clientToolNameConflicts.length > 0) {
       throw new Error(`${CLIENT_TOOL_NAME_CONFLICT_PREFIX} ${clientToolNameConflicts.join(", ")}`);
@@ -167,12 +171,6 @@ export function prepareEmbeddedAttemptClientTools(params: {
       selection: params.codeModeControlsEnabledForRun ? undefined : search,
     });
     clientToolDefs = clientToolSearch.tools;
-    const reservedNativeNames = params.toolSearchCatalogRef?.reservedNativeNames;
-    if (reservedNativeNames?.size) {
-      clientToolDefs = clientToolDefs.filter(
-        (tool) => !reservedNativeNames.has(normalizeToolPolicyName(tool.name)),
-      );
-    }
     const sideEffectToolOwners = collectSideEffectToolOwners(
       [...params.uncompactedEffectiveTools, ...clientToolDefs],
       {

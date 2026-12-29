@@ -501,16 +501,30 @@ describe("prepareEmbeddedAttemptClientTools", () => {
         entries: [],
       };
       prepareSessionToolSurface({ ...pin, tools: [...controls, record] });
-      const clientTools = [clientTool(includeOnly ? record.name : "KNOWLEDGE_REMEMBER")];
-      const result = prepare({
-        attemptConfig: config,
-        toolSearchRuntimeConfig: config,
-        catalogRef,
-        clientTools,
-        uncompactedEffectiveTools: [...controls, record],
-        effectiveTools: restored.tools,
-        pinTools: (tools) => prepareSessionToolSurface({ ...pin, tools, clientTools }),
-      });
+      const resume = (clientTools: ReturnType<typeof clientTool>[]) =>
+        prepare({
+          attemptConfig: config,
+          toolSearchRuntimeConfig: config,
+          catalogRef,
+          clientTools,
+          uncompactedEffectiveTools: [...controls, record],
+          effectiveTools: restored.tools,
+          pinTools: (tools) => prepareSessionToolSurface({ ...pin, tools, clientTools }),
+        });
+      const conflict = direct && !dispatch && !includeOnly;
+      if (conflict) {
+        for (const name of [record.name, "KNOWLEDGE_REMEMBER"]) {
+          expect(() => resume([clientTool(name)])).toThrow(/client tool name conflict/i);
+        }
+        const runtime = new ToolSearchRuntime(
+          { config, catalogRef },
+          resolveToolSearchConfig(config),
+        );
+        await expect(runtime.describe(record.name)).resolves.toMatchObject({ name: record.name });
+      }
+      const result = resume(
+        conflict ? [] : [clientTool(includeOnly ? record.name : "KNOWLEDGE_REMEMBER")],
+      );
       if (includeOnly) {
         await wrappedTool(result.clientToolDefs).execute("resumed", {});
         expect(result.clientToolCallSlots).toEqual([completedSlot("resumed", record.name, {})]);
