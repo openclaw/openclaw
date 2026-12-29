@@ -271,7 +271,7 @@ query_repository() {
       done
       return 1 ;;
     blobless)
-      remote_settings=$("$git" "$@" config --get-regexp '^(remote\\..*\\.(url|promisor|partialclonefilter)|core[.](sparsecheckout|packedgitwindowsize|packedgitlimit)|extensions[.]partialclone|log[.]follow)$' 2>/dev/null) || return 1
+      remote_settings=$("$git" "$@" config --get-regexp '^(remote\\..*\\.(url|promisor|partialclonefilter)|core[.](sparsecheckout|packedgitwindowsize|packedgitlimit)|extensions[.]partialclone|log[.]follow|diff[.]submodule)$' 2>/dev/null) || return 1
       remote_settings="
 $remote_settings
 "
@@ -426,7 +426,7 @@ EOF
         esac
         if [ -n "$local_path" ] && [ "$local_path" != "$url" ]; then
           raw_url=$url
-          case $remote_settings in *"
+          case $prepared_show_fetch:$remote_settings in 1:*|*"
 remote.$remote.url "*)
             # Git uses the first URL, before any insteadOf substitution. Swap NUL
             # and LF so head selects a complete value even across embedded lines.
@@ -438,6 +438,7 @@ remote.$remote.url "*)
           esac
           "$git" "$@" config --local --fixed-value --replace-all "remote.$remote.url" "$local_path" "$raw_url" || return 1
         fi
+        [ "$prepared_show_fetch:$remote" != 1:origin ] || continue
         for setting in promisor:true partialclonefilter:blob:none; do
           key=remote.$remote.\${setting%%:*}
           value=\${setting#*:}
@@ -892,20 +893,25 @@ is_lazy_blob_fetch() {
 }
 filter_local_prefetch() {
   [ "\${#chunk}" -le 131072 ] || return 1
-  ids=$(printf '%s' "$chunk" | LC_ALL=C command -p awk '
-    NR > 2048 || length($0) != 40 && length($0) != 64 || /[^0-9a-f]/ { exit 1 }
-    { print }
+  format=$("$git" rev-parse --show-object-format 2>/dev/null) || return 1
+  case $format in sha1) width=40 ;; sha256) width=64 ;; *) return 1 ;; esac
+  probes=$(printf '%s' "$chunk" | LC_ALL=C command -p awk -v width="$width" '
+    NR > 2048 || length($0) != width || /[^0-9a-f]/ { exit 1 }
+    { print "--disambiguate=" $0 }
   ') || return 1
-  # A hook or another linked checkout can supply a packed blob while Git is running.
-  checked=$(printf '%s' "$chunk" | GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= "$git" cat-file --batch-check='%(objectname) %(objecttype)' 2>/dev/null) || return 1
-  printf '%s\\n\\n%s\\n' "$ids" "$checked" | LC_ALL=C command -p awk '
-    !checking && !NF { checking = 1; next }
-    !checking { ids[++n] = $0; next }
-    { oid = ids[++i] }
-    $0 == oid " blob" { next }
-    $0 != oid " missing" { exit 1 }
-    { print oid }
-    END { if (n != i) exit 1 }
+  [ -n "$probes" ] || return 1
+  # Full hex IDs avoid fetching missing cat-file inputs on older Git or
+  # expanding trees in rev-list. A full SHA-256 batch can exceed ARG_MAX.
+  present=$(printf '%s\\n' "$probes" | GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= command -p xargs -n 256 "$git" rev-parse 2>/dev/null) || return 1
+  if [ -n "$present" ]; then
+    checked=$(printf '%s\\n' "$present" | GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= "$git" cat-file --batch-check='%(objectname) %(objecttype)' 2>/dev/null) || return 1
+    expected=$(printf '%s\\n' "$present" | LC_ALL=C command -p awk '{ print $0, "blob" }') || return 1
+    [ "$checked" = "$expected" ] || return 1
+  fi
+  printf '%s\\n--\\n%s' "$present" "$chunk" | LC_ALL=C command -p awk '
+    $0 == "--" { checking=1; next }
+    checking { if (!seen[$0]) print; next }
+    { seen[$0]=1 }
   '
 }
 handle_prefetch_git() {
@@ -1175,7 +1181,8 @@ check_shared_shallow() {
   fi
 }
 fetch_defaults() {
-  if query_repository blobless "$@" && query_repository shared "$@"; then
+  if [ "$prepared_show_fetch" = 1 ] ||
+      { query_repository blobless "$@" && query_repository shared "$@"; }; then
     if [ "$unfiltered_fetch" = 1 ]; then
       echo 'OpenClaw: unfiltered fetch would add ordinary packs to the shared partial clone; command not run. Fetch with --filter=blob:none instead.' >&2
       return 1
@@ -1237,6 +1244,13 @@ check_local_prefetch() {
 case $0 in
   */openclaw-prefetch.????????/git)
     if [ "$0" = "\${GIT_EXEC_PATH-}/git" ]; then handle_prefetch_git "$@"; fi ;;
+esac
+prepared_show_fetch=
+case \${OPENCLAW_GIT_LOG_ACTIVE-} in
+  show:*)
+    show_pid=\${OPENCLAW_GIT_LOG_ACTIVE#show:}
+    unset OPENCLAW_GIT_LOG_ACTIVE
+    if [ "$show_pid:\${4-}" = "\${PPID:-0}:origin" ] && is_lazy_blob_fetch "$@"; then prepared_show_fetch=1; fi ;;
 esac
 if ! is_probe "$@"; then
   if [ "$prepare_history" = 1 ] || [ "$command" = bundle ]; then
@@ -1309,6 +1323,20 @@ if ! is_probe "$@"; then
     if [ "$command" = fetch ] || { query_repository blobless "$@" && query_repository shared "$@"; }; then
       pace_shared_walk "$@"
     fi
+  fi
+  if [ "$command:$log_repository" = show:shared ] && [ -z "\${OPENCLAW_GIT_LOG_ACTIVE-}" ]; then
+    origin_promisor=\${remote_settings##*"
+remote.origin.promisor "}
+    origin_filter=\${remote_settings##*"
+remote.origin.partialclonefilter "}
+    case $origin_promisor:$origin_filter in true"
+"*:blob:none"
+"*)
+      case $remote_settings in *'
+diff.submodule '*) ;;
+        *) export OPENCLAW_GIT_LOG_ACTIVE=show:$$ ;;
+      esac ;;
+    esac
   fi
   exec "$git" "$@"
 fi

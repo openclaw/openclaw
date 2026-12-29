@@ -179,6 +179,30 @@ describe("WorkboardView", () => {
     expect(container.querySelectorAll(".workboard-filter-chip")).toHaveLength(0);
   });
 
+  it.each([
+    ["writer", "Riley"],
+    ["all", "Team (all)"],
+    ["default", "Team (default)"],
+  ])("labels the mobile scope chip from selectable agents for %s", (scopeAgentId, label) => {
+    const onClearAgentScope = vi.fn();
+    const { container, renderView } = createWorkboardView({
+      scopeAgentId,
+      agentsList: {
+        defaultId: "writer",
+        agents: [
+          { id: "writer", name: "Riley" },
+          { id: "system", kind: "system", name: "Riley" },
+          { id: "all", name: "Team" },
+          { id: "default", name: "Team" },
+        ],
+      },
+      onClearAgentScope,
+    });
+    renderView();
+    requireButton(container, `Remove filter: Agent: ${label}`).click();
+    expect(onClearAgentScope).toHaveBeenCalledOnce();
+  });
+
   it("clears the mobile agent chip through global scope without clearing other filters", () => {
     const onClearAgentScope = vi.fn();
     const { state, container, renderView } = createWorkboardView({

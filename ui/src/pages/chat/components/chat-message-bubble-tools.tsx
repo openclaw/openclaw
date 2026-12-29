@@ -10,6 +10,7 @@ import { isRoutineWidgetReceipt } from "../../../lib/chat/tool-cards.ts";
 import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-identity.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { PluginSurface } from "../../../plugins/control-ui-view.solid.tsx";
+import { createToolRowOptions } from "../chat-tool-icon-demand.ts";
 import { ChatImportBoundary } from "./chat-import-boundary.tsx";
 import { ActivityOperation } from "./chat-message-activity-operation.tsx";
 import { OmittedMedia } from "./chat-message-attachment-status-solid.tsx";
@@ -150,6 +151,7 @@ export function BubbleToolCards(props: ContentProps) {
 }
 
 function ToolMessageFallback(props: ToolMessageProps) {
+  const options = createToolRowOptions(() => props.options);
   const identity = () => {
     const card = props.state().singleToolCard;
     return card ? resolveToolDisplayIdentity(unwrapToolCallForDisplay(card).name) : null;
@@ -181,7 +183,7 @@ function ToolMessageFallback(props: ToolMessageProps) {
                     name={display().icon}
                     tool={{
                       toolName: display().name,
-                      pluginToolIcons: props.options.pluginToolIcons,
+                      pluginToolIcons: { get: (id) => props.options.pluginToolIcons?.get(id) },
                     }}
                     style={{ display: "contents" }}
                   />
@@ -197,7 +199,7 @@ function ToolMessageFallback(props: ToolMessageProps) {
           </LoadingToolRow>
         )}
       >
-        <StandaloneToolRow state={props.state()} options={props.options} />
+        <StandaloneToolRow state={props.state()} options={options} />
       </ChatImportBoundary>
       <Show
         when={props.state().toolMessageExpanded}

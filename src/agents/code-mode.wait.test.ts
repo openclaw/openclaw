@@ -739,12 +739,12 @@ it("reports bounded output validation details after a mutation without exposing 
   expect(Buffer.byteLength(message, "utf8")).toBeLessThan(2048);
 });
 
-it("rejects stale exec timeout input before starting the command", async () => {
+it("rejects conflicting exec folders before starting the command", async () => {
   const exec = createExecTool({ host: "gateway", security: "full", ask: "off" });
   const execute = vi.spyOn(exec, "execute");
 
   const details = await harness([exec]).run(
-    'await exec({ command: "printf ok", timeout: 5 });',
+    'await exec({ command: "printf ok", cwd: "/a", workdir: "/b" });',
     "preflight",
   );
 
@@ -753,7 +753,7 @@ it("rejects stale exec timeout input before starting the command", async () => {
     status: "failed",
     failurePhase: "bridge",
     bridgeDispatchStarted: true,
-    error: expect.stringContaining("timeout"),
+    error: expect.stringContaining("cwd"),
   });
 });
 

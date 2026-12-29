@@ -94,11 +94,23 @@ function defaultAgentFilterLabel(configuredAgents: readonly WorkboardConfiguredA
   return configuredAgents.find((agent) => agent.isDefault)?.label ?? t("workboard.defaultAgent");
 }
 
+export function buildAgentScopeOptions(agents: readonly WorkboardAgentRow[]) {
+  return buildAssignableAgentPickerOptions({ agents: [...agents], defaultId: "" }, "").filter(
+    (option) => option.value,
+  );
+}
+
 export function buildAgentFilterOptions(
   agentsList: WorkboardAgentsList | null,
   cards: readonly WorkboardCard[],
 ) {
   const configuredAgents = buildConfiguredAgentOptions(agentsList);
+  const labels = new Map(
+    buildAgentScopeOptions(agentsList?.agents ?? []).map(({ value, label }) => [value, label]),
+  );
+  for (const agent of configuredAgents) {
+    agent.label = labels.get(agent.id) ?? agent.label;
+  }
   const configuredIds = new Set(configuredAgents.map((agent) => agent.id));
   const cardAgentIds = [
     ...new Set(

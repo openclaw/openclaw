@@ -51,6 +51,9 @@ import {
   resetSystemEventsForTest,
 } from "../../infra/system-events.js";
 import * as gatewayWork from "../../process/gateway-work-admission.js";
+import { chatRef } from "../../sessions/chat-ref.js";
+import { owe, readPendingOwed } from "../../sessions/owed.js";
+import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { persistUserTurnTranscript } from "../../sessions/user-turn-transcript.persistence.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
@@ -1107,6 +1110,136 @@ describe("session event target custody", () => {
     expect(internal.deliveryContext).toBeUndefined();
     await check(internal, { execResultStored: true }, 1, false);
     await check(internal, {}, 2, false);
+  });
+
+  it.for([
+    ["reset", null],
+    ["stop", "user-stop"],
+    ["refusal", "failed"],
+    ["rpc", "user-stop"],
+    ["authority-revoked", "revoked"],
+    ["reset-revoked", "revoked"],
+    ["policy", null],
+    ["policy-stop", "user-stop"],
+    ["policy-revoked", "revoked"],
+  ] as const)(
+    "settles a staged command before admission after %s",
+    async ([cause, endCause], { receiptState: { env, storePath }, signal, onTestFinished }) => {
+      const target = await captureTarget("main", sessionKey, { env });
+      const to = chatRef({ ...eventScope, storePath });
+      const item = { to, id: "exec:staged", kind: "exec", text: "Process completed" } as const;
+      await owe(item);
+      const sessionId = target.sessionId;
+      const operation = createReplyOperation({ sessionKey, sessionId, resetTriggered: false });
+      onTestFinished(() => operation.complete());
+      const source = new AbortController();
+      const policy = cause.startsWith("policy");
+      let changed = false;
+      dispatch.mockImplementationOnce(async ({ replyOptions }) => {
+        replyOptions!.onReplyOperationOwned?.(operation);
+        const execution = replyOptions!.internalEventExecution!;
+        const recorder = createUserTurnTranscriptRecorder({
+          message: {
+            role: "user",
+            content: item.text,
+            timestamp: 1,
+            idempotencyKey: item.id,
+            provenance: { kind: "internal_system", sourceTool: "exec" },
+          },
+          target: {
+            ...eventScope,
+            sessionId: "original-session",
+            storePath,
+            sessionEntry: loadSessionEntry({ ...eventScope, storePath }),
+          },
+          trackInputCompletion: true,
+        });
+        if (cause === "rpc" || cause === "authority-revoked") {
+          const stage = recorder.stageApproved!;
+          recorder.stageApproved = async (options) => {
+            const staged = await stage(options);
+            source.abort(createAgentRunDirectAbortError(cause));
+            return staged;
+          };
+        }
+        await execution.prepareInput!(recorder, source.signal);
+        if (policy) {
+          setRuntimeConfigSnapshot({
+            agents: { entries: { main: {} } },
+            tools: { deny: ["write"] },
+          });
+          try {
+            execution.assertCurrent!();
+          } catch (error) {
+            changed =
+              error instanceof Error &&
+              error.message.includes("Session event configuration changed");
+            if (cause === "policy-stop" || cause === "policy-revoked") {
+              source.abort(
+                createAgentRunDirectAbortError(
+                  cause === "policy-stop" ? "user-stop" : "authority-revoked",
+                ),
+              );
+            }
+            throw error;
+          }
+        }
+        if (cause === "reset-revoked") {
+          replyOptions!.onReplyOperationAdmitted?.(operation);
+        }
+        if (cause === "reset" || cause === "stop" || cause === "reset-revoked") {
+          operation.abort(createAgentRunDirectAbortError("reset"));
+        }
+        if (cause === "reset-revoked") {
+          source.abort(createAgentRunDirectAbortError("authority-revoked"));
+          operation.complete();
+        } else if (cause === "stop") {
+          source.abort(createAgentRunDirectAbortError("user-stop"));
+        }
+        return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
+      });
+      const receipt = enqueueCompletion(target, { execResultStored: true, sourceTurnId: item.id });
+      const outcome = await withinTest(receipt.settled, signal);
+      const pending = endCause === null;
+      expect(outcome.executionStarted).toBe(false);
+      expect(changed).toBe(policy);
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      expect(outcome.admissionDeferred).toBe(pending);
+      expect(await readPendingOwed(item)).toEqual(pending ? item : undefined);
+      const rows = openOpenClawAgentDatabase({ agentId: "main", env })
+        .db.prepare("SELECT state, end_cause FROM session_pending_inputs")
+        .all();
+      expect(rows).toEqual([{ state: pending ? "queued" : "cancelled", end_cause: endCause }]);
+    },
+  );
+
+  it("passes the owning reset reason through a command's adoption", async ({
+    receiptState: { env },
+    signal,
+    onTestFinished,
+  }) => {
+    const target = await captureTarget("main", sessionKey, { env });
+    const sessionId = target.sessionId;
+    const operation = createReplyOperation({ sessionKey, sessionId, resetTriggered: false });
+    onTestFinished(() => operation.complete());
+    const reset = createAgentRunDirectAbortError("reset");
+    dispatch.mockImplementationOnce(async ({ replyOptions }) => {
+      replyOptions!.onReplyOperationAdmitted?.(operation);
+      try {
+        await replyOptions!.turnAdoptionLifecycle!.onAdopted();
+      } finally {
+        operation.complete();
+      }
+      return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
+    });
+    const receipt = enqueueCompletion(target, {
+      execResultStored: true,
+      onAdopted: async () => {
+        operation.abort(reset);
+      },
+    });
+    await withinTest(receipt.settled, signal);
+    await expect(dispatch.mock.results[0]?.value).rejects.toBe(reset);
   });
 
   it.for([

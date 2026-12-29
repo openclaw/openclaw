@@ -395,6 +395,7 @@ async function dispatchSlackMessageWithSetup(
     });
     return result.deliveryResult ?? { visibleReplySent: false };
   };
+  let joinedActiveRun = false;
   let agentRunOutcome: ReturnType<typeof readAgentRunTerminalOutcome>;
   let settledDispatchResult: Parameters<typeof hasVisibleInboundReplyDispatch>[0];
   try {
@@ -537,6 +538,11 @@ async function dispatchSlackMessageWithSetup(
       if (agentRunOutcome === "completed") {
         failurePolicy.complete();
       }
+      joinedActiveRun =
+        result.deferredToActiveRun === "steer" &&
+        prepared.ctxPayload.InboundEventKind !== "room_event" &&
+        !result.sendPolicyDenied &&
+        result.sourceReplyDeliveryMode !== "message_tool_only";
     }
   } catch (err) {
     dispatchError ??= err;
@@ -607,6 +613,9 @@ async function dispatchSlackMessageWithSetup(
     } else {
       await statusReactions.restoreInitial();
     }
+  }
+  if (joinedActiveRun) {
+    void setup.showJoinedReaction();
   }
 
   const participationThreadTs = delivery.usedReplyThreadTs ?? statusThreadTs;

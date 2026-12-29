@@ -9,6 +9,7 @@ import {
 import { formatUiError } from "../../lib/format-error.ts";
 import { uiSessionEventMatches } from "../../lib/sessions/session-key.ts";
 import { reconcileChatRunStartup } from "./chat-run-startup.ts";
+import { readContinuationSource } from "./chat-turn-boundary.ts";
 import type {
   AgentEventPayload,
   CompactionStatus,
@@ -258,6 +259,12 @@ function handleLifecycleContextHandoff(host: ToolStreamHost, payload: AgentEvent
   const { phase, provider, model, contextHandoff, aborted } = payload.data;
   if (!acceptsToolStreamSession(host, payload)) {
     return;
+  }
+  const source = readContinuationSource(payload.data.continuation);
+  if (phase === "start" && (source || host.chatRunContinuation?.runId !== payload.runId)) {
+    host.chatRunContinuation = source
+      ? { runId: payload.runId, source, startedAt: payload.ts }
+      : null;
   }
   // A failed or cancelled run may save no reply to take over its view; a newer run replaces it.
   const failed = phase === "error" || (phase === "end" && aborted === true);
