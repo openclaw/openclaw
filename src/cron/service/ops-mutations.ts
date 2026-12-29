@@ -267,6 +267,7 @@ export async function add(
         );
       },
       validateJob: opts?.validateJob,
+      checkDeclarationMatch: opts?.checkDeclarationMatch,
       onPlanRejected: () => pendingAlertLookup || opts?.onPlanRejected?.(),
       async commit(plan, mutationSnapshot) {
         if (!plan.job) {

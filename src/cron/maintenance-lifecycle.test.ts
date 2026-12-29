@@ -604,3 +604,28 @@ it.each([
     completed(65_000),
   );
 });
+
+it("waits for an idle summary that outlived its pass when it stops", async () => {
+  const { promise: idle, resolve: endSummary } = Promise.withResolvers<void>();
+  promptCacheKeepWarmState.summaries.set("main\0agent:main:main", {
+    route: { provider: "anthropic", model: "claude" },
+    idle,
+    signal: new AbortController().signal,
+    onAttempt: () => {},
+    onProgress: () => {},
+    end: () => {},
+    cancel: () => {},
+    cancelIfReplaced: () => {},
+    done: idle,
+  });
+  start();
+  let stopped = false;
+  const stopping = stopCronMaintenance().then(() => {
+    stopped = true;
+  });
+  await new Promise(setImmediate);
+  expect(stopped).toBe(false);
+  endSummary();
+  await stopping;
+  promptCacheKeepWarmState.summaries.clear();
+});

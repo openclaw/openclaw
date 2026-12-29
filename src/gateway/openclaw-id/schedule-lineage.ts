@@ -1,7 +1,7 @@
 import { sameGeneration } from "../../../packages/openclaw-id-protocol/src/v2/generation.js";
 
 export type GenerationLineage = { v: 2; clawId: string; generation: string };
-export type RootLineage = { clawId: string; rootPub: string };
+type RootLineage = { clawId: string; rootPub: string };
 export type ScheduleLineage = RootLineage | GenerationLineage;
 
 export function sameScheduleLineage(a: ScheduleLineage, b: ScheduleLineage) {

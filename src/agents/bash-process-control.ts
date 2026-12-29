@@ -269,6 +269,7 @@ export async function stopSessionExecProcesses(
 
 type RestoredRequester = (source: NonNullable<ProcessSession["operatorSource"]>) => boolean;
 let restoration = newRestoration();
+let restorationFailed = false;
 
 function newRestoration() {
   const next = createDeferredCore();
@@ -281,14 +282,22 @@ export function finishRestoringServices(): void {
   restoration.resolve();
 }
 
-export function failRestoringServices(error: unknown): void {
+/** With `closing`, they're restored at the next start instead. */
+export function failRestoringServices(error: unknown, closing = false): void {
+  restorationFailed ||= !closing;
   restoration.reject(error);
+}
+
+/** This Gateway can't tell which background commands of the last one still run. */
+export function couldNotRestoreServices(): boolean {
+  return restorationFailed;
 }
 
 /** The next Gateway in this process restores its services again. */
 export function resetRestoredServices(): void {
   restoration.reject(new Error("The Gateway closed before its background commands were restored."));
   restoration = newRestoration();
+  restorationFailed = false;
 }
 
 /**
@@ -314,25 +323,31 @@ export async function stopRestoredExecServices(
   );
 }
 
-/** The units of restored services that still run and whose record doesn't say who started them. */
+/**
+ * The units of restored services that still run, as far as this Gateway knows, and whose record
+ * doesn't say who started them.
+ */
+export function knownServicesWithoutRequester(): string[] {
+  return runningWithoutRequester().map((session) => session.unitWithoutRequester!);
+}
+
+/** Checks each unit first. One that can't be checked may still run. */
 export async function listServicesWithoutRequester(): Promise<string[]> {
   await restoration.promise;
-  const running = await Promise.all(
-    listExecSessionsForCancellation().map(async (session) => {
-      const unitName = session.unitWithoutRequester;
-      if (!unitName) {
-        return [];
-      }
-      const ended = () =>
-        session.exited || session.finalizing || session.processActivity?.resultSettled;
-      if (!ended()) {
-        // One that can't be checked may still run.
-        await session.durable?.observe().catch(() => {});
-      }
-      return ended() ? [] : [unitName];
-    }),
+  await Promise.allSettled(
+    runningWithoutRequester().map(async (session) => session.durable?.observe()),
   );
-  return running.flat();
+  return knownServicesWithoutRequester();
+}
+
+function runningWithoutRequester(): ProcessSession[] {
+  return listExecSessionsForCancellation().filter(
+    (session) =>
+      session.unitWithoutRequester &&
+      !session.exited &&
+      !session.finalizing &&
+      !session.processActivity?.resultSettled,
+  );
 }
 
 function collectExecRequestOwners(
@@ -456,10 +471,21 @@ export function captureExecRequestCancellation(
       const sessions = [
         ...new Set([...capturedSessions, ...listExecSessionsForCancellation()]),
       ].filter(belongsToStop);
+      let refused = false;
       await Promise.all(
-        sessions.map((session) =>
-          session.adopted ? session.adopted.stop() : waitForExecSession(session),
-        ),
+        sessions.map(async (session) => {
+          if (session.adopted) {
+            return session.adopted.stop();
+          }
+          if (session.durable && !session.exited && !session.finalizing) {
+            await session.durable.cancel();
+            if (session.cleanupUncertain) {
+              refused = true;
+              return;
+            }
+          }
+          return waitForExecSession(session);
+        }),
       );
       const pending: Promise<void>[] = [];
       for (const owner of stoppedOwners) {
@@ -467,7 +493,10 @@ export function captureExecRequestCancellation(
           pending.push(settlement);
         }
       }
-      await Promise.all(pending);
+      // A command that refused to stop may never exit, so don't wait for it.
+      if (!refused) {
+        await Promise.all(pending);
+      }
       // Last, because a command that is still finishing can add its result until here.
       throwIfSettledRejected(
         await Promise.allSettled(withholdWaitingResults(stoppedOwners)),
@@ -477,6 +506,7 @@ export function captureExecRequestCancellation(
         throwIfSettledRejected(await wakeSettlement, "Could not retire service notifications");
       }
       if (
+        refused ||
         [...stoppedOwners].some((owner) => owner.cleanupUncertain) ||
         sessions.some((session) => session.finalizationFailed || session.cleanupUncertain) ||
         listExecSessionsForCancellation().some(

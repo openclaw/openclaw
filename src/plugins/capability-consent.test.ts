@@ -111,6 +111,10 @@ function createDeclaredSurface(
   };
 }
 
+function approval(acceptedSurface: PluginAcceptedDeclaredSurface) {
+  return { acceptedSurface, acceptedSurfaceHash: computeDeclaredSurfaceHash(acceptedSurface) };
+}
+
 it.each([
   { enabled: true, ids: ["new-engine"] },
   { enabled: false, ids: ["new-engine"] },
@@ -379,6 +383,118 @@ it.each<[string, string, object, Record<string, object>]>([
     });
   },
 );
+
+it.each<[string, object, Partial<PluginInstallRecord>, object | undefined]>([
+  ["carries over an unchanged bundle", {}, {}, undefined],
+  [
+    "asks about a second MCP server",
+    { mcpServers: { ...bundleMcpServers.mcpServers, extra: { command: "node" } } },
+    {},
+    { widened: { mcpServers: ["extra"] } },
+  ],
+  ["asks about a new skill", { skills: ["./new"] }, {}, { widened: { skills: ["./new"] } }],
+  ["asks when the package changed since approval", {}, { integrity: "sha512-other" }, {}],
+  [
+    "asks when approved after bundle MCP servers were listed",
+    {},
+    { acceptedSurfaceAt: "2026-12-09T06:00:00.000Z" },
+    {},
+  ],
+  ["asks when the approval has no date", {}, { acceptedSurfaceAt: undefined }, {}],
+  ["asks when the saved approval was edited", {}, { acceptedSurfaceHash: "edited" }, {}],
+  [
+    "asks when another permission was never approved",
+    {},
+    approval(createDeclaredSurface({ skills: [] })),
+    {},
+  ],
+  [
+    "asks when a different MCP server was approved",
+    {},
+    approval(createDeclaredSurface({ skills: ["./bundle-skills"], mcpServers: ["other"] })),
+    {},
+  ],
+])(
+  "updates a bundle approved before its MCP servers were recorded: %s",
+  async (_label, nextFields, recordFields, refusal) => {
+    const bundle = { name: "bundle", skills: ["./bundle-skills"], ...bundleMcpServers };
+    const file = ".claude-plugin/plugin.json";
+    const previousDir = createArtifactFixture({ [file]: bundle });
+    const stagedDir = createArtifactFixture({ [file]: { ...bundle, ...nextFields } });
+    const consent = createConsent({
+      updatingPluginIds: [],
+      previousRecords: {
+        bundle: {
+          ...acceptedRecord(previousDir, "sha512-previous"),
+          ...approval(createDeclaredSurface({ skills: ["./bundle-skills"] })),
+          acceptedSurfaceAt: "2026-12-07T10:00:00.000Z",
+          ...recordFields,
+        },
+      },
+    });
+    const update = consent.onBeforePluginArtifactCommit(
+      makeArtifact(stagedDir, "bundle", "update"),
+    );
+    if (refusal) {
+      await expect(update).rejects.toMatchObject({
+        capabilityConsent: { pluginId: "bundle", ...refusal },
+      });
+      return;
+    }
+    await update;
+    const next: PluginInstallRecord = { source: "npm", integrity: "sha512-next" };
+    expect(consent.applyAcceptedSurface("bundle", next)).toMatchObject({
+      acceptedSurface: { mcpServers: ["notes"], skills: ["./bundle-skills"] },
+      acceptedSurfaceIntegrity: "sha512-next",
+    });
+  },
+);
+
+it("keeps the review of unapproved MCP servers when a disabled bundle is updated or reinstalled", async () => {
+  const files = { ".claude-plugin/plugin.json": { name: "bundle", ...bundleMcpServers } };
+  const previousDir = createArtifactFixture(files);
+  const options = {
+    config: { plugins: { entries: { bundle: { enabled: false } } } },
+    previousRecords: {
+      bundle: {
+        ...acceptedRecord(previousDir, "sha512-previous"),
+        ...approval(createDeclaredSurface()),
+        acceptedSurfaceAt: "2026-12-07T10:00:00.000Z",
+      },
+    },
+  };
+  const artifact = makeArtifact(createArtifactFixture(files), "bundle", "update");
+  const update = createConsent({ ...options, updatingPluginIds: ["bundle"] });
+  await update.onBeforePluginArtifactCommit(artifact);
+  expect(
+    update.applyAcceptedSurface<PluginInstallRecord>("bundle", { source: "npm" }),
+  ).not.toHaveProperty("acceptedSurface");
+  await expect(createConsent(options).onBeforePluginArtifactCommit(artifact)).rejects.toMatchObject(
+    { capabilityConsent: { pluginId: "bundle" } },
+  );
+});
+
+it.each([
+  ["a native plugin", pluginFiles("plugin", bundleMcpServers)],
+  ["a bundle", { ".claude-plugin/plugin.json": { name: "plugin", ...bundleMcpServers } }],
+])("asks when unapproved MCP servers of a native plugin carry over to %s", async (_label, next) => {
+  const previousDir = createArtifactFixture(pluginFiles("plugin", bundleMcpServers));
+  const stagedDir = createArtifactFixture(next);
+  const consent = createConsent({
+    updatingPluginIds: [],
+    previousRecords: {
+      plugin: {
+        ...acceptedRecord(previousDir, "sha512-previous"),
+        ...approval(createDeclaredSurface()),
+        acceptedSurfaceAt: "2026-12-07T10:00:00.000Z",
+      },
+    },
+  });
+  expect(resolvePluginArtifactDeclaredSurface(previousDir).mcpServers).toEqual(["notes"]);
+  await expect(
+    consent.onBeforePluginArtifactCommit(makeArtifact(stagedDir, "plugin", "update")),
+  ).rejects.toMatchObject({ capabilityConsent: { pluginId: "plugin" } });
+});
 
 it("rejects package extension entries that escape the installed artifact", () => {
   const rootDir = createArtifactFixture({

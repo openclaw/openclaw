@@ -14,6 +14,7 @@ import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { deliveryRoutesShareConversation } from "../../channels/conversation-resolution.js";
 import { findChatChannelLabel } from "../../channels/ids.js";
 import { loadOptionalBundledChannelPublicArtifact } from "../../channels/plugins/optional-public-artifact.js";
+import { resolveChannelPluginRegistration } from "../../channels/plugins/registry.js";
 import { normalizeAnyChannelId } from "../../channels/registry-normalize.js";
 import { MAX_AUTOMATION_CHECKS } from "../../config/cron-limits.js";
 import {
@@ -71,6 +72,7 @@ import {
   cronNotificationJob,
   type CronNotificationIntent,
   type CronSessionNotice,
+  type FailureAlertTargetMatches,
   type ResolvedFailureAlert,
   resolveCronFailureAlertSessionRoute,
 } from "./notification-intents.js";
@@ -120,7 +122,32 @@ function matchFailureAlertTarget(
   primary: Pick<ResolvedFailureAlert, "to" | "threadId">,
   to: string | undefined,
   threadId: string | number | undefined,
+  decided: FailureAlertTargetMatches | undefined,
+  loadedChannelsOnly: boolean | undefined,
 ) {
+  const key = JSON.stringify([channel, primary.to, primary.threadId, to, threadId]);
+  if (decided && Object.hasOwn(decided, key)) {
+    return decided[key] ?? undefined;
+  }
+  if (
+    loadedChannelsOnly &&
+    resolveChannelPluginRegistration(channel, { loadedOnly: true })?.origin !== "bundled"
+  ) {
+    return undefined;
+  }
+  const match = decideFailureAlertTarget(channel, primary, to, threadId);
+  if (decided) {
+    decided[key] = match ?? null;
+  }
+  return match;
+}
+
+function decideFailureAlertTarget(
+  channel: CronMessageChannel,
+  primary: Pick<ResolvedFailureAlert, "to" | "threadId">,
+  to: string | undefined,
+  threadId: string | number | undefined,
+): "conversation" | "recipient" | undefined {
   if (to === primary.to && threadId === primary.threadId) {
     return "conversation";
   }
@@ -203,6 +230,17 @@ function withoutUnroutableWebhook<T extends { mode?: string; to?: string; accoun
   return routable;
 }
 
+export function decideFailureAlertTargets(
+  deps: Parameters<typeof resolveFailureAlert>[0]["deps"],
+  jobs: readonly Parameters<typeof resolveFailureAlert>[1][],
+): FailureAlertTargetMatches {
+  const failureAlertTargetMatches: FailureAlertTargetMatches = {};
+  for (const job of jobs) {
+    resolveFailureAlert({ deps, failureAlertTargetMatches, loadedChannelsOnly: true }, job);
+  }
+  return failureAlertTargetMatches;
+}
+
 export function resolveFailureAlert(
   state: {
     deps: Pick<
@@ -210,6 +248,8 @@ export function resolveFailureAlert(
       "cronConfig" | "defaultAgentId" | "resolveDefaultAgentId"
     >;
     preparedFailureAlert?: CronJobPolicyContext["preparedFailureAlert"];
+    failureAlertTargetMatches?: FailureAlertTargetMatches;
+    loadedChannelsOnly?: boolean;
   },
   job: Pick<CronJob, "delivery" | "failureAlert"> &
     Partial<
@@ -324,7 +364,14 @@ export function resolveFailureAlert(
   const explicitThread =
     mode === "announce" ? normalizeOptionalThreadValue(route?.threadId) : undefined;
   const match = routeUsesPrimaryChannel
-    ? matchFailureAlertTarget(channel, primaryAnnounceRoute, to, explicitThread)
+    ? matchFailureAlertTarget(
+        channel,
+        primaryAnnounceRoute,
+        to,
+        explicitThread,
+        state.failureAlertTargetMatches,
+        state.loadedChannelsOnly,
+      )
     : undefined;
   const accountId =
     normalizeOptionalString(route?.accountId) ??
@@ -387,7 +434,6 @@ function hasDirectAlertTopic(job: Pick<CronJob, "delivery">) {
   return destination?.mode === "announce" && Object.hasOwn(destination, "threadId");
 }
 
-// A declaration keeps the job's agent and session, so one lookup answers "last" on either side.
 export function resolveDeclaredAlertMove(
   state: Parameters<typeof resolveFailureAlert>[0],
   previous: CronStoredJob,
@@ -1021,7 +1067,7 @@ function maybeEmitFailureAlert(
     delivery?: CronDeliveryTrace;
     terminalOneShot?: boolean;
     hadPotentialSideEffects?: boolean;
-    previousAlertNotDelivered?: boolean;
+    previousAlert?: CronFailureNotificationDelivery;
     deferredNotifications: DeferredCronNotifications;
     eventPlan?: CronRunEventPlan;
   },
@@ -1156,7 +1202,7 @@ function maybeEmitFailureAlert(
       params.job,
       alertConfig,
       incident,
-      params.previousAlertNotDelivered,
+      params.previousAlert?.status === "not-delivered",
     );
     if (!notification) {
       return;
@@ -1211,7 +1257,7 @@ function maybeEmitFailureAlert(
     ...(transportOnly && !params.hadPotentialSideEffects ? { skipSessionFallback: true } : {}),
     job,
     payload,
-    ...(missingCreatorChannel && alertConfig.mode === "webhook"
+    ...(alertConfig.mode === "webhook"
       ? { ownerFallbackText: payloadFor(AGENT_SESSION_NOTICE).text }
       : {}),
     runAtMs: params.runAtMs,
@@ -1228,13 +1274,19 @@ function maybeEmitFailureAlert(
         error: params.error,
         errorReason: params.errorReason,
         runAtMs: params.runAtMs,
+        previousFailureAlert: params.previousAlert,
         terminal,
       }),
     });
     return;
   }
   if (params.hadPotentialSideEffects) {
-    alert.payload.text = `${alert.payload.text}\nThis run may have made changes, so it was not retried. Check what changed. Run it again only if needed.`;
+    const guidance =
+      "This run may have made changes, so it was not retried. Check what changed. Run it again only if needed.";
+    alert.payload.text = `${alert.payload.text}\n${guidance}`;
+    if (alert.ownerFallbackText) {
+      alert.ownerFallbackText += `\n${guidance}`;
+    }
   }
   params.deferredNotifications.push(alert);
 }
@@ -1309,7 +1361,6 @@ export function finalizeCronFailureNotifications(
   ) {
     params.job.state.lastFailureNotificationDeliveryStatus = "unknown";
   }
-  const previousAlertNotDelivered = params.previousAlert?.status === "not-delivered";
   if (
     (params.result.status === "error" || params.result.status === "skipped") &&
     !params.pendingTransientRetry
@@ -1334,7 +1385,7 @@ export function finalizeCronFailureNotifications(
       ),
       streakCount,
       terminalOneShot: params.terminalOneShot,
-      previousAlertNotDelivered,
+      previousAlert: params.previousAlert,
       deferredNotifications: params.deferredNotifications,
     });
   } else if (
@@ -1353,32 +1404,33 @@ export function finalizeCronFailureNotifications(
         errorReason: params.job.state.lastErrorReason,
         route: params.alertConfig,
       }),
-      previousAlertNotDelivered,
+      params.previousAlert?.status === "not-delivered",
     );
     if (!notification) {
       return;
     }
     const job = cronNotificationJob(params.job);
     const route = params.alertConfig;
-    const detailLines =
-      route.mode === "webhook"
-        ? [
-            `Last error: ${truncateUtf16Safe(params.job.state.lastDeliveryError?.trim() || "unknown reason", 200)}`,
-          ]
-        : cronFailureDetailLines(params.job.state.lastErrorReason);
     const jobName = job.name || job.id;
-    const headline =
-      route.mode === "webhook"
-        ? `Automation "${jobName}" delivery failed`
-        : `Automation “${jobName}” finished, but OpenClaw couldn’t deliver the result.`;
+    const ownerFallbackText = [
+      `Automation “${jobName}” finished, but OpenClaw couldn’t deliver the result.`,
+      ...cronFailureDetailLines(params.job.state.lastErrorReason),
+    ].join("\n");
     const payload: ReplyPayload = {
-      text: [headline, ...detailLines].join("\n"),
+      text:
+        route.mode === "webhook"
+          ? [
+              `Automation "${jobName}" delivery failed`,
+              `Last error: ${truncateUtf16Safe(params.job.state.lastDeliveryError?.trim() || "unknown reason", 200)}`,
+            ].join("\n")
+          : ownerFallbackText,
     };
     params.deferredNotifications.push({
       kind: "failure-alert",
       ...(notification === "retry" ? { skipSessionFallback: true } : {}),
       job,
       payload,
+      ...(route.mode === "webhook" ? { ownerFallbackText } : {}),
       runAtMs: params.result.startedAt,
       route,
     });

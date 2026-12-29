@@ -141,6 +141,8 @@ Removing a job cancels its active run. Run history is kept. If session cleanup f
 | `--direct-policy <allow\|block>` | Allow direct messages. Default: `allow`.                                                                |
 | `--best-effort-deliver`          | Do not fail the job when delivery fails. `--no-best-effort-deliver` turns this off.                     |
 
+A main-chat reminder (`--system-event`) can still reply to the last chat saved for that session, even with `--webhook`. To skip automatic chat replies, use `--message` with `--session isolated` and `--no-deliver`.
+
 If you do not set a destination, the result goes to the conversation that created the job. A job created in a terminal needs a chat, a webhook, or `--no-deliver`. If that conversation is deleted, delivery fails; set a destination or create the job again.
 
 `edit` removes single settings with `--clear-channel`, `--clear-to`, `--clear-thread-id`, `--clear-account`, `--clear-delivery-target`, and `--clear-direct-policy`.
@@ -278,7 +280,7 @@ The limit is 256 KiB. **Do not store secrets in it**, because it is sent to the 
 openclaw automations edit <job-id> --announce --channel slack --to "channel:C1234567890"
 openclaw automations edit <job-id> --announce --channel telegram --to "-1001234567890" --thread-id 42
 
-# Send to a webhook, or stop sending
+# Send an agent job to a webhook or turn off automatic delivery
 openclaw automations edit <job-id> --webhook "https://example.invalid/openclaw/cron"
 openclaw automations edit <job-id> --no-deliver
 

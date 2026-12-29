@@ -49,7 +49,7 @@ import {
   createClientRecoveryOperations,
   type ClientRecoveryTrustSource,
 } from "./client-recovery-operations.js";
-import type { ResetScheduler } from "./client-trust.js";
+import type { ClientTrust, ResetScheduler } from "./client-trust.js";
 import { registrationForRun } from "./exclusive-registration.js";
 import { nextPeopleExpiry } from "./invite-expiry.js";
 import {
@@ -141,6 +141,7 @@ export function createOpenClawIdAuthority(
   let loading: Promise<StoredClaw | undefined> | undefined;
   let writeFailure: Error | undefined;
   const peopleListeners = new Set<() => void>();
+  let beforeTrustChange: ((previous: ClientTrust, next: ClientTrust) => Promise<void>) | undefined;
   let queue: Promise<unknown> = Promise.resolve();
   const settleRoles = (roles: readonly PreparedMemberRole[], recoveredCommit = false) =>
     Promise.all(
@@ -295,6 +296,10 @@ export function createOpenClawIdAuthority(
       assertCurrent?.();
     };
     assertCommitCurrent();
+    const trust = previous?.client_trust;
+    if (trust && next.client_trust && trust.digest !== next.client_trust.digest) {
+      await beforeTrustChange?.(trust, next.client_trust);
+    }
     try {
       try {
         await store.write(next, assertCommitCurrent, prepared.roles, install);
@@ -342,6 +347,23 @@ export function createOpenClawIdAuthority(
           authority: lineage(grantId),
         }
       : { kind: "owner", peerKey, authority: lineage(grantId) };
+  }
+  function currentV2Person(recorded: OpenClawIdTunnelPrincipal) {
+    const trust = record?.client_trust;
+    const saved = recorded.authority;
+    if (!trust || trust.pendingReset || !saved || !("v" in saved) || recorded.kind === "node") {
+      return undefined;
+    }
+    const subject = trust.subjects.find((s) => s.registration.grantId === saved.grantId);
+    if (
+      !subject ||
+      (recorded.kind === "member") !== Boolean(subject.member) ||
+      (recorded.kind === "member" && subject.registration.accountId !== recorded.accountId)
+    ) {
+      return undefined;
+    }
+    const { clawId, generation } = trust.binding;
+    return { v: 2 as const, clawId, generation, grantId: saved.grantId };
   }
   const currentPeer = (peerKey: string): OpenClawIdTunnelPrincipal | undefined => {
     if (remotePaused(record) || detached || !isIrohEndpointKey(peerKey)) {
@@ -546,6 +568,10 @@ export function createOpenClawIdAuthority(
     },
 
     currentV2Peer,
+    currentV2Person,
+    setBeforeTrustChange(next: typeof beforeTrustChange) {
+      beforeTrustChange = next;
+    },
     memberProfiles: profiles.read,
     memberBrowserRequest: createBrowserRequestHandler({ serialize, load, commit }),
     inviteProfiles: profiles.inviteProfiles,

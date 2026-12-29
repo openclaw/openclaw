@@ -264,26 +264,12 @@ describe("scribes catalog", () => {
       ),
     ];
     const digest = createHash("sha256").update(messages.join("\n\u0000\n")).digest("hex");
-    expect(digest).toBe("0e86add29bdd348947d28a86f853c08d4ddbac91d3a6790ac7d9ec2795ae23fd");
+    expect(digest).toBe("021c698c875b8a592cb8089e408a442e1760726ca4819d476cdf26280c576ef2");
   });
 
   it("marks earlier clipped-history conversation prompts as outdated", () => {
     const previousRule =
       "Incomplete history is not a failed step. Finish the other pending sources before ending. If any history remains incomplete after the skill's bounded retry, keep its checkpoint unchanged and end with `Scribe status: needs attention — <counts and incomplete history needs a later retry>` instead of on or done. Do not include source identifiers or content.";
-    const todayCurrent = runPrompt(
-      scribeSetup("conversations", "ongoing", { scope: "active", since: "today" }, "UTC"),
-    );
-    const todayOld = todayCurrent
-      .replace(
-        "A missing or unretried incomplete source leaves its checkpoint unchanged; continue the other pending keys. Call knowledge_finish_conversation for each completed window (including after a targeted limit: 1, maxChars: 64000 retry on an oversized message)",
-        "A missing or still-incomplete source leaves its checkpoint unchanged; continue the other pending keys. Only a completely read window may call knowledge_finish_conversation",
-      )
-      .replace(/Incomplete history is not a failed step\.[\s\S]*$/u, previousRule);
-    expect(checkRunMessage("conversations", todayOld)).toEqual({
-      state: "outdated",
-      current: todayCurrent,
-      options: { scope: "active", since: "today" },
-    });
     const allCurrent = runPrompt(
       scribeSetup("conversations", "ongoing", { scope: "active", since: "all" }, "UTC"),
     );
@@ -296,6 +282,33 @@ describe("scribes catalog", () => {
       current: allCurrent,
       options: { scope: "active", since: "all" },
     });
+  });
+
+  it("batches scheduled conversations for today, 30d and 90d and marks earlier unbatched prompts outdated", () => {
+    const previousRule =
+      "Incomplete history is not a failed step. Finish the other pending sources before ending. If any history remains incomplete after the skill's bounded retry, keep its checkpoint unchanged and end with `Scribe status: needs attention — <counts and incomplete history needs a later retry>` instead of on or done. Do not include source identifiers or content.";
+    for (const since of ["today", "30d", "90d"] as const) {
+      const options = { scope: "active" as const, since };
+      const current = runPrompt(scribeSetup("conversations", "ongoing", options, "UTC"));
+      expect(current).toContain("- Each run: learn up to 8 pending conversations.");
+      expect(checkRunMessage("conversations", current)).toEqual({ state: "current", options });
+      const earlier = current
+        .replace("\n- Each run: learn up to 8 pending conversations.", "")
+        .replace(
+          "Read references/learning.md from knowledge-ingest with skills_read. List every selected page with sessions_list (limit 200). If sessions_list says batchInventory, follow nextOffset to the end, then call knowledge_plan_conversations with an empty sources array. Otherwise submit each visible page explicitly as the skill directs. Learn pending chats with sessions_history and knowledge_finish_conversation. Finish the batch including refills; report on even when remaining is positive.",
+          "Read references/learning.md from the knowledge-ingest skill with skills_read; it is a document, not a tool. List the selected sources with sessions_list and submit every eligible page to knowledge_plan_conversations, even an empty list. Read each pending key with sessions_history using conversationOnly: true and offset pagination. Follow the skill for bounded recovery of narrowed or clipped pages. A missing or still-incomplete source leaves its checkpoint unchanged; continue the other pending keys. Only a completely read window may call knowledge_finish_conversation with its source key, last processed timestamp and excerpt-backed lessons. Its published receipt saves lessons and checkpoint together.",
+        )
+        .replace(
+          "conversations learned, skipped, incomplete and remaining, claims and pages written",
+          "conversations learned, skipped and incomplete, claims and pages written",
+        )
+        .replace(/Incomplete history is not a failed step\.[\s\S]*$/u, previousRule);
+      expect(checkRunMessage("conversations", earlier)).toEqual({
+        state: "outdated",
+        current,
+        options,
+      });
+    }
   });
 
   it("recognizes run messages earlier versions generated and keeps edited ones", () => {

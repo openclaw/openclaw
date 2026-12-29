@@ -196,7 +196,8 @@ it.each(["isolated", "main"] as const)(
           setOpenClawIdTunnelPrincipalLookup(
             () => undefined,
             undefined,
-            (peer) => (peer === principal.peerKey ? { ...grant, grantId } : undefined),
+            (recorded) =>
+              recorded.peerKey === principal.peerKey ? { ...grant, grantId } : undefined,
           );
           (await fixture.restore()).release();
           const start = () =>
