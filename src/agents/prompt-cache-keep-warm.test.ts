@@ -2292,6 +2292,12 @@ describe("keep-warm eligibility", () => {
       firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
       slot: "ping",
     },
+    {
+      name: "a refused summary while another chat's summary is written",
+      firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
+      busy: true,
+      slot: "ping",
+    },
     // The full source refuses the summary, and the copied chat still gets no ping.
     {
       name: "a copied chat another model answered before the planning window",
@@ -2382,10 +2388,10 @@ describe("keep-warm eligibility", () => {
           );
         }
         const cancelEarly = vi.fn();
-        if ("early" in row) {
-          promptCacheKeepWarmState.summaries.set(key, {
+        if ("early" in row || "busy" in row) {
+          promptCacheKeepWarmState.summaries.set("busy" in row ? "main\u0000other" : key, {
             route: { provider: "openai", model: "gpt-5.6" },
-            ...(row.early === "sent"
+            ...("early" in row && row.early === "sent"
               ? {
                   sent: {
                     throughEntryId: anchorEntryId,
