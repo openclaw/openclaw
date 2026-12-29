@@ -16,6 +16,7 @@ import type {
   AssistantMessage,
   AssistantMessageEvent,
   Context,
+  TextContent,
   ToolResultMessage,
 } from "@openclaw/llm-core";
 import { AssistantRepetitionGuard } from "./assistant-repetition-guard.js";
@@ -398,7 +399,8 @@ export async function streamAgentResponse(
         let partialMessage: AssistantMessage | null = null;
         let partialIndex: number | undefined;
         let committedContentCount = 0;
-        let heldNarration = false;
+        let lastHeldIndex = -1;
+        let releasedText: Map<number, TextContent> | undefined;
         let streamedTurnId: string | undefined;
 
         const remainingFragment = (message: AssistantMessage) =>
@@ -406,16 +408,27 @@ export async function streamAgentResponse(
             ? message
             : { ...message, content: message.content.slice(committedContentCount) };
         const canHoldAnswer = (message: AssistantMessage) =>
-          heldNarration || canRecoverToolCalls || message.openclawSplitAnswer;
+          lastHeldIndex >= committedContentCount ||
+          canRecoverToolCalls ||
+          message.openclawSplitAnswer;
         const settleAnswer = (message: AssistantMessage): AssistantMessage => {
           if (!signal?.aborted || !canHoldAnswer(message)) {
             return message;
           }
-          if (message.stopReason === "aborted") {
-            return { ...message, content: [{ type: "text", text: "" }] };
-          }
           if (message.content.some((block) => block.type === "toolCall")) {
             return message;
+          }
+          const content: TextContent[] = [];
+          for (const [index, block] of releasedText ?? []) {
+            if (index >= committedContentCount) {
+              content.push(block);
+            }
+          }
+          if (!content.length) {
+            content.push({ type: "text", text: "" });
+          }
+          if (message.stopReason === "aborted") {
+            return { ...message, content };
           }
           return prepareAssistantMessage({
             ...createFailureMessage(
@@ -423,6 +436,7 @@ export async function streamAgentResponse(
               signal.reason instanceof Error ? signal.reason : new Error("Agent run aborted"),
               true,
             ),
+            content,
             responseId: message.responseId,
             turnId: message.turnId,
             usage: message.usage,
@@ -456,7 +470,7 @@ export async function streamAgentResponse(
             ...(delivery === "prefix" ? { responseContinues: true as const } : {}),
             ...(delivery ||
             (signal?.aborted && canHoldAnswer(message)) ||
-            (heldNarration &&
+            (lastHeldIndex >= committedContentCount &&
               (message.stopReason === "aborted" || message.stopReason === "error")) ||
             (message.openclawSplitAnswer && message.endTurn === false)
               ? { holdForToolSettlement: true as const }
@@ -596,7 +610,17 @@ export async function streamAgentResponse(
                     event.type === "text_end") &&
                   ((pendingHold ??= shouldHoldForSettlement(message.content, unfinishedCalls)) ||
                     (canRecoverToolCalls && isUnphasedText(message.content[event.contentIndex])));
-                heldNarration ||= holdForToolSettlement;
+                if (holdForToolSettlement) {
+                  lastHeldIndex = Math.max(lastHeldIndex, event.contentIndex);
+                } else if (canRecoverToolCalls && event.type === "text_end") {
+                  const block = message.content[event.contentIndex];
+                  if (block?.type === "text") {
+                    (releasedText ??= new Map()).set(event.contentIndex, {
+                      ...block,
+                      text: event.content,
+                    });
+                  }
+                }
                 await emit({
                   type: "message_update",
                   ...(holdForToolSettlement ? { holdForToolSettlement: true as const } : {}),
@@ -626,9 +650,9 @@ export async function streamAgentResponse(
                   prefix = prepareAssistantMessage(ensureToolTurnIdentity(prefix));
                   streamedTurnId ??= prefix.turnId;
                   const progressOnly =
-                    heldNarration || shouldHoldForSettlement(message.content, unfinishedCalls);
+                    lastHeldIndex >= committedContentCount ||
+                    shouldHoldForSettlement(message.content, unfinishedCalls);
                   await commitFragment(prefix, progressOnly ? "prefix" : undefined);
-                  heldNarration = false;
                   committedContentCount = event.contentIndex + 1;
                   enqueueTools(prefix);
                 }
@@ -723,6 +747,7 @@ export async function streamAgentResponse(
                 },
                 "prefix",
               );
+              committedContentCount += boundary;
               finalMessage = {
                 ...original,
                 content: original.content.slice(boundary),

@@ -558,6 +558,7 @@ it.each([
   { prior: 18, attempts: 1, kind: "done-only", live: false },
   { prior: 18, attempts: 1, kind: "stop-unmarked", live: false },
   { prior: 19, attempts: 1, kind: "stop-marked", live: false },
+  { prior: 18, attempts: 1, kind: "stop-released", live: true },
   { prior: 18, attempts: 1, kind: "stop-completion", live: false },
   { prior: 18, attempts: 1, kind: "stop-provider", live: false },
   { prior: 18, attempts: 1, kind: "provider-abort", live: false },
@@ -578,6 +579,7 @@ it.each([
       "done-only": [note, result],
       "stop-unmarked": [result],
       "stop-marked": [finalAnswer("msg_text", answer)],
+      "stop-released": [finalAnswer("msg_text", answer)],
       "stop-completion": [result],
       "stop-provider": [result],
       "provider-abort": [result],
@@ -681,7 +683,7 @@ it.each([
       return;
     }
     if (kind.startsWith("stop-")) {
-      expect(sent).toEqual([]);
+      expect(sent).toEqual(live ? [answer] : []);
       const assistants = agent.state.messages.filter((m) => m.role === "assistant");
       expect(assistants).toHaveLength(2);
       expect(events.findLast((event) => event.type === "turn_end")?.message).toEqual(
@@ -690,7 +692,7 @@ it.each([
       expect(assistants.at(-1)).toMatchObject({
         stopReason: "aborted",
         ...(kind === "stop-provider" ? { errorMessage: "Provider stopped" } : {}),
-        content: [{ type: "text", text: "" }],
+        content: [{ type: "text", text: live ? answer : "" }],
         usage: { input: 10, output: 2, totalTokens: 12 },
       });
       return;
@@ -709,6 +711,61 @@ it.each([
     expect(sent).toEqual(
       kind === "silent" ? [] : [kind === "multipart" ? "First part.\n" + answer : answer],
     );
+  },
+);
+
+it.each(["error", "aborted"] as const)(
+  "keeps held text after an unfinished async call out of a provider $0 reply",
+  async (stopReason) => {
+    const sent: string[] = [];
+    const { emit, subscription } = createSubscribedSessionHarness({
+      runId: "interleaved-" + stopReason,
+      blockReplyBreak: "text_end",
+      onBlockReply: async ({ text }) => {
+        if (text) {
+          sent.push(text);
+        }
+      },
+    });
+    onTestFinished(() => subscription.unsubscribe());
+    const call = {
+      type: "toolCall" as const,
+      id: "lookup",
+      name: "lookup",
+      arguments: {},
+      async: true as const,
+    };
+    const partial = makeAssistantMessage([call, { type: "text", text: answer }]);
+    const { agent } = captureAgent([makeTool("lookup")], {
+      streamFn: () =>
+        completedResponse(
+          {
+            ...partial,
+            stopReason,
+            errorMessage: "interrupted",
+            usage: { ...partial.usage, input: 10, output: 2, totalTokens: 12 },
+          },
+          [
+            { type: "start", partial: makeAssistantMessage([]) },
+            { type: "toolcall_start", contentIndex: 0, partial: makeAssistantMessage([call]) },
+            { type: "text_delta", contentIndex: 1, delta: answer, partial },
+            { type: "text_end", contentIndex: 1, content: answer, partial },
+            { type: "toolcall_end", contentIndex: 0, toolCall: call, partial },
+          ],
+        ),
+    });
+    setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
+    agent.subscribe(async (event) => {
+      emit(event);
+      await subscription.waitForPendingEvents();
+    });
+    await agent.prompt("Check the counter.");
+    expect(sent).toEqual([]);
+    expect(agent.state.messages.findLast((m) => m.role === "assistant")).toMatchObject({
+      stopReason,
+      content: [{ type: "text", text: answer }],
+      usage: { totalTokens: 12 },
+    });
   },
 );
 
