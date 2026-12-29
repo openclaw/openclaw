@@ -162,7 +162,8 @@ function isGeneratedCodeModeExecCall(toolCall: ResponsesInputItem | undefined) {
 function parseNativeCodeModeOutput(
   output: unknown,
 ): { status: "waiting"; cellId: string } | { status: "completed"; value: unknown } | null {
-  if (!Array.isArray(output)) {
+  const items = typeof output === "string" ? [output] : output;
+  if (!Array.isArray(items)) {
     return null;
   }
   const readText = (item: unknown) =>
@@ -171,18 +172,18 @@ function parseNativeCodeModeOutput(
       : isRecord(item) && typeof item.text === "string"
         ? item.text
         : null;
-  const statusText = readText(output[0]);
+  const statusText = readText(items[0]);
   if (!statusText) {
     return null;
   }
-  const cellId = /^Script running with cell ID ([^\s\n]+)/u.exec(statusText)?.[1];
+  const cellId = /^Script running with cell ID (\S+)\r?\n/u.exec(statusText)?.[1];
   if (cellId) {
     return { status: "waiting", cellId };
   }
   if (!statusText.startsWith("Script completed\n")) {
     return null;
   }
-  for (const item of output.slice(1).toReversed()) {
+  for (const item of items.slice(1).toReversed()) {
     const text = readText(item);
     if (!text) {
       continue;
@@ -360,8 +361,6 @@ export function buildFailedReadScenarioEvents(
       completion.completedToolArgs?.path === QA_MISSING_READ_PATH
     ) {
       if (completion.codeModeControlJson?.status === "waiting") {
-        // Only the shared wait handler can act on an unfinished read. A failed
-        // receipt must neither start another poll nor fall through to a new read.
         return undefined;
       }
       error = missingReadError(

@@ -1422,7 +1422,7 @@ describe("qa mock openai server", () => {
         ? {
             type: "custom_tool_call_output",
             call_id,
-            output: [textBlock("Script running with cell ID write-1\nLive output:\n")],
+            output: "Script running with cell ID write-1\nWall time 0.1 seconds\nOutput:\n",
           }
         : toolResult(call_id, JSON.stringify({ status: "waiting", runId: "write-1" }));
       const result = native
@@ -1587,11 +1587,16 @@ describe("qa mock openai server", () => {
         arguments: JSON.stringify(native ? { cell_id: "other" } : { runId: "other" }),
       };
       expect(await openAiReply(server, [wrongTarget, resumed], options("waiting"))).toBe("");
-      const stillPending = toolResult(callIdOf(wait, "wait"), pending.output);
+      const stillPending = toolResult(
+        callIdOf(wait, "wait"),
+        native
+          ? "Script running with cell ID write-1\nWall time 0.080 seconds (code-mode 0.081 seconds; overhead -0.001 seconds)\nOutput:\n"
+          : pending.output,
+      );
       const redirected = toolResult(
         callIdOf(wait, "wait"),
         native
-          ? [textBlock("Script running with cell ID other\nLive output:\n")]
+          ? "Script running with cell ID other\nWall time 0.1 seconds\nOutput:\n"
           : JSON.stringify({ status: "waiting", runId: "other" }),
       );
       const changedRoot = { ...pending, output: redirected.output };
@@ -2161,7 +2166,7 @@ describe("qa mock openai server", () => {
           call_id: callIdOf(attempt, "native-write"),
           is_error: true,
           isError: false,
-          output: [textBlock("Script running with cell ID stale-cell\nLive output:\n")],
+          output: "Script running with cell ID stale-cell\nWall time 0.1 seconds\nOutput:\n",
         },
       ],
       probe,
@@ -2212,7 +2217,7 @@ describe("qa mock openai server", () => {
     }
     const pending = {
       ...read,
-      output: [textBlock("Script running with cell ID read-cell\nLive output:\n")],
+      output: "Script running with cell ID read-cell\nWall time 0.1 seconds\nOutput:\n",
     };
     const wait = findToolCall(await respondOpenAi(server, [pending], options), "wait");
     expect(callArgs(wait)).toEqual({ cell_id: "read-cell" });
@@ -3577,7 +3582,10 @@ describe("qa mock openai server", () => {
     const running = userInputs(prompt, execCall, {
       type: "custom_tool_call_output",
       call_id: callIdOf(execCall, "native-exec"),
-      output: [textBlock("Script running with cell ID cell-write-1\nLive output:\n")],
+      output: [
+        textBlock("Script running with cell ID cell-write-1\nWall time 0.1 seconds\nOutput:\n"),
+        textBlock("phase 1"),
+      ],
     });
     const waitPayload = await respondOpenAi(server, running, { tools });
     const waitCall = findToolCall(waitPayload, "wait");
@@ -3594,6 +3602,20 @@ describe("qa mock openai server", () => {
   });
 
   it.each([
+    {
+      label: "status-only completion",
+      output: "Script completed\nWall time 0.1 seconds\nOutput:\n",
+    },
+    {
+      label: "quoted running header",
+      output: JSON.stringify(
+        "Script running with cell ID write-1\nWall time 0.1 seconds\nOutput:\n",
+      ),
+    },
+    {
+      label: "a malformed cell ID line",
+      output: "Script running with cell ID write-1 extra\nWall time 0.1 seconds\nOutput:\n",
+    },
     {
       label: "terminated header with canonical JSON",
       output: [
