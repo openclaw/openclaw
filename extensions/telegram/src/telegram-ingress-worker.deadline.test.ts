@@ -18,7 +18,9 @@ describe("telegram ingress worker request deadline", () => {
     { configured: undefined, expected: 45_000 },
     { configured: 12_000, expected: 12_000 },
     { configured: 62_000, expected: 62_000 },
+    { configured: 180_000, expected: 180_000 },
     { configured: 0, expected: 45_000 },
+    { configured: 2_147_483_648, expected: 45_000 },
   ])(
     "aborts a stalled response body at $expected ms (configured: $configured)",
     async ({ configured, expected }) => {

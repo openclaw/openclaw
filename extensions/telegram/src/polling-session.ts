@@ -28,6 +28,7 @@ import { createTelegramStatusPublisher } from "./transport-status.js";
 const TELEGRAM_GET_UPDATES_CONFLICT_HINT =
   " Another OpenClaw gateway, script, or Telegram poller may be using this bot token; stop the duplicate poller or switch this account to webhook mode.";
 
+const DEFAULT_POLL_STALL_THRESHOLD_MS = 120_000;
 const MIN_POLL_STALL_THRESHOLD_MS = 30_000;
 const TELEGRAM_DELIVERY_DRAIN_INTERVAL_MS = 5_000;
 const MAX_POLL_STALL_THRESHOLD_MS = 600_000;
@@ -39,11 +40,14 @@ function normalizeTelegramAccountId(accountId?: string | null): string {
 
 type TelegramBot = Awaited<ReturnType<typeof createTelegramBot>>;
 
-const resolvePollingStallThresholdMs = (opts: TelegramPollingSessionOpts): number => {
+const resolvePollingStallOverrideMs = (opts: TelegramPollingSessionOpts): number | undefined => {
   const value =
     typeof opts.stallThresholdMs === "number" && Number.isFinite(opts.stallThresholdMs)
       ? opts.stallThresholdMs
-      : resolveTimeoutMs("plugin.telegram.polling-stall", 120_000, opts.config);
+      : resolveTimeoutMs("plugin.telegram.polling-stall", 0, opts.config) || undefined;
+  if (value === undefined) {
+    return undefined;
+  }
   return Math.min(
     MAX_POLL_STALL_THRESHOLD_MS,
     Math.max(MIN_POLL_STALL_THRESHOLD_MS, Math.floor(value)),
@@ -85,7 +89,7 @@ export class TelegramPollingSession {
   #webhookCleared = false;
   #transportState: TelegramPollingTransportState;
   #status: ReturnType<typeof createTelegramStatusPublisher>;
-  #stallThresholdMs: number;
+  #stallOverrideMs: number | undefined;
   #deliveryDrainInFlight = false;
   #nextDeliveryDrainAt = 0;
 
@@ -96,7 +100,7 @@ export class TelegramPollingSession {
       createTelegramTransport: opts.createTelegramTransport,
     });
     this.#status = createTelegramStatusPublisher("polling", opts.setStatus);
-    this.#stallThresholdMs = resolvePollingStallThresholdMs(opts);
+    this.#stallOverrideMs = resolvePollingStallOverrideMs(opts);
   }
 
   #stopGraceMs() {
@@ -343,11 +347,13 @@ export class TelegramPollingSession {
       errorCode: null,
     };
     const liveness = new TelegramPollingLivenessTracker();
+    let activeRequestTimeoutMs = 0;
     let restartRequested = false;
     let stopTimedOut = false;
     let forceCycleTimer: ReturnType<typeof setTimeout> | undefined;
     const { promise: forceCyclePromise, resolve: forceCycleResolve } = createDeferred();
     worker.onMessage = (message) => {
+      activeRequestTimeoutMs = message.type === "poll-start" ? message.requestTimeoutMs : 0;
       const ackSpooledUpdate: NonNullable<typeof worker.ackSpooledUpdate> = (requestId, result) => {
         try {
           worker.ackSpooledUpdate?.(requestId, result);
@@ -394,6 +400,7 @@ export class TelegramPollingSession {
         return;
       }
       if (message.type === "updates") {
+        liveness.noteGetUpdatesActivity();
         this.opts.log(
           `[telegram][diag] isolated polling worker batch received queued=${message.queued}`,
         );
@@ -481,7 +488,8 @@ export class TelegramPollingSession {
         return;
       }
       const stall = liveness.detectStall({
-        thresholdMs: this.#stallThresholdMs,
+        thresholdMs: this.#stallOverrideMs ?? DEFAULT_POLL_STALL_THRESHOLD_MS,
+        activeRequestTimeoutMs: this.#stallOverrideMs ?? activeRequestTimeoutMs,
       });
       if (!stall) {
         return;

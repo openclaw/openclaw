@@ -1,5 +1,5 @@
 import fs from "node:fs/promises";
-import { createServer, type Server } from "node:http";
+import { createServer, type Server, type ServerResponse } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
@@ -380,6 +380,7 @@ async function expectIntakeAck(
 
 function startIsolatedIngressSession(params: {
   abort: AbortController;
+  config?: SessionOptions["config"];
   stateDir?: string;
   handleUpdate: (update: { update_id?: number }) => Promise<void>;
   createWorker?: IsolatedIngressOptions["createWorker"];
@@ -403,6 +404,7 @@ function startIsolatedIngressSession(params: {
   createTelegramBotMock.mockReturnValueOnce(bot);
   const session = createPollingSession({
     abortSignal: params.abort.signal,
+    config: params.config ?? {},
     getCommittedUpdateId: params.getCommittedUpdateId,
     log: params.log,
     persistUpdateId: params.persistUpdateId,
@@ -463,7 +465,7 @@ async function withListeningWatchdog(
   }) => Promise<void>,
   options: Pick<
     Parameters<typeof startIsolatedIngressSession>[0],
-    "stallThresholdMs" | "drainIntervalMs"
+    "config" | "stallThresholdMs" | "drainIntervalMs"
   > = {},
 ) {
   const abort = new AbortController();
@@ -1088,95 +1090,204 @@ describe("TelegramPollingSession", () => {
     expect(computeBackoffMock.mock.calls.map((call) => call[1])).toEqual([1, 1]);
   });
 
-  it("keeps a real polling worker alive during Telegram's server-directed flood wait", async () => {
-    await withTempSpool(async (stateDir) => {
-      let requestCount = 0;
-      const server = createServer((_request, response) => {
-        requestCount += 1;
-        response.writeHead(429, { connection: "close", "content-type": "application/json" });
-        response.end(
-          JSON.stringify({
-            ok: false,
-            error_code: 429,
-            description: "Too Many Requests: retry after 180",
-            parameters: { retry_after: 180 },
-          }),
-        );
-      });
-      const apiRoot = await listen(server);
-
-      const abort = new AbortController();
-      const log = vi.fn();
-      const watchdogHarness = installPollingStallWatchdogHarness();
-      createTelegramBotMock.mockReturnValue(makeIsolatedBot());
-      let actualWorker: Worker | undefined;
-      const pollErrorReceived = createDeferred<TelegramIngressWorkerMessage>();
-      const workerStop = vi.fn(async () => {
-        if (actualWorker) {
-          Reflect.apply(
-            Reflect.get(actualWorker, "postMessage") as (message: unknown) => void,
-            actualWorker,
-            [{ type: "stop" }],
+  it.each(["a server-directed flood wait", "a slow getUpdates response"] as const)(
+    "keeps a real polling worker alive during %s",
+    async (scenario) => {
+      const slowResponse = scenario === "a slow getUpdates response";
+      await withTempSpool(async (stateDir) => {
+        const pendingResponse = createDeferred<ServerResponse>();
+        let requestCount = 0;
+        const server = createServer((_request, response) => {
+          requestCount += 1;
+          if (slowResponse) {
+            pendingResponse.resolve(response);
+            return;
+          }
+          response.writeHead(429, { connection: "close", "content-type": "application/json" });
+          response.end(
+            JSON.stringify({
+              ok: false,
+              error_code: 429,
+              description: "Too Many Requests: retry after 180",
+              parameters: { retry_after: 180 },
+            }),
           );
-          await actualWorker.terminate();
-        }
-      });
-      const createWorker = vi.fn(() => {
-        const { worker, task } = startRuntimeWorker(
-          {
-            token: "tok",
-            accountId: "default",
-            initialUpdateId: null,
-            apiRoot,
-            timeoutSeconds: 1,
-          },
-          pollErrorReceived,
-        );
-        actualWorker = worker;
-        const handle: ReturnType<NonNullable<IsolatedIngressOptions["createWorker"]>> = {
-          stop: workerStop,
-          task: () => task,
-        };
-        worker.on("message", (message: TelegramIngressWorkerMessage) => {
-          handle.onMessage?.(message);
-          if (message.type === "poll-error") {
-            pollErrorReceived.resolve(message);
+        });
+        const apiRoot = await listen(server);
+
+        const abort = new AbortController();
+        const log = vi.fn();
+        const watchdogHarness = installPollingStallWatchdogHarness();
+        createTelegramBotMock.mockReturnValue(makeIsolatedBot());
+        let actualWorker: Worker | undefined;
+        const pollOutcome = createDeferred<TelegramIngressWorkerMessage>();
+        const started = createDeferred<void>();
+        const workerStop = vi.fn(async () => {
+          if (actualWorker) {
+            Reflect.apply(
+              Reflect.get(actualWorker, "postMessage") as (message: unknown) => void,
+              actualWorker,
+              [{ type: "stop" }],
+            );
+            await actualWorker.terminate();
           }
         });
-        return handle;
+        const createWorker = vi.fn((options: TelegramIngressWorkerOptions) => {
+          const { worker, task } = startRuntimeWorker(
+            { ...options, apiRoot, timeoutSeconds: 1 },
+            pollOutcome,
+          );
+          actualWorker = worker;
+          const handle: ReturnType<NonNullable<IsolatedIngressOptions["createWorker"]>> = {
+            stop: workerStop,
+            task: () => task,
+          };
+          worker.on("message", (message: TelegramIngressWorkerMessage) => {
+            handle.onMessage?.(message);
+            if (message.type === "poll-start") {
+              started.resolve();
+            } else if (message.type === "poll-error" || message.type === "poll-success") {
+              pollOutcome.resolve(message);
+            }
+          });
+          return handle;
+        });
+        const session = createPollingSession({
+          abortSignal: abort.signal,
+          log,
+          config: slowResponse
+            ? { timeouts: { "plugin.telegram.get-updates-request": 180_000 } }
+            : {},
+          ingress: {
+            createWorker,
+            stateDir,
+          },
+        });
+        const runPromise = session.runUntilAbort();
+
+        try {
+          const watchdog = await watchdogHarness.waitForWatchdog();
+          if (slowResponse) {
+            await Promise.race([
+              Promise.all([started.promise, pendingResponse.promise]),
+              pollOutcome.promise,
+            ]);
+          } else {
+            expect(await pollOutcome.promise).toMatchObject({
+              type: "poll-error",
+              errorCode: 429,
+              retryAfterMs: 180_000,
+            });
+          }
+          expect(requestCount).toBe(1);
+
+          for (const elapsedMs of [30_000, 60_000, 90_000, 120_000, 150_000]) {
+            watchdogHarness.setNow(elapsedMs);
+            watchdog();
+          }
+
+          expect(workerStop).not.toHaveBeenCalled();
+          expect(createWorker).toHaveBeenCalledTimes(1);
+          if (slowResponse) {
+            watchdogHarness.setNow(160_000);
+            const response = await pendingResponse.promise;
+            response.writeHead(200, { connection: "close", "content-type": "application/json" });
+            response.end(JSON.stringify({ ok: true, result: [] }));
+            expect(await pollOutcome.promise).toMatchObject({ type: "poll-success", count: 0 });
+            expect(workerStop).not.toHaveBeenCalled();
+          }
+          expectLogExcludes(log, "Polling stall detected");
+        } finally {
+          watchdogHarness.restore();
+          abort.abort();
+          await runPromise.catch(() => undefined);
+          await actualWorker?.terminate();
+          await closeServer(server);
+        }
       });
-      const session = createPollingSession({
-        abortSignal: abort.signal,
-        log,
-        ingress: {
-          createWorker,
-          stateDir,
+    },
+  );
+
+  it.each([
+    { request: 180_000, configured: undefined, explicit: undefined, stopsAt: 210_000 },
+    { request: 180_000, configured: 120_000, explicit: undefined, stopsAt: 150_000 },
+    { request: 180_000, configured: 240_000, explicit: 30_000, stopsAt: 60_000 },
+    { request: 900_000, configured: 900_000, explicit: undefined, stopsAt: 630_000 },
+  ])(
+    "stops a stuck $request-ms request at the $stopsAt-ms watchdog tick",
+    async ({ request, configured, explicit, stopsAt }) => {
+      await withListeningWatchdog(
+        async ({ worker, harness, watchdog }) => {
+          worker.emit({
+            type: "poll-start",
+            offset: null,
+            startedAt: 0,
+            requestTimeoutMs: request,
+          });
+          for (let now = 30_000; now < stopsAt; now += 30_000) {
+            harness.setNow(now);
+            watchdog();
+            expect(worker.workerStop).not.toHaveBeenCalled();
+          }
+          harness.setNow(stopsAt);
+          watchdog();
+          expect(worker.workerStop).toHaveBeenCalledOnce();
         },
-      });
-      const runPromise = session.runUntilAbort();
+        {
+          config:
+            configured === undefined
+              ? {}
+              : { timeouts: { "plugin.telegram.polling-stall": configured } },
+          stallThresholdMs: explicit,
+        },
+      );
+    },
+  );
 
-      try {
-        const watchdog = await watchdogHarness.waitForWatchdog();
-        const pollError = await pollErrorReceived.promise;
-        expect(pollError).toMatchObject({ type: "poll-error", errorCode: 429 });
-        expect(requestCount).toBe(1);
-
-        for (const elapsedMs of [30_000, 60_000, 90_000, 120_000, 150_000]) {
-          watchdogHarness.setNow(elapsedMs);
+  it.each(["empty response", "batch awaiting acknowledgment"] as const)(
+    "returns to the idle watchdog after a long request yields an %s",
+    async (outcome) => {
+      await withListeningWatchdog(async ({ worker, harness, watchdog }) => {
+        worker.emit({ type: "poll-start", offset: null, startedAt: 0, requestTimeoutMs: 900_000 });
+        for (let now = 30_000; now <= 660_000; now += 30_000) {
+          harness.setNow(now);
           watchdog();
         }
+        expect(worker.workerStop).not.toHaveBeenCalled();
+        if (outcome === "empty response") {
+          worker.emit({ type: "poll-success", count: 0, finishedAt: 660_000 });
+        } else {
+          worker.emit({
+            type: "updates",
+            requestId: "slow-batch",
+            updates: [directUpdate(42, 123, "hello")],
+            queued: 1,
+          });
+        }
+        harness.setNow(780_000);
+        watchdog();
+        expect(worker.workerStop).not.toHaveBeenCalled();
+        harness.setNow(810_000);
+        watchdog();
+        expect(worker.workerStop).toHaveBeenCalledOnce();
+      });
+    },
+  );
 
-        expect(workerStop).not.toHaveBeenCalled();
-        expect(createWorker).toHaveBeenCalledTimes(1);
-        expect(pollError).toMatchObject({ retryAfterMs: 180_000 });
-        expectLogExcludes(log, "Polling stall detected");
-      } finally {
-        watchdogHarness.restore();
-        abort.abort();
-        await runPromise.catch(() => undefined);
-        await actualWorker?.terminate();
-        await closeServer(server);
+  it("still gives the worker time to resume after watchdog ticks were suspended", async () => {
+    await withListeningWatchdog(async ({ worker, harness, watchdog }) => {
+      worker.emit({ type: "poll-start", offset: null, startedAt: 0, requestTimeoutMs: 180_000 });
+      harness.setNow(250_000);
+      watchdog();
+      expect(worker.workerStop).not.toHaveBeenCalled();
+      for (let now = 280_000; now <= 430_000; now += 30_000) {
+        harness.setNow(now);
+        watchdog();
       }
+      expect(worker.workerStop).not.toHaveBeenCalled();
+      harness.setNow(460_000);
+      watchdog();
+      expect(worker.workerStop).toHaveBeenCalledOnce();
     });
   });
 
@@ -1216,7 +1327,12 @@ describe("TelegramPollingSession", () => {
       watchdog();
       expect(worker.workerStop).not.toHaveBeenCalled();
 
-      worker.emit({ type: "poll-start", offset: null, startedAt: 150_000 });
+      worker.emit({
+        type: "poll-start",
+        offset: null,
+        startedAt: 150_000,
+        requestTimeoutMs: 45_000,
+      });
       harness.setNow(300_001);
       watchdog();
       expect(worker.workerStop).toHaveBeenCalledTimes(1);
@@ -1305,7 +1421,7 @@ describe("TelegramPollingSession", () => {
   it("keeps isolated ingress alive when spooled messages show worker activity", async () => {
     await withListeningWatchdog(
       async ({ worker, harness, watchdog, log }) => {
-        worker.emit({ type: "poll-start", offset: null, startedAt: 0 });
+        worker.emit({ type: "poll-start", offset: null, startedAt: 0, requestTimeoutMs: 45_000 });
         harness.setNow(31_000);
         worker.emit({ type: "spooled", updateId: 42, queued: 1 });
         harness.setNow(45_000);

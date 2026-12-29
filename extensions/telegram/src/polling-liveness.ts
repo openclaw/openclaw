@@ -66,7 +66,10 @@ export class TelegramPollingLivenessTracker {
     this.#lastGetUpdatesActivityMonotonicAt = this.#monotonicNow();
   }
 
-  detectStall(params: { thresholdMs: number }): TelegramPollingStall | null {
+  detectStall(params: {
+    thresholdMs: number;
+    activeRequestTimeoutMs?: number;
+  }): TelegramPollingStall | null {
     const monotonicNow = this.#monotonicNow();
     const checkGap = monotonicNow - this.#lastStallCheckMonotonicAt;
     this.#lastStallCheckMonotonicAt = monotonicNow;
@@ -82,7 +85,7 @@ export class TelegramPollingLivenessTracker {
       return null;
     }
     const elapsed = monotonicNow - this.#lastGetUpdatesActivityMonotonicAt;
-    if (elapsed <= params.thresholdMs) {
+    if (elapsed <= Math.max(params.thresholdMs, params.activeRequestTimeoutMs ?? 0)) {
       return null;
     }
     if (

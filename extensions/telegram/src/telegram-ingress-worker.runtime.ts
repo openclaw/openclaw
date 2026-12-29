@@ -216,7 +216,7 @@ export async function runTelegramIngressWorkerRuntime(params: {
       }
       const offset = lastUpdateId === null ? null : lastUpdateId + 1;
       const startedAt = Date.now();
-      port.postMessage({ type: "poll-start", offset, startedAt });
+      port.postMessage({ type: "poll-start", offset, startedAt, requestTimeoutMs });
       try {
         const result = await fetchJson({
           timeout: pollingConfirmed ? pollTimeoutSeconds : 0,

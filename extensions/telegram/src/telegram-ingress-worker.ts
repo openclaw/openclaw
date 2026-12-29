@@ -14,6 +14,7 @@ import { TELEGRAM_INGRESS_WORKER_RUNTIME_MARKER } from "./telegram-ingress-worke
 export type TelegramIngressWorkerMessage =
   | {
       type: "poll-start";
+      requestTimeoutMs: number;
       offset: number | null;
       startedAt: number;
     }
