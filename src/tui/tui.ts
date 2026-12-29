@@ -2486,7 +2486,7 @@ async function runConfiguredTui(
       setActivityStatus("starting up");
     }
     void (async () => {
-      const revision = rosterRevision;
+      const initialRoster = state.agents;
       const prefetchedAgents = client.listAgents();
       void prefetchedAgents.catch(() => undefined);
 
@@ -2527,7 +2527,7 @@ async function runConfiguredTui(
         reconnectStreamingWatchdog();
       }
 
-      await refreshAgents(() => isCurrent() && revision === rosterRevision, prefetchedAgents);
+      await refreshAgents(() => isCurrent() && state.agents === initialRoster, prefetchedAgents);
       if (!isCurrent()) {
         return;
       }
