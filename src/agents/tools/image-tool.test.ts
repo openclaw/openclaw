@@ -861,6 +861,10 @@ describe("image tool implicit imageModel config", () => {
     value: "vision-token",
     prefix: "Key-",
   };
+  const unavailableBearer = {
+    mode: "authorization-bearer" as const,
+    token: { source: "env" as const, provider: "default", id: "MISSING_UNUSED_VISION_BEARER" },
+  };
   it.each([
     {
       name: "image defaults",
@@ -944,6 +948,57 @@ describe("image tool implicit imageModel config", () => {
       },
     })),
     {
+      name: "provider bearer with a URL-less named-auth model",
+      models: [
+        {
+          ...providerEntry,
+          request: {
+            headers: { authorization: "stale" },
+            auth: { mode: "authorization-bearer" as const, token: "vision-front" },
+          },
+        },
+        { ...modelEntry, request: { auth: namedAuth } },
+      ],
+      imageUrl: "https://vision.example",
+      timeoutMs: 300_000,
+      baseUrl: providerEntry.baseUrl,
+      headers: { Authorization: "Bearer vision-front", "X-API-Key": "Key-vision-token" },
+    },
+    ...["legacy", "request", "auth"].map((override) => ({
+      name: "unused provider bearer replaced by model " + override + " Authorization",
+      models: [
+        { ...providerEntry, request: { auth: unavailableBearer } },
+        {
+          ...modelEntry,
+          headers: override === "legacy" ? { authorization: "vision-front" } : undefined,
+          request: {
+            headers: override === "request" ? { authorization: "vision-front" } : undefined,
+            auth:
+              override === "auth"
+                ? { mode: "header" as const, headerName: "authorization", value: "vision-front" }
+                : namedAuth,
+          },
+        },
+      ],
+      imageUrl: undefined,
+      timeoutMs: 300_000,
+      baseUrl: providerEntry.baseUrl,
+      headers: {
+        authorization: "vision-front",
+        ...(override === "auth" ? {} : { "X-API-Key": "Key-vision-token" }),
+      },
+    })),
+    {
+      name: "unused provider bearer without an image endpoint",
+      models: [
+        { provider: "ollama", request: { auth: unavailableBearer } },
+        { ...modelEntry, request: { auth: namedAuth } },
+      ],
+      imageUrl: undefined,
+      timeoutMs: 300_000,
+      baseUrl: undefined,
+    },
+    {
       name: "model URL after a provider URL",
       models: [providerEntry, { ...modelEntry, baseUrl: "https://model.example" }],
       imageUrl: "https://vision.example",
@@ -1016,10 +1071,14 @@ describe("image tool implicit imageModel config", () => {
         };
         const tool = createRequiredImageTool({ config: cfg, agentDir, workspaceDir });
         await expectImageToolExecOk(tool, imagePath);
-        expect(requests[0]).toMatchObject({
-          timeoutMs,
-          requestEndpoint: { baseUrl, ...(headers ? { headers } : {}) },
-        });
+        expect(requests[0]?.timeoutMs).toBe(timeoutMs);
+        const endpoint = requests[0]?.requestEndpoint;
+        if (baseUrl) {
+          expect(endpoint?.baseUrl).toBe(baseUrl);
+          expect(endpoint?.headers).toEqual(headers ?? {});
+        } else {
+          expect(endpoint).toBeUndefined();
+        }
       });
     });
   });

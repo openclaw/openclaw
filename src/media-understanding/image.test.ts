@@ -160,6 +160,7 @@ describe("describeImageWithModelCore", () => {
       const endpoint = {
         baseUrl: "https://vision.example.test",
         headers: { "X-API-Key": "vision-key" },
+        originBoundHeaderNames: ["X-API-Key"],
       };
       const resolveRequestEndpoint = vi.fn(async () => {
         if (api !== "ollama") {

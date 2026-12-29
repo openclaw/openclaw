@@ -405,7 +405,9 @@ function resolveOllamaRequestTimeoutMs(
 }
 
 type OllamaStreamOptions = NonNullable<Parameters<StreamFn>[2]> & {
-  requestEndpoint?: ImageDescriptionRequest["requestEndpoint"];
+  requestEndpoint?: ImageDescriptionRequest["requestEndpoint"] & {
+    originBoundHeaderNames?: string[];
+  };
   topP?: number;
   frequencyPenalty?: number;
   presencePenalty?: number;
@@ -579,6 +581,7 @@ function createRawOllamaStreamFn(
               ),
             },
             policy: buildOllamaBaseUrlSsrFPolicy(chatUrl),
+            originBoundHeaderNames: options?.requestEndpoint?.originBoundHeaderNames,
             ...(options?.signal ? { signal: options.signal } : {}),
             timeoutMs: requestTimeoutMs,
             onResponse: () => {

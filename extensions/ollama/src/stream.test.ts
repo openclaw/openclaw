@@ -821,7 +821,11 @@ it.each([STREAM_MODEL.baseUrl, "http://127.0.0.1:11435"])("vision auth at %s", a
   const options = {
     apiKey: "chat-only",
     headers: model.headers,
-    requestEndpoint: { baseUrl, headers: { authorization: "Bearer vision-only" } },
+    requestEndpoint: {
+      baseUrl,
+      headers: { authorization: "Bearer vision-only" },
+      originBoundHeaderNames: ["authorization"],
+    },
   };
   await successfulRequest(
     model,
@@ -831,6 +835,7 @@ it.each([STREAM_MODEL.baseUrl, "http://127.0.0.1:11435"])("vision auth at %s", a
   );
   const request = fetchWithSsrFGuardMock.mock.calls[0]?.[0];
   expect(request.url).toBe(baseUrl + "/api/chat");
+  expect(request.originBoundHeaderNames).toEqual(["authorization"]);
   expect(new Headers(request.init.headers).get("authorization")).toBe("Bearer vision-only");
   expect(new Headers(request.init.headers).has("x-chat-key")).toBe(baseUrl === model.baseUrl);
 });

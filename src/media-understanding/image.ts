@@ -36,11 +36,15 @@ import { createMediaAssistantTextCoercer, MediaAssistantNoTextError } from "./as
 import { resolveImageRuntime } from "./image-model-runtime.js";
 import type { ImageDescriptionRequest, ImagesDescriptionRequest } from "./provider-types.js";
 
+type ImageRequestEndpoint = NonNullable<ImagesDescriptionRequest["requestEndpoint"]> & {
+  originBoundHeaderNames?: string[];
+};
 type ImagesDescriptionRuntimeRequest = ImagesDescriptionRequest & {
-  resolveRequestEndpoint?: () => Promise<ImagesDescriptionRequest["requestEndpoint"]>;
+  requestEndpoint?: ImageRequestEndpoint;
+  resolveRequestEndpoint?: () => Promise<ImageRequestEndpoint | undefined>;
 };
 type ImageDescriptionRuntimeRequest = ImageDescriptionRequest &
-  Pick<ImagesDescriptionRuntimeRequest, "resolveRequestEndpoint">;
+  Pick<ImagesDescriptionRuntimeRequest, "requestEndpoint" | "resolveRequestEndpoint">;
 
 const coerceImageAssistantText = createMediaAssistantTextCoercer("Image");
 

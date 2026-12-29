@@ -177,7 +177,11 @@ export async function resolveImageRequestEndpoint(
       assertSecretInputResolved({ value, path: `request.headers.${name}` });
     }
   }
-  return { baseUrl, headers };
+  return {
+    baseUrl,
+    headers,
+    ...(auth?.mode === "header" ? { originBoundHeaderNames: [auth.headerName] } : {}),
+  };
 }
 
 function resolveMaxChars(params: MediaEntryRunParams): number | undefined {

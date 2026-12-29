@@ -33,7 +33,11 @@ import {
   runWithImageModelFallback,
 } from "../model-fallback-image.js";
 import type { PreparedModelRuntimeSnapshot } from "../prepared-model-runtime.js";
-import { mergeProviderRequestHeaders } from "../provider-request-config.js";
+import {
+  mergeProviderRequestHeaders,
+  resolveProviderRequestConfig,
+  sanitizeConfiguredProviderRequest,
+} from "../provider-request-config.js";
 import { resolveConfiguredImageModelRefs, type ImageModelConfig } from "./image-tool.helpers.js";
 import { applyAgentDefaultModelConfig } from "./model-config.helpers.js";
 
@@ -184,21 +188,6 @@ export async function runImagePrompt(params: {
               exact?.request?.auth?.mode === "authorization-bearer"))
             ? exact
             : providerEntry;
-        const endpointEntry =
-          exact?.request?.auth?.mode === "header" && transportEntry !== exact
-            ? {
-                ...transportEntry,
-                request: {
-                  ...transportEntry?.request,
-                  headers: mergeProviderRequestHeaders(
-                    transportEntry?.request?.headers,
-                    exact.headers,
-                    exact.request.headers,
-                  ),
-                  auth: exact.request.auth,
-                },
-              }
-            : transportEntry;
         const timeoutMs = resolveTimeoutMs(
           exact?.timeoutSeconds ?? providerEntry?.timeoutSeconds ?? media?.image?.timeoutSeconds,
           MEDIA_CAPABILITY_DEFAULTS.image.timeoutSeconds,
@@ -229,6 +218,41 @@ export async function runImagePrompt(params: {
             : {
                 resolveRequestEndpoint: () => {
                   assertCurrent();
+                  if (endpointPromise) {
+                    return endpointPromise;
+                  }
+                  let endpointEntry = transportEntry;
+                  if (exact?.request?.auth?.mode === "header" && transportEntry !== exact) {
+                    const preserveBearer =
+                      (transportEntry?.baseUrl?.trim() || media?.image?.baseUrl?.trim()) &&
+                      exact.request.auth.headerName.trim().toLowerCase() !== "authorization" &&
+                      ![exact.headers, exact.request.headers].some((headers) =>
+                        Object.keys(headers ?? {}).some(
+                          (name) => name.trim().toLowerCase() === "authorization",
+                        ),
+                      ) &&
+                      transportEntry?.request?.auth?.mode === "authorization-bearer";
+                    endpointEntry = {
+                      ...transportEntry,
+                      request: {
+                        ...transportEntry?.request,
+                        headers: mergeProviderRequestHeaders(
+                          transportEntry?.request?.headers,
+                          preserveBearer
+                            ? resolveProviderRequestConfig({
+                                provider,
+                                request: sanitizeConfiguredProviderRequest({
+                                  auth: transportEntry?.request?.auth,
+                                }),
+                              }).headers
+                            : undefined,
+                          exact.headers,
+                          exact.request.headers,
+                        ),
+                        auth: exact.request.auth,
+                      },
+                    };
+                  }
                   return (endpointPromise ??= resolveImageRequestEndpoint(
                     media?.image,
                     endpointEntry,
