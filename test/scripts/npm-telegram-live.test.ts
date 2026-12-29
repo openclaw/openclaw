@@ -72,18 +72,25 @@ function writeFixture(
 
 function runHotpathCandidate({
   consentSupported = true,
+  skipHotpath = false,
   packageSpec = "openclaw@beta",
   installedVersion = "2026.11.10-beta.2",
   sourceKind = "npm-package",
   candidateVersion,
 }: {
   consentSupported?: boolean;
+  skipHotpath?: boolean;
   packageSpec?: string;
   installedVersion?: string;
   sourceKind?: string;
   candidateVersion?: string;
 }) {
   const root = mkTempRoot();
+  const afterManifest = script.slice(
+    script.indexOf("\n", script.indexOf("export OPENCLAW_NPM_TELEGRAM_PACKAGE_VERSION=")),
+    script.indexOf('\nsut_command="/npm-global/bin/openclaw"'),
+  );
+  writeFileSync(path.join(root, "argv.log"), "");
   const hotpath = script
     .slice(
       script.indexOf('if [ "${OPENCLAW_NPM_TELEGRAM_SKIP_HOTPATH:-0}" != "1" ]'),
@@ -108,6 +115,7 @@ fi
       `set -Eeuo pipefail
 source scripts/lib/openclaw-e2e-instance.sh
 openclaw_e2e_run_command() { "$@"; }
+${afterManifest}
 runtime_home="$FIXTURE_ROOT/runtime"
 mkdir -p "$runtime_home"
 sut_command="$FIXTURE_ROOT/openclaw"
@@ -122,7 +130,7 @@ ${hotpath}`,
         CONSENT_SUPPORTED: consentSupported ? "1" : "0",
         FIXTURE_ROOT: root,
         OPENAI_API_KEY: "",
-        OPENCLAW_NPM_TELEGRAM_SKIP_HOTPATH: "0",
+        OPENCLAW_NPM_TELEGRAM_SKIP_HOTPATH: skipHotpath ? "1" : "0",
         OPENCLAW_NPM_TELEGRAM_PACKAGE_SPEC: packageSpec,
         OPENCLAW_NPM_TELEGRAM_PACKAGE_VERSION: installedVersion,
         OPENCLAW_QA_PACKAGE_SOURCE_KIND: sourceKind,
@@ -136,8 +144,12 @@ ${hotpath}`,
     .slice(0, -1)
     .map((line) => line.split("\0"));
   if (result.status !== 0) {
-    expect(calls).toEqual([["plugins", "install", "--help"]]);
+    expect(calls).toEqual([]);
     throw result.error ?? new Error(result.stderr);
+  }
+  if (skipHotpath) {
+    expect(calls).toEqual([]);
+    return [];
   }
   const onboard = calls.findIndex(([command]) => command === "onboard");
   expect(onboard).toBeGreaterThan(-1);
@@ -270,10 +282,20 @@ it.each([
   ]);
 });
 
-it("rejects an installed package that differs from the requested npm release", () => {
-  expect(() => runHotpathCandidate({ packageSpec: "openclaw@2026.11.10-beta.3" })).toThrow(
-    "Installed OpenClaw version differs from the requested npm release",
-  );
+it.each([
+  { skipHotpath: false, consentSupported: true },
+  { skipHotpath: true, consentSupported: true },
+  { skipHotpath: false, consentSupported: false },
+])("rejects the wrong release before onboarding with %o", (options) => {
+  expect(() =>
+    runHotpathCandidate({ ...options, packageSpec: "openclaw@2026.11.10-beta.3" }),
+  ).toThrow("Requested openclaw@2026.11.10-beta.3, installed openclaw@2026.11.10-beta.2");
+});
+
+it("checks the release without installing a plugin when onboarding is disabled", () => {
+  expect(
+    runHotpathCandidate({ skipHotpath: true, packageSpec: "openclaw@2026.11.10-beta.2" }),
+  ).toEqual([]);
 });
 
 it.each(["packed-tarball", "prepared-package-set"])(
