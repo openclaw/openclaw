@@ -488,6 +488,29 @@ describe("verifyGoogleChatRequest", () => {
     vi.restoreAllMocks();
   });
 
+  it("keeps the ordinary GoogleAuth client across short probes and invalidates it on identity changes", async () => {
+    const configured = {
+      ...account,
+      credentials: {
+        client_email: "chat@example.test",
+        private_key: "fixture-key",
+        token_uri: "https://oauth2.googleapis.com/token",
+      },
+    };
+    await getGoogleChatAccessToken(configured);
+    await getGoogleChatAccessToken(configured, 700);
+    await getGoogleChatAccessToken(configured);
+    await getGoogleChatAccessToken(configured, 700);
+    expect(mocks.googleAuthCtor).toHaveBeenCalledTimes(2);
+    const rotated = {
+      ...configured,
+      credentials: { ...configured.credentials, private_key: "replacement-fixture" },
+    };
+    await getGoogleChatAccessToken(rotated, 700);
+    await getGoogleChatAccessToken(rotated);
+    expect(mocks.googleAuthCtor).toHaveBeenCalledTimes(4);
+  });
+
   it("injects a scoped transporter into GoogleAuth access-token clients", async () => {
     await expect(
       getGoogleChatAccessToken({

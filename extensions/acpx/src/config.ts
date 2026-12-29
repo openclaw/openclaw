@@ -15,7 +15,7 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { splitCommandParts } from "./command-line.js";
-import { AcpxPluginConfigSchema, DEFAULT_ACPX_TIMEOUT_SECONDS } from "./config-schema.js";
+import { AcpxPluginConfigSchema } from "./config-schema.js";
 import type {
   AcpxPermissionMode,
   AcpxNonInteractivePermissionPolicy,
@@ -23,6 +23,8 @@ import type {
   ResolvedAcpxPluginConfig,
 } from "./config-schema.js";
 export { type ResolvedAcpxPluginConfig } from "./config-schema.js";
+
+const DEFAULT_ACPX_TIMEOUT_SECONDS = 120;
 
 const MANAGED_MCP_BRIDGES = [
   ["pluginToolsMcpBridge", "openclaw-plugin-tools", "pluginToolsServe"],

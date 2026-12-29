@@ -22,7 +22,8 @@ type GoogleAuthRuntime = Awaited<ReturnType<typeof loadGoogleAuthRuntime>>;
 type GoogleAuthInstance = InstanceType<GoogleAuthRuntime["GoogleAuth"]>;
 type OAuth2ClientInstance = InstanceType<GoogleAuthRuntime["OAuth2Client"]>;
 
-const authCache = new Map<string, { key: string; timeoutMs: number; auth: GoogleAuthInstance }>();
+type CachedAuth = { timeoutMs: number; auth: GoogleAuthInstance };
+const authCache = new Map<string, { key: string; standard?: CachedAuth; probe?: CachedAuth }>();
 
 let cachedCerts: { fetchedAt: number; certs: Record<string, string> } | null = null;
 let verifyClientPromise: Promise<OAuth2ClientInstance> | null = null;
@@ -62,12 +63,16 @@ async function getAuthInstance(
   probeMs?: number,
 ): Promise<GoogleAuthInstance> {
   const key = buildAuthKey(account);
-  const cached = authCache.get(account.accountId);
-  const timeoutMs = Math.min(
-    probeMs ?? Infinity,
-    resolveTimeoutMs("plugin.googlechat.auth-request", 30_000, account.timeoutConfig),
+  const standardMs = resolveTimeoutMs(
+    "plugin.googlechat.auth-request",
+    30_000,
+    account.timeoutConfig,
   );
-  if (cached && cached.key === key && cached.timeoutMs === timeoutMs) {
+  const timeoutMs = Math.min(probeMs ?? Infinity, standardMs);
+  const slot = timeoutMs < standardMs ? "probe" : "standard";
+  const entry = authCache.get(account.accountId);
+  const cached = entry?.key === key ? entry[slot] : undefined;
+  if (cached?.timeoutMs === timeoutMs) {
     return cached.auth;
   }
   const [{ GoogleAuth }, transporter, credentials] = await Promise.all([
@@ -81,7 +86,11 @@ async function getAuthInstance(
     clientOptions: { transporter },
     scopes: [CHAT_SCOPE],
   });
-  authCache.set(account.accountId, { key, timeoutMs, auth });
+  const current = authCache.get(account.accountId);
+  authCache.set(account.accountId, {
+    ...(current?.key === key ? current : { key }),
+    [slot]: { timeoutMs, auth },
+  });
   pruneMapToMaxSize(authCache, MAX_AUTH_CACHE_SIZE);
   return auth;
 }

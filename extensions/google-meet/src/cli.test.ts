@@ -568,12 +568,16 @@ it("rejects a non-decimal listen timeout before runtime delegation", async () =>
 });
 
 it.each([
-  { args: [], expected: 943 },
-  { args: ["--timeout-sec", "1.25"], expected: 1_250 },
+  { args: [], configured: undefined, expected: 300_000 },
+  { args: [], configured: 943, expected: 943 },
+  { args: ["--timeout-sec", "1.25"], configured: 943, expected: 1_250 },
 ])(
   "passes the resolved OAuth deadline to the local callback ($expected ms)",
-  async ({ args, expected }) => {
-    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.google-meet.oauth.callback": 943 }));
+  async ({ args, configured, expected }) => {
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({ "plugin.google-meet.oauth.callback": configured }),
+    );
     const stop = new Error("stop before opening a listener");
     const wait = vi
       .spyOn(await import("./oauth.js"), "waitForGoogleMeetAuthCode")

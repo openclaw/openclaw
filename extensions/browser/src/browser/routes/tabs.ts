@@ -1,4 +1,5 @@
 import { runTasksWithConcurrency } from "openclaw/plugin-sdk/concurrency-runtime";
+import { buildTimeoutAbortSignal } from "openclaw/plugin-sdk/extension-shared";
 import { clampPositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import { asNullableRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -51,17 +52,27 @@ async function runTabsProfileRoute(params: {
   res: BrowserResponse;
   ctx: BrowserRouteContext;
   mapTabError?: boolean;
+  chromeMcpTimeoutMs?: number;
   run: (profileCtx: ProfileContext, signal: AbortSignal) => Promise<unknown>;
 }): Promise<void> {
   const profileCtx = resolveProfileContext(params.req, params.res, params.ctx);
   if (!profileCtx) {
     return;
   }
+  const budget =
+    params.chromeMcpTimeoutMs !== undefined &&
+    getBrowserProfileCapabilities(profileCtx.profile).usesChromeMcp
+      ? buildTimeoutAbortSignal({
+          timeoutMs: params.chromeMcpTimeoutMs,
+          signal: params.req.signal,
+          logTimeout: false,
+        })
+      : undefined;
   let result: unknown;
   try {
     result = await runProfileRouteOperation({
       profileCtx,
-      signal: params.req.signal,
+      signal: budget?.signal ?? params.req.signal,
       assertCurrent: params.req.assertCurrent,
       run: async (signal) => await params.run(profileCtx, signal),
     });
@@ -70,6 +81,8 @@ async function runTabsProfileRoute(params: {
       formatMessage: String,
       mapBrowserError: params.mapTabError ?? false,
     });
+  } finally {
+    budget?.cleanup();
   }
   if (result) {
     params.res.json(result);
@@ -283,6 +296,7 @@ export function registerBrowserTabRoutes(app: BrowserRouteRegistrar, ctx: Browse
       res,
       ctx,
       mapTabError: true,
+      chromeMcpTimeoutMs: timeoutMs,
       run: async (profileCtx, signal) => {
         await profileCtx.ensureBrowserAvailable({ signal });
         const operatorPages = operatorPagesOption(req);

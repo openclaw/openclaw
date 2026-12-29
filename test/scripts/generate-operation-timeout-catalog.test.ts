@@ -47,6 +47,34 @@ describe("operation timeout catalog", () => {
     });
   });
 
+  it("publishes operation defaults instead of injecting them into the config or CLI", () => {
+    const files = [
+      "extensions/acpx/src/config-schema.ts",
+      "extensions/acpx/src/config.ts",
+      "extensions/google-meet/src/cli-shared.ts",
+    ];
+    const rows = buildTimeoutCatalog(
+      files.map((file) => ({
+        file,
+        text: readFileSync(new URL("../../" + file, import.meta.url), "utf8"),
+      })),
+    );
+    expect(
+      rows.filter(
+        ({ key }) =>
+          key === "plugin.acpx.runtime-operation" || key === "plugin.google-meet.oauth.callback",
+      ),
+    ).toMatchObject([
+      { surface: "operation", key: "plugin.acpx.runtime-operation", unit: "ms", fallback: 120_000 },
+      {
+        surface: "operation",
+        key: "plugin.google-meet.oauth.callback",
+        unit: "ms",
+        fallback: 300_000,
+      },
+    ]);
+  });
+
   it("publishes Gateway and QA controls but not live test harness budgets", () => {
     const files = [
       "src/gateway/live-agent-probes.ts",

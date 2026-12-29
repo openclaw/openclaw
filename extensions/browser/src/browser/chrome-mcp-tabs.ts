@@ -142,9 +142,13 @@ export async function openChromeMcpTab(
   const targetUrl = url.trim() || "about:blank";
   return await withChromeMcpLease(profileName, profileOptions, options, async (operation) => {
     const { session, profileOptions: normalizedProfileOptions } = operation;
-    const newPageTimeoutMs =
-      options.timeoutMs ??
-      resolveTimeoutMs("plugin.browser.mcp.new-page", CHROME_MCP_NEW_PAGE_TIMEOUT_MS);
+    const withinTabBudget = (phaseMs: number) => Math.min(phaseMs, options.timeoutMs ?? phaseMs);
+    const newPageTimeoutMs = withinTabBudget(
+      resolveTimeoutMs(
+        "plugin.browser.mcp.new-page",
+        options.timeoutMs ?? CHROME_MCP_NEW_PAGE_TIMEOUT_MS,
+      ),
+    );
     const existingPages = await operation.listTargets({
       timeoutMs: newPageTimeoutMs,
       signal: options.signal,
@@ -166,12 +170,13 @@ export async function openChromeMcpTab(
         timeout: newPageTimeoutMs,
       },
       {
-        timeoutMs:
-          options.timeoutMs ??
+        signal: options.signal,
+        timeoutMs: withinTabBudget(
           Math.max(
             resolveTimeoutMs("plugin.browser.mcp.request", DEFAULT_REQUEST_TIMEOUT_MSEC),
             resolveChromeMcpNavigateCallTimeoutMs(newPageTimeoutMs),
           ),
+        ),
       },
     );
     const createdPages = registerChromeMcpTargets(session, extractStructuredPages(result), {
@@ -229,6 +234,7 @@ export async function openChromeMcpTab(
       routing.snapshotsByTarget.delete(created.targetId);
     };
     try {
+      options.signal?.throwIfAborted();
       const captured = await captureChromeMcpTabOwnership({
         profileName,
         browserUrl: normalizedProfileOptions.browserUrl,
@@ -247,9 +253,12 @@ export async function openChromeMcpTab(
           {
             targetId: created.targetId,
             url: targetUrl,
-            timeoutMs:
-              options.timeoutMs ??
-              resolveTimeoutMs("plugin.browser.mcp.navigation", CHROME_MCP_NAVIGATE_TIMEOUT_MS),
+            timeoutMs: withinTabBudget(
+              resolveTimeoutMs(
+                "plugin.browser.mcp.navigation",
+                options.timeoutMs ?? CHROME_MCP_NAVIGATE_TIMEOUT_MS,
+              ),
+            ),
             signal: options.signal,
           },
           { ...operation, pageId: created.page.id },

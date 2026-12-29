@@ -33,8 +33,6 @@ export type AcpxPermissionMode = (typeof ACPX_PERMISSION_MODES)[number];
 const ACPX_NON_INTERACTIVE_POLICIES = ["deny", "fail"] as const;
 export type AcpxNonInteractivePermissionPolicy = (typeof ACPX_NON_INTERACTIVE_POLICIES)[number];
 
-export const DEFAULT_ACPX_TIMEOUT_SECONDS = 120;
-
 export type McpServerConfig = z.output<typeof McpServerConfigSchema>;
 
 export type ResolvedAcpxPluginConfig = {
