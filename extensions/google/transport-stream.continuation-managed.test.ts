@@ -53,19 +53,22 @@ describe("Google continuation through managed HTTP", () => {
     const replies = [[lead, call, draft], [answer], [{ text: "It is near the entrance." }]];
     const requests: { method?: string; url?: string; contents: unknown }[] = [];
     await withServer(
-      async (request, response) => {
-        const body: Buffer[] = [];
-        for await (const chunk of request) {
-          body.push(Buffer.from(chunk));
-        }
-        const parts = replies[requests.length];
-        requests.push({
-          method: request.method,
-          url: request.url,
-          contents: JSON.parse(Buffer.concat(body).toString()).contents,
+      (request, response) => {
+        let body = "";
+        request.setEncoding("utf8");
+        request.on("data", (chunk: string) => {
+          body += chunk;
         });
-        response.writeHead(200, { "content-type": "text/event-stream" });
-        response.end(frame({ candidates: [{ finishReason: "STOP", content: { parts } }] }));
+        request.once("end", () => {
+          const parts = replies[requests.length];
+          requests.push({
+            method: request.method,
+            url: request.url,
+            contents: JSON.parse(body).contents,
+          });
+          response.writeHead(200, { "content-type": "text/event-stream" });
+          response.end(frame({ candidates: [{ finishReason: "STOP", content: { parts } }] }));
+        });
       },
       async (origin) => {
         const model = makeProviderModel("google-generative-ai", "clawrouter", "gemini-3.5-flash", {

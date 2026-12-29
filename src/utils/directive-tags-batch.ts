@@ -2,6 +2,10 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { truncateCodePoints } from "@openclaw/normalization-core/code-points";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
+  createInlineReplyTagReader,
+  matchDeliveryAudioDirectiveEnd,
+} from "../../packages/markdown-core/src/inline-reply-tags.js";
+import {
   createTextPartCodeRegionResolver,
   indexTextParts,
   findCodeRegions,
@@ -9,7 +13,6 @@ import {
   type CodeRegion,
 } from "../shared/text/code-ranges.js";
 import { trimTextPreservingCode } from "../shared/text/trim-code-text.js";
-import { createInlineReplyTagReader } from "./inline-reply-tags.js";
 
 export type InlineDirectiveParseResult = {
   text: string;
@@ -30,12 +33,6 @@ type InlineDirectiveParseOptions = {
 };
 
 const AUDIO_TAG_RE = /\[\[\s*audio_as_voice\s*\]\]/gi;
-const DELIVERY_AUDIO_TAG_RE = /\[\[\s*audio_as_voice\s*\]\]/iuy;
-
-export function matchDeliveryAudioDirectiveEnd(text: string, start: number): number | undefined {
-  DELIVERY_AUDIO_TAG_RE.lastIndex = start;
-  return DELIVERY_AUDIO_TAG_RE.test(text) ? DELIVERY_AUDIO_TAG_RE.lastIndex : undefined;
-}
 const MAX_REPLY_DIRECTIVE_ID_LENGTH = 256;
 const UNSAFE_REPLY_DIRECTIVE_CHARS_RE = /[\p{Cc}[\]]/gu;
 const NO_INLINE_DIRECTIVES = {

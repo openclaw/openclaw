@@ -3,9 +3,9 @@ import {
   ConversationRole,
   StopReason as BedrockStopReason,
 } from "@aws-sdk/client-bedrock-runtime";
+import { runSplitToolResponse } from "openclaw/plugin-sdk/provider-test-contracts";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { runSplitToolResponse } from "../../test/helpers/split-tool-response.js";
 import type { BedrockOptions } from "./bedrock-options.js";
 import { bedrockModel, streamEvents } from "./bedrock.test-support.js";
 import { streamSimpleBedrock } from "./stream.runtime.js";

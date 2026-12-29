@@ -2601,7 +2601,6 @@ src/utils/directive-tags-stream.ts
 src/utils/directive-tags.ts
 src/utils/fetch-timeout.ts
 src/utils/github-login.ts
-src/utils/inline-reply-tags.ts
 src/utils/message-channel-constants.ts
 src/utils/message-channel-core.ts
 src/utils/parse-json-compat.ts
@@ -2922,6 +2921,7 @@ packages/gateway-protocol/src/schema/users-background.ts
 packages/gateway-protocol/src/schema/users.ts
 packages/gateway-protocol/src/schema/wizard.ts
 packages/markdown-core/src/fences.ts
+packages/markdown-core/src/inline-reply-tags.ts
 packages/markdown-core/src/markdown-code-regions.ts
 packages/markdown-core/src/reasoning-tag-parser.ts
 packages/markdown-core/src/reasoning-tag-syntax.ts

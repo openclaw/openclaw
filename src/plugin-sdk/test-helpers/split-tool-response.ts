@@ -5,8 +5,8 @@ import {
   makeCall,
   makeTool,
   reply,
-} from "../../packages/agent-core/src/agent-loop.test-support.js";
-import { setInternalToolRepeatPolicy } from "../../packages/agent-core/src/internal-hooks.js";
+} from "../../../packages/agent-core/src/agent-loop.test-support.js";
+import { setInternalToolRepeatPolicy } from "../../../packages/agent-core/src/internal-hooks.js";
 
 export async function runSplitToolResponse(
   asyncCall: boolean,

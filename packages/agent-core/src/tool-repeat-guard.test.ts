@@ -598,6 +598,41 @@ describe("agent loop repeat guard", () => {
     },
   );
 
+  it.each([
+    { body: "[[reply_to_current]]", recover: true },
+    { body: "[[reply_to:42]] [[audio_as_voice]]", recover: true },
+    { body: "<think>Checking.</think>[[reply_to_current]]", recover: true },
+    { body: "[[reply_to_current]] Counter B.", recover: false },
+    { body: "[[reply_to_current]] NO_REPLY", recover: false },
+    { body: "NO_REPLY", recover: false },
+    { body: "`[[reply_to_current]]`", recover: false },
+    { body: "MEDIA:https://example.test/report.pdf", recover: false },
+  ])(
+    "uses an available attempt only when delivery has no answer: $body",
+    async ({ body, recover }) => {
+      const executed: string[] = [];
+      const { agent, requests } = captureAgent([makeTool("read", executed)], {}, [
+        Array.from({ length: 19 }, (_, i) => makeCall("read", String(i))),
+        [makeCall("read", "blocked"), { type: "text", text: body }],
+        answer,
+      ]);
+      setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
+      await agent.prompt("Check.");
+      expect(executed).toHaveLength(19);
+      expect(requests).toHaveLength(recover ? 3 : 2);
+      expect(agent.state.messages.filter((row) => row.role === "user")).toHaveLength(1);
+      expect(agent.state.messages.at(-1)).toMatchObject({
+        role: "assistant",
+        content: recover ? answer : [{ text: body }],
+      });
+      if (recover) {
+        expect(
+          requests[2]?.filter((row) => row.role === "user" && row.operatorMessage),
+        ).toMatchObject([guidance("different approach")]);
+      }
+    },
+  );
+
   it("stores a completed answer after a repeat-blocked async call seen only at stop", async () => {
     const executed: string[] = [];
     let step = 0;

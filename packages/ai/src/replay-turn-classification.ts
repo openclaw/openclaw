@@ -4,6 +4,7 @@ import {
   type Context,
 } from "@openclaw/llm-core/types";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { leadingDeliveryDirectiveEnd } from "../../markdown-core/src/inline-reply-tags.js";
 import { stripReasoningTagsFromMarkdown } from "../../markdown-core/src/reasoning-tags-batch.js";
 import { readAnthropicProgressUpdateSignature } from "./providers/anthropic-progress-update.js";
 import { parseOpenAIResponsesTextSignature } from "./utils/text-signature.js";
@@ -134,7 +135,8 @@ export function finalAnswerPhaseAfterToolCalls(
   const visible = answer.includes("<")
     ? stripReasoningTagsFromMarkdown(answer, { mode: "strict", scope: "all" })
     : answer;
-  return visible.trim() ? (marked ? "final_answer" : "unphased") : undefined;
+  const start = visible.includes("[[") ? leadingDeliveryDirectiveEnd(visible, undefined, true) : 0;
+  return visible.slice(start).trim() ? (marked ? "final_answer" : "unphased") : undefined;
 }
 
 export function hasFinalAnswerAfterToolCalls(

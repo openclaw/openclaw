@@ -2,7 +2,6 @@ import path from "node:path";
 import { createSessionProjection, reduceSessionProjection } from "@openclaw/gateway-client/browser";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest";
-import { runSplitToolResponse } from "../../test/helpers/split-tool-response.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { extractText } from "../../ui/src/lib/chat/message-extract.ts";
 import { extractToolCardsCached } from "../../ui/src/lib/chat/tool-cards.ts";
@@ -17,6 +16,7 @@ import {
 } from "../config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { waitForSessionTranscriptProjection } from "../config/sessions/session-transcript-reconcile.js";
+import { runSplitToolResponse } from "../plugin-sdk/test-helpers/split-tool-response.js";
 import { createNestedToolActivity } from "../sessions/nested-tool-activity.js";
 import {
   closeOpenClawAgentDatabasesAsync,

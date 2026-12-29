@@ -1,7 +1,7 @@
 import type { Context } from "openclaw/plugin-sdk/llm";
+import { runSplitToolResponse } from "openclaw/plugin-sdk/provider-test-contracts";
 import { beforeEach, expect, it, vi } from "vitest";
 import { makeProviderModel } from "../../packages/ai/src/providers/provider-model.test-support.js";
-import { runSplitToolResponse } from "../../test/helpers/split-tool-response.js";
 import type { AppleFmNative, AppleFmResult } from "./native.js";
 import { createAppleFmStream } from "./stream.js";
 
