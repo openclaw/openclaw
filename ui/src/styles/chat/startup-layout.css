@@ -184,6 +184,11 @@ div.chat-thread:where(.chat-thread--annotations) {
   user-select: text;
 }
 
+.chat-thread {
+  --chat-text-size: var(--chat-reading-size);
+  --chat-block-gap: var(--chat-text-size);
+}
+
 .chat-text {
   font-family: var(--font-chat);
   font-size: var(--chat-text-size);

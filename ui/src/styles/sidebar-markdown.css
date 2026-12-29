@@ -1,6 +1,6 @@
 .sidebar-markdown {
   color: var(--text);
-  font-size: var(--chat-text-size);
+  font-size: var(--chat-reading-size);
   line-height: 1.6;
   -webkit-font-smoothing: auto;
   -moz-osx-font-smoothing: auto;

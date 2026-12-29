@@ -59,7 +59,7 @@ const githubMarkup = LINK_FORMS.map(
       >${label}</a> before landing the fix.</div>`,
 ).join("");
 
-const presentationMarkup = `<div class="chat-text">${links("")}</div>
+const presentationMarkup = `<div class="chat-thread"><div class="chat-text">${links("")}</div></div>
   <article class="sidebar-markdown">${links("panel-")}</article>`;
 
 const LONG_CHIP_PATH = "packages/gateway-protocol/src/session-transport-envelope.ts";

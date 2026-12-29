@@ -510,7 +510,7 @@
   }
 
   &.sidebar-markdown {
-    font-size: var(--chat-text-size);
+    font-size: var(--chat-reading-size);
     line-height: 1.72;
 
     :where(h1, h2) {

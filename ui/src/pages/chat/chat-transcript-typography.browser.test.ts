@@ -54,6 +54,12 @@ function transcriptHtml(): string {
         </div>
       </div>
     </div>
+    <div class="preview-shell">
+      <div class="chat-text" id="preview-text">
+        <h2>Preview heading</h2>
+        <p>Preview <strong>emphasis</strong>.</p>
+      </div>
+    </div>
   `;
 }
 
@@ -110,6 +116,9 @@ describeBrowser("chat transcript typography", () => {
             item: read(".chat-text li"),
             quote: read(".chat-text blockquote"),
             header: read(".markdown-table th"),
+            preview: read("#preview-text"),
+            previewHeading: read("#preview-text h2"),
+            previewStrong: read("#preview-text strong"),
           };
         });
 
@@ -127,6 +136,10 @@ describeBrowser("chat transcript typography", () => {
         for (const element of [styles.paragraph, styles.item, styles.quote]) {
           expect(element.textWrap).toBe("pretty");
         }
+        expect(styles.preview.fontSize).toBe("14px");
+        expect(styles.previewHeading.color).toBe(styles.preview.color);
+        expect(styles.previewStrong.color).toBe(styles.preview.color);
+        expect(styles.previewStrong.fontWeight).toBe("700");
       },
     );
   });
