@@ -29,16 +29,9 @@ function modelRequestOverridesPath(entry: MediaUnderstandingModelConfig, path: s
   const headerKey = segments[5];
   const headerName =
     field === "headers" && typeof headerKey === "string" ? headerKey.toLowerCase() : undefined;
-  const authHeader =
-    request.auth?.mode === "authorization-bearer"
-      ? "authorization"
-      : request.auth?.mode === "header"
-        ? request.auth.headerName.trim().toLowerCase()
-        : undefined;
   return Boolean(
     headerName &&
-    (authHeader === headerName ||
-      Object.keys(request.headers ?? {}).some((key) => key.toLowerCase() === headerName)),
+    Object.keys(request.headers ?? {}).some((key) => key.toLowerCase() === headerName),
   );
 }
 

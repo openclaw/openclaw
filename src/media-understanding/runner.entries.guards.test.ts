@@ -123,65 +123,48 @@ it("includes the catalog repair hint for a media provider contract", async () =>
   );
 });
 
-it.each<[string, RunProviderEntryParams["entry"]["request"], Record<string, string> | undefined]>([
-  ["X.Trace", undefined, undefined],
-  ["X.Trace", { headers: { "x.trace": "healthy-header" } }, { "x.trace": "healthy-header" }],
-  ["constructor", { headers: { constructor: "healthy-header" } }, {}],
-  [
-    "X-API-Key",
-    { auth: { mode: "header", headerName: " x-api-key ", value: "healthy-key" } },
-    { "x-api-key": "healthy-key" },
-  ],
-  [
-    "Authorization",
-    { auth: { mode: "authorization-bearer", token: "healthy-token" } },
-    { Authorization: "Bearer healthy-token" },
-  ],
-  [
-    "Authorization",
-    { auth: { mode: "header", headerName: "X-API-Key", value: "healthy-key" } },
-    undefined,
-  ],
-  ["X-API-Key", { auth: { mode: "provider-default" } }, undefined],
-])(
-  "isolates unavailable header %s with request %j",
-  async (sharedHeader, request, expectedHeaders) => {
-    const ownerId = runtimeMediaRequestSecretOwnerId("audio");
-    markUnavailable(
-      ownerId,
-      appendConfigPathSegment("tools.media.audio.request.headers", sharedHeader),
-    );
-    await withAudioFixture("openclaw-media-header-owner", async ({ cache }) => {
-      const transcribeAudioWithContext = vi.fn<
-        NonNullable<MediaUnderstandingProvider["transcribeAudioWithContext"]>
-      >(async () => ok({ text: "transcribed" }));
-      const result = runAudio({
-        entry: {
-          provider: "fixture",
-          model: "audio-fixture",
-          request,
-        },
-        config: { request: { headers: {} } },
-        cache,
-        providerRegistry: audioProvider({ transcribeAudioWithContext }),
-      });
-      if (expectedHeaders) {
-        await expect(result).resolves.toMatchObject({ ok: true, value: { text: "transcribed" } });
-        expect(transcribeAudioWithContext).toHaveBeenCalledOnce();
-        const deliveredRequest = transcribeAudioWithContext.mock.calls[0]![0].request;
-        expect(
-          resolveProviderRequestHeaders({ provider: "fixture", request: deliveredRequest }) ?? {},
-        ).toEqual(expectedHeaders);
-      } else {
-        await expect(result).rejects.toMatchObject({
-          code: "SECRET_SURFACE_UNAVAILABLE",
-          ownerId,
-        });
-        expect(transcribeAudioWithContext).not.toHaveBeenCalled();
-      }
+it.each([
+  ["X.Trace", undefined],
+  ["X.Trace", "x.trace"],
+  ["constructor", "constructor"],
+] as const)("isolates unavailable header %s with override %s", async (sharedHeader, headerName) => {
+  const ownerId = runtimeMediaRequestSecretOwnerId("audio");
+  markUnavailable(
+    ownerId,
+    appendConfigPathSegment("tools.media.audio.request.headers", sharedHeader),
+  );
+  await withAudioFixture("openclaw-media-header-owner", async ({ cache }) => {
+    const transcribeAudioWithContext = vi.fn<
+      NonNullable<MediaUnderstandingProvider["transcribeAudioWithContext"]>
+    >(async () => ok({ text: "transcribed" }));
+    const result = runAudio({
+      entry: {
+        provider: "fixture",
+        model: "audio-fixture",
+        request: headerName ? { headers: { [headerName]: "healthy-header" } } : undefined,
+      },
+      config: { request: { headers: {} } },
+      cache,
+      providerRegistry: audioProvider({ transcribeAudioWithContext }),
     });
-  },
-);
+    if (headerName) {
+      await expect(result).resolves.toMatchObject({ ok: true, value: { text: "transcribed" } });
+      expect(transcribeAudioWithContext).toHaveBeenCalledOnce();
+      const request = transcribeAudioWithContext.mock.calls[0]![0].request;
+      const headers = { [headerName]: "healthy-header" };
+      expect(request?.headers).toEqual(sharedHeader === "constructor" ? undefined : headers);
+      expect(
+        resolveProviderRequestHeaders({ provider: "fixture", request: { ...request, headers } }),
+      ).toEqual(sharedHeader === "constructor" ? undefined : headers);
+    } else {
+      await expect(result).rejects.toMatchObject({
+        code: "SECRET_SURFACE_UNAVAILABLE",
+        ownerId,
+      });
+      expect(transcribeAudioWithContext).not.toHaveBeenCalled();
+    }
+  });
+});
 
 it.each([false, true])(
   "requires an override for unavailable model fields: %s",
