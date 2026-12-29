@@ -50,7 +50,11 @@ import { withMatrixLiveEncryptedRoom } from "./live-room-readiness.js";
 import { LogService, noop } from "./logger.js";
 import { MatrixMessageWireDispatchGuards } from "./message-wire-dispatch.js";
 import { MatrixRecoveryKeyStore } from "./recovery-key-store.js";
-import { captureMatrixSendCurrentness, withoutMatrixSendCurrentness } from "./send-currentness.js";
+import {
+  captureMatrixSendContext,
+  captureMatrixSendCurrentness,
+  withoutMatrixSendCurrentness,
+} from "./send-currentness.js";
 import { MatrixSendScheduler } from "./send-scheduler.js";
 import { createMatrixGuardedFetch, isMatrixRoomKeyBackupUpload } from "./transport.js";
 import type { MatrixClientEventMap, MatrixCryptoBootstrapApi, MatrixRawEvent } from "./types.js";
@@ -244,6 +248,7 @@ export abstract class MatrixClientBase {
       beforeRequest: async (resource, init) => {
         await this.recoveryKeyStore.drainPendingPersistence();
         await this.messageWireDispatchGuards.beforeRequest(resource, init);
+        await captureMatrixSendContext(this)?.plaintext?.refresh();
       },
     });
     this.client = createMatrixJsClient({
@@ -257,9 +262,7 @@ export abstract class MatrixClientBase {
         isMatrixRoomKeyBackupUpload(resource, init)
           ? await this.withKeyBackupWork(() => guardedFetch(resource, init))
           : await guardedFetch(resource, init),
-      scheduler: new MatrixSendScheduler((event) =>
-        this.messageWireDispatchGuards.wasCurrentnessRejected(event.getTxnId()),
-      ),
+      scheduler: new MatrixSendScheduler(this, this.messageWireDispatchGuards),
       store: this.syncStore,
       cryptoCallbacks,
       verificationMethods: [

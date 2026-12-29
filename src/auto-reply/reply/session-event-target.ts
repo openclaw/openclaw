@@ -38,6 +38,7 @@ import {
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
 import { sessionToolOverridesEqual } from "../../config/sessions/session-tool-overrides.js";
+import type { SessionEntry } from "../../config/sessions/types.js";
 import { parseToolsBySenderTypedKey } from "../../config/types.tools.js";
 import type { ScheduledRequesterRef } from "../../cron/execution-context.js";
 import {
@@ -80,6 +81,12 @@ import {
 } from "../../routing/session-key.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { resolveSessionKeyConversationScope } from "../../sessions/session-conversation-scope.js";
+import {
+  resolveSessionDispatchKind,
+  isCronSessionKey,
+  isDashboardSessionKey,
+  isSubagentSessionKey,
+} from "../../sessions/session-key-utils.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { type ToolGrant, toolGrantNames } from "../../shared/tool-grant.js";
 import { readAgentDeletionJournalStatusInWorker } from "../../state/agent-deletion-journal.read.js";
@@ -184,6 +191,58 @@ export function resolveSessionEventKey(agentId: string, sessionKey: string) {
 
 function hasCurrentInteractionRequester(context: BuiltChannelInboundEventContext): boolean {
   return Boolean(readVerifiedChannelRequester(context)) && !readChannelOperatorRefusal(context);
+}
+
+export async function allowsExecReport(
+  cfg: ReturnType<typeof getSessionEventRuntimeConfig>,
+  agentId: string,
+  sessionKey: string,
+  entry: SessionEntry | undefined,
+) {
+  if (
+    !entry ||
+    entry.incognito ||
+    entry.archivedAt !== undefined ||
+    isCronSessionKey(sessionKey) ||
+    isSubagentSessionKey(sessionKey) ||
+    isDashboardSessionKey(sessionKey) ||
+    resolveSessionDispatchKind(sessionKey, entry) !== "agent"
+  ) {
+    return false;
+  }
+  const [{ resolveSendPolicy }, { resolveVisibleRepliesPolicy }] = await Promise.all([
+    import("../../sessions/send-policy.js"),
+    import("./dispatch-from-config.harness-defaults.js"),
+  ]);
+  const route = resolveEffectiveReplyRoute({ ctx: { InternalTurnSource: "event" }, entry });
+  if (
+    resolveSendPolicy({
+      cfg,
+      entry,
+      sessionKey,
+      channel: route.channel,
+      chatType: route.chatType,
+    }) !== "allow"
+  ) {
+    return false;
+  }
+  const { configuredVisibleReplies, harnessDefaultVisibleReplies } =
+    await resolveVisibleRepliesPolicy({
+      cfg,
+      entry,
+      sessionKey,
+      sessionAgentId: agentId,
+      chatType: route.chatType,
+      ctx: {
+        SessionKey: sessionKey,
+        ChatType: route.chatType,
+        OriginatingChannel: route.channel,
+        OriginatingTo: route.to,
+        AccountId: route.accountId,
+        CommandAuthorized: false,
+      },
+    });
+  return (configuredVisibleReplies ?? harnessDefaultVisibleReplies) !== "message_tool";
 }
 
 export async function captureSessionEventTargetForHost(
@@ -342,9 +401,10 @@ export async function captureSessionEventTargetForHost(
         : undefined;
     const { isSubagentEnvelopeSession, isVisibleSpawnedSession } =
       await import("../../agents/subagents/spawn/subagent-capabilities.js");
+    const subagent = isSubagentEnvelopeSession(sessionKey, { cfg, entry });
     const hiddenSubagent =
       deliver === undefined &&
-      isSubagentEnvelopeSession(sessionKey, { cfg, entry }) &&
+      subagent &&
       !isVisibleSpawnedSession(sessionKey, { cfg, entry }) &&
       !(await listSessionBindingsBySessionAsync(sessionKey)).some(
         (binding) => binding.status === "active",
@@ -364,12 +424,25 @@ export async function captureSessionEventTargetForHost(
           liveAuthority: requesterAuthority,
         }
       : undefined;
+    const privateParent =
+      deliver === false &&
+      !subagent &&
+      !scheduledCaller &&
+      callerAgentMatches &&
+      caller.sessionEventDelivery !== false &&
+      callerRun?.agentId === agentId &&
+      callerRun.privateParentCompletion &&
+      !callerRun.replyOwnedByPeerSession &&
+      resolveSessionEventKey(agentId, caller.sessionKey) === sessionKey &&
+      (await allowsExecReport(cfg, agentId, sessionKey, entry));
+    assertCaptureCurrent();
     const target: SessionEventTarget = {
       agentId,
       sessionKey,
       storePath,
       toolsAllow,
       deliver: hiddenSubagent ? false : deliver,
+      privateParentCompletion: privateParent ? true : undefined,
       assertCurrent: options.assertCurrent,
       requiredQueuedStartScope: options.requiredQueuedStartScope,
       sessionId: entry?.sessionId ?? "",
@@ -378,6 +451,7 @@ export async function captureSessionEventTargetForHost(
       deliveryContext: structuredClone(deliveryContextFromSession(entry)),
       chatType: resolveEffectiveReplyRoute({ ctx: { InternalTurnSource: "event" }, entry })
         .chatType,
+      groupChannel: entry?.groupChannel,
       settings: producerSettings
         ? narrowSessionEventSettings(producerSettings, destinationSettings)
         : structuredClone(destinationSettings),
@@ -964,6 +1038,32 @@ function commandOwnerRequesterKey(target: SessionEventTarget): string | undefine
     : undefined;
 }
 
+/** The original target with the conversation and permission of a new check. All its limits stay. */
+export function renewSessionEventTargetForHost(
+  original: SessionEventTarget,
+  admitted: SessionEventTarget,
+): SessionEventTarget {
+  const renewed: SessionEventTarget = {
+    ...original,
+    sessionId: admitted.sessionId,
+    lifecycleRevision: admitted.lifecycleRevision,
+    generation: admitted.generation,
+    assertCurrent: admitted.assertCurrent,
+    settings: narrowSessionEventSettings(original.settings, admitted.settings),
+    toolsAllow: intersectSessionEventToolsAllow(original.toolsAllow, admitted.toolsAllow),
+    deliver: admitted.deliver === false ? false : original.deliver,
+    privateParentCompletion:
+      admitted.deliver === false ? undefined : original.privateParentCompletion,
+  };
+  targetScopes.set(renewed, {
+    ...targetScopes.get(original),
+    operatorAuthority: targetScopes.get(admitted)?.operatorAuthority,
+    queuedRequester: undefined,
+  });
+  bindGatewayContextResolver(renewed, getGatewayContextResolver(admitted));
+  return renewed;
+}
+
 export function combineSessionEventTargetsForHost(
   targets: readonly SessionEventTarget[],
 ): SessionEventTarget {
@@ -1018,6 +1118,9 @@ export function combineSessionEventTargetsForHost(
     ),
     toolsAllow: intersectSessionEventToolsAllow(...retained.map((target) => target.toolsAllow)),
     deliver: retained.some((target) => target.deliver === false) ? false : first.deliver,
+    privateParentCompletion: retained.every((target) => target.privateParentCompletion)
+      ? true
+      : undefined,
   };
   const firstOrigin = readSessionEventTargetRequesterOrigin(first);
   const requesterOrigin =

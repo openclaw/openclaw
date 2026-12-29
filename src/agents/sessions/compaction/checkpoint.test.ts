@@ -88,17 +88,63 @@ describe("checkpoint compaction", () => {
       ...reply("", "error"),
       api: "openai-completions",
       errorMessage: "busy",
+      errorBody: JSON.stringify({ message: "busy", param: "reasoning.summary" }),
     });
     const cold = async () => ({
       ...reply("", "error"),
       api: "openai-responses",
       errorMessage: "try xhigh",
+      errorBody: JSON.stringify({ message: "try xhigh", param: "reasoning.effort" }),
+      requestKey: "cold-request",
     });
     await expect(run({ warm, cold })).rejects.toMatchObject({
       hasRequestFailure: true,
       requestFailures: [
-        { message: "busy", responseApi: "openai-completions" },
-        { message: "try xhigh", responseApi: "openai-responses" },
+        {
+          message: "busy",
+          responseApi: "openai-completions",
+          rejection: { message: "busy", param: "reasoning.summary" },
+        },
+        {
+          message: "try xhigh",
+          responseApi: "openai-responses",
+          rejection: { message: "try xhigh", param: "reasoning.effort" },
+          requestKey: "cold-request",
+        },
+      ],
+    });
+  });
+
+  it("keeps the SDK response status and projected field when a checkpoint throws", async () => {
+    const rejection = { message: "Reasoning is required.", param: "reasoning.summary" };
+    const warm: CheckpointRequest = async () => {
+      throw Object.assign(new Error(rejection.message), {
+        response: { status: 429, data: { status: 400, error: rejection } },
+      });
+    };
+    const effort = { message: "Supported values are: low.", param: "reasoning.effort" };
+    const cold: CheckpointRequest = async () => {
+      throw Object.assign(new Error(effort.message), {
+        param: effort.param,
+        body: { error: rejection },
+      });
+    };
+    await expect(run({ warm, cold })).rejects.toMatchObject({
+      requestFailures: [
+        { status: 429, message: rejection.message, rejection },
+        { message: effort.message, rejection: effort },
+      ],
+    });
+  });
+
+  it("keeps aborted requests visible without treating their text as a provider rejection", async () => {
+    const message = "Unsupported reasoning effort. Supported values are: low.";
+    const cold = async () => ({ ...reply("", "aborted"), errorMessage: message });
+    await expect(run({ cold })).rejects.toMatchObject({
+      hasRequestFailure: true,
+      requestFailures: [
+        { message, aborted: true },
+        { message, aborted: true },
       ],
     });
   });
@@ -302,6 +348,59 @@ describe("checkpoint compaction", () => {
     expect(summary).not.toContain(reports[19]!.slice(0, 301));
     expect(summary).toContain("[m:99 User] Keep the deploy on staging.");
     expect(summary.length).toBeLessThan(80_000);
+  });
+
+  const longOpening = `Never touch prod. ${"Background detail. ".repeat(2_000)}`;
+  it.each([
+    ["normal", "Never touch prod. ".repeat(60).trim(), "Never touch prod. ".repeat(60).trim()],
+    [
+      "very long",
+      longOpening,
+      `${longOpening.slice(0, 300)}… (full text: sessions_history around message e1)`,
+    ],
+  ])("keeps a %s first message when later ones fill two summaries", async (_, text, quote) => {
+    const requests = (from: number) =>
+      Array.from({ length: 40 }, (_unused, index) => ({
+        ref: from + index,
+        origin: "User",
+        text: `Request ${from + index}: `.padEnd(4_000, "x"),
+        entryId: `e${from + index}`,
+      }));
+    const tools = ["sessions_search", "sessions_history"];
+    const opening = { ref: 1, origin: "User", text, entryId: "e1" };
+    const resent = { ...opening, ref: 42, entryId: "e42" };
+    const first = await run({
+      warm: async () => reply(checkpointText()),
+      messages: [opening, ...requests(2), resent],
+      tools,
+    });
+    expect(first.summary).toContain(`\n[m:1 User] ${quote}\n`);
+    expect(first.summary.match(/User\] Never touch prod\./g)).toHaveLength(1);
+
+    const cited = await run({
+      warm: async () => reply(checkpointText({ Constraints: "- rule [m:42]" })),
+      messages: [opening, resent],
+      tools: [],
+    });
+    expect(cited.summary).toMatch(/- rule \[m:42\]\n {2}> \[m:42 User\] Never touch prod\./);
+    expect(cited.summary).toContain("\n[m:1 User] Never touch prod.");
+
+    const later = requests(50);
+    const second = await run({
+      warm: async () =>
+        reply(
+          checkpointText({
+            Constraints: [...later.map(({ ref }) => `- rule [m:${ref}]`), "- rule [m:01]"].join(
+              "\n",
+            ),
+          }),
+        ),
+      previousSummary: first.summary,
+      messages: later,
+      tools,
+    });
+    expect(second.summary).toContain(`- rule [m:01]\n  > [m:1 User] ${quote}\n`);
+    expect(second.summary.match(/\[m:1 User\]/g)).toHaveLength(1);
   });
 
   it("quotes only what the compacted request has room for", async () => {
@@ -813,6 +912,10 @@ describe("checkpoint compaction", () => {
       tools?: string[];
       parameters?: Record<string, Record<string, unknown>>;
       promptTokens?: number;
+      largerReply?: { maxTokens: number; promptTokens: number };
+      onMaxTokens?: (maxTokens: number | undefined) => void;
+      replies?: string[];
+      refusal?: string;
     } = {},
   ) {
     const pathEntries = messages.map((message, index) => ({
@@ -823,17 +926,21 @@ describe("checkpoint compaction", () => {
       message,
     })) as SessionEntry[];
     let sent: AgentMessage[] = [];
-    const streamFn: StreamFn = (model, context) => {
+    const streamFn: StreamFn = (model, context, streamOptions) => {
       sent = context.messages as AgentMessage[];
+      options.onMaxTokens?.(streamOptions?.maxTokens);
+      const { refusal } = options;
+      options.refusal = undefined;
       const stream = createAssistantMessageEventStream();
       const message = {
         role: "assistant",
-        content: [{ type: "text", text: checkpointText() }],
+        content: [{ type: "text", text: options.replies?.shift() ?? checkpointText() }],
         api: model.api,
         provider: model.provider,
         model: model.id,
         usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
-        stopReason: "stop",
+        stopReason: refusal ? "error" : "stop",
+        ...(refusal ? { errorMessage: refusal } : {}),
         timestamp: 9,
       } as AssistantMessage;
       stream.push({ type: "done", reason: "stop", message });
@@ -855,8 +962,9 @@ describe("checkpoint compaction", () => {
         (name) =>
           ({ name, description: name, parameters: options.parameters?.[name] ?? {} }) as Tool,
       ),
-      options: {},
+      options: { maxTokens: 16_000 },
       promptTokens: options.promptTokens ?? 100_000,
+      largerReply: options.largerReply,
     });
     await run({ cold });
     return sent;
@@ -1040,6 +1148,88 @@ describe("checkpoint compaction", () => {
       }
     },
   );
+
+  it.each([
+    { name: "all history fits beside it", room: 0, largerRoom: 0, expected: 24_000, kept: 2 },
+    { name: "it would shorten history", room: 0, largerRoom: -1, expected: 16_000, kept: 2 },
+    { name: "history is cut anyway", room: -1, largerRoom: -2, expected: 24_000, kept: 1 },
+    { name: "it leaves no history", room: -1, largerRoom: -5_000, expected: 16_000, kept: 1 },
+  ])("sets a $expected-token reply when $name", async ({ room, largerRoom, expected, kept }) => {
+    const history: AgentMessage[] = [
+      { role: "user", content: "OLD ".repeat(1_000), timestamp: 1 },
+      { role: "user", content: "NEW ".repeat(1_000), timestamp: 2 },
+    ];
+    const cost = (messages: AgentMessage[]) =>
+      messages.reduce((sum, message) => sum + estimateMessageTokenPressure(message), 0);
+    const full = cost(await sendCold(history));
+    const limits: Array<number | undefined> = [];
+    const sent = await sendCold(history, {
+      promptTokens: full + room,
+      largerReply: { maxTokens: 24_000, promptTokens: full + largerRoom },
+      onMaxTokens: (maxTokens) => limits.push(maxTokens),
+    });
+    expect(limits).toEqual([expected]);
+    expect(sent.slice(0, -1)).toEqual(history.slice(-kept));
+  });
+
+  it.each([
+    "Your input exceeds the context window of this model.",
+    "input length and `max_tokens` exceed context limit: 180000 + 24000 > 200000",
+  ])("returns to the original reply limit after a refusal: %s", async (refusal) => {
+    const limits: Array<number | undefined> = [];
+    const history: AgentMessage[] = [
+      { role: "user", content: "OLD ".repeat(1_000), timestamp: 1 },
+      { role: "user", content: "NEW ".repeat(1_000), timestamp: 2 },
+    ];
+    await sendCold(history, {
+      largerReply: { maxTokens: 24_000, promptTokens: 90_000 },
+      onMaxTokens: (maxTokens) => limits.push(maxTokens),
+      refusal,
+    });
+    expect(limits).toEqual([24_000, 16_000]);
+  });
+
+  it("counts the omitted-history marker before using the larger reply", async () => {
+    const history: AgentMessage[] = [
+      makeAgentAssistantMessage({
+        content: [{ type: "text", text: "OLD ".repeat(1_000) }],
+        timestamp: 1,
+      }),
+      { role: "user", content: "NEW ".repeat(1_000), timestamp: 2 },
+    ];
+    const full = (await sendCold(history)).reduce(
+      (sum, message) => sum + estimateMessageTokenPressure(message),
+      0,
+    );
+    const limits: Array<number | undefined> = [];
+    const sent = await sendCold(history, {
+      promptTokens: full,
+      largerReply: { maxTokens: 24_000, promptTokens: full - 1 },
+      onMaxTokens: (maxTokens) => limits.push(maxTokens),
+    });
+    expect(limits).toEqual([16_000]);
+    expect(sent.slice(1, -1)).toEqual(history);
+  });
+
+  it("keeps all history when retry guidance no longer fits beside the larger reply", async () => {
+    const history: AgentMessage[] = [
+      { role: "user", content: "OLD ".repeat(1_000), timestamp: 1 },
+      { role: "user", content: "NEW ".repeat(1_000), timestamp: 2 },
+    ];
+    const full = (await sendCold(history)).reduce(
+      (sum, message) => sum + estimateMessageTokenPressure(message),
+      0,
+    );
+    const limits: Array<number | undefined> = [];
+    const sent = await sendCold(history, {
+      promptTokens: full + 5_000,
+      largerReply: { maxTokens: 24_000, promptTokens: full },
+      onMaxTokens: (maxTokens) => limits.push(maxTokens),
+      replies: ["No headings."],
+    });
+    expect(limits).toEqual([24_000, 16_000]);
+    expect(sent.slice(0, -1)).toEqual(history);
+  });
 
   it("shortens the older of two relocated results first", async () => {
     const calls = makeAgentAssistantMessage({

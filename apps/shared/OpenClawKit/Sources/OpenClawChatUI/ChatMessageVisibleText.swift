@@ -67,6 +67,14 @@ public enum ChatMessageVisibleText {
         return self.hasVisibleText(in: message, includeThinking: false, isUser: role == "user")
     }
 
+    #if os(iOS)
+    static func hasReasoning(in message: OpenClawChatMessage) -> Bool {
+        message.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "assistant" &&
+            AssistantTextParser.segments(from: self.displayText(in: message, includeThinking: true))
+            .contains { $0.kind == .thinking }
+    }
+    #endif
+
     fileprivate static func hasVisibleText(
         in message: OpenClawChatMessage,
         includeThinking: Bool,

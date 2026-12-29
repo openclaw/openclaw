@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -9,8 +10,11 @@ import { createAgentToolExecutionBudget } from "../agents/agent-tool-source-exec
 import {
   recordAgentCleanupFailure,
   createAgentCleanupScope,
+  runOwnedAgentCleanup,
 } from "../agents/run-cleanup-timeout.js";
 import { isExecutionIdentityCollectionEnabled } from "../audit/audit-config.js";
+import type { JoinCliCommandResources } from "../cli/runtime-cleanup-scope.js";
+import { ignoreMissingPath } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import {
   getInstallationTarget,
@@ -82,11 +86,11 @@ function isStructuredTimeoutError(error: unknown): boolean {
   return false;
 }
 
-export async function agentExecCommand(
+export async function prepareAgentExecCommand(
   positionalMessage: string | undefined,
   opts: AgentExecCliOptions,
   runtime: RuntimeEnv,
-): Promise<AgentExecCommandResult> {
+): Promise<(joinCliResources?: JoinCliCommandResources) => Promise<AgentExecCommandResult>> {
   const sessionId = randomUUID();
   const abortController = new AbortController();
   const signal = abortController.signal;
@@ -102,6 +106,8 @@ export async function agentExecCommand(
   let commandResult: AgentExecCommandResult;
   const runtimeCleanup = createAgentCleanupScope();
   let temporaryStateDir: string | undefined;
+  let physicalTemporaryStateDir: string | undefined;
+  let temporaryIdentity: BigIntStats | undefined;
   let restoreEnvironment: (() => void) | undefined;
   let restoreConfigEnvironment: (() => void) | undefined;
   let restoreOverrideEnvironment: (() => void) | undefined;
@@ -127,6 +133,10 @@ export async function agentExecCommand(
       ? await requireDirectory(opts.stateDir, "State directory")
       : await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-agent-exec-"));
     temporaryStateDir = opts.stateDir ? undefined : stateDir;
+    if (temporaryStateDir) {
+      temporaryIdentity = await fs.lstat(temporaryStateDir, { bigint: true });
+      physicalTemporaryStateDir = await fs.realpath(temporaryStateDir);
+    }
     configIo = await import("../config/io.js");
     const previousRuntimeConfigSnapshot = configIo.getRuntimeConfigSnapshot();
     const previousRuntimeConfigSourceSnapshot = configIo.getRuntimeConfigSourceSnapshot();
@@ -395,46 +405,93 @@ export async function agentExecCommand(
       : configIo?.clearRuntimeConfigSnapshot(),
   );
   runCleanupStep(() => runtimePaths?.pinRuntimePaths());
-  if (temporaryStateDir && !cleanupError) {
-    try {
-      await fs.rm(temporaryStateDir, { recursive: true, force: true });
-    } catch (error) {
-      cleanupError ??= error;
+  return async (joinCliResources) => {
+    if (joinCliResources) {
+      try {
+        const { createSubsystemLogger } = await import("../logging/subsystem.js");
+        await runtimeCleanup.run(() =>
+          runOwnedAgentCleanup({
+            sessionId,
+            runId: sessionId,
+            oneShotCliRun: true,
+            settlement: "required",
+            step: "CLI capture retirement",
+            cleanup: () =>
+              joinCliResources(async () => {
+                if (physicalTemporaryStateDir) {
+                  const { confirmPluginCapturesRetired } =
+                    await import("../plugins/plugin-capture-retirement.js");
+                  await confirmPluginCapturesRetired(physicalTemporaryStateDir);
+                }
+              }),
+            log: createSubsystemLogger("agent/exec"),
+          }),
+        );
+      } catch (error) {
+        cleanupError ??= error;
+      }
     }
-  }
-  if (cleanupError) {
-    recordAgentCleanupFailure();
-    const cleanupFailure = new Error(
-      `Agent exec cleanup failed: ${formatErrorMessage(cleanupError)}`,
-    );
-    if (commandResult.envelope.ok) {
-      commandResult = resultForEnvelope({
-        ...commandResult.envelope,
-        ok: false,
-        status: "error",
-        error: { message: cleanupFailure.message, kind: "cleanup" },
-      });
-    } else {
-      runtime.error(cleanupFailure.message);
+    if (temporaryStateDir && !cleanupError) {
+      try {
+        const current = await fs
+          .lstat(temporaryStateDir, { bigint: true })
+          .catch(ignoreMissingPath);
+        if (
+          current &&
+          (!temporaryIdentity?.isDirectory() ||
+            !current.isDirectory() ||
+            current.ino === 0n ||
+            (process.platform === "win32" && current.dev === 0n) ||
+            temporaryIdentity.dev !== current.dev ||
+            temporaryIdentity.ino !== current.ino ||
+            temporaryIdentity.birthtimeNs !== current.birthtimeNs)
+        ) {
+          throw new Error(
+            "The temporary agent state path no longer identifies the allocated directory. Inspect the new directory before retrying the command.",
+          );
+        }
+        if (current) {
+          await fs.rm(temporaryStateDir, { recursive: true, force: true });
+        }
+      } catch (error) {
+        cleanupError ??= error;
+      }
     }
-  }
+    const receivedSignal = signalBridge?.getReceivedSignal();
+    if (cleanupError) {
+      recordAgentCleanupFailure();
+      const cleanupFailure = new Error(
+        `Agent exec cleanup failed: ${formatErrorMessage(cleanupError)}`,
+      );
+      if (!commandResult.envelope.ok || receivedSignal) {
+        runtime.error(cleanupFailure.message);
+      }
+      if (commandResult.envelope.ok) {
+        commandResult = resultForEnvelope({
+          ...commandResult.envelope,
+          ok: false,
+          status: "error",
+          error: { message: cleanupFailure.message, kind: "cleanup" },
+        });
+      }
+    }
 
-  const receivedSignal = signalBridge?.getReceivedSignal();
-  signalBridge?.dispose();
-  if (receivedSignal) {
-    runtime.exit(receivedSignal === "SIGINT" ? 130 : 143, { resetStream: process.stderr });
+    signalBridge?.dispose();
+    if (receivedSignal) {
+      runtime.exit(receivedSignal === "SIGINT" ? 130 : 143, { resetStream: process.stderr });
+      return commandResult;
+    }
+
+    const envelope = commandResult.envelope;
+    const json = opts.json === true;
+    if (json) {
+      writeRuntimeJson(runtime, envelope);
+    } else if (envelope.final) {
+      writeRuntimeStdout(runtime, envelope.final);
+    }
+    if (!envelope.ok && envelope.error) {
+      runtime.error(envelope.error.message);
+    }
     return commandResult;
-  }
-
-  const envelope = commandResult.envelope;
-  const json = opts.json === true;
-  if (json) {
-    writeRuntimeJson(runtime, envelope);
-  } else if (envelope.final) {
-    writeRuntimeStdout(runtime, envelope.final);
-  }
-  if (!envelope.ok && envelope.error) {
-    runtime.error(envelope.error.message);
-  }
-  return commandResult;
+  };
 }

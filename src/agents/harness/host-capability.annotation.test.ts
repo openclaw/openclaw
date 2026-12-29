@@ -222,6 +222,17 @@ async function holdTranscriptWriter(target: Parameters<typeof resolveSqliteTrans
   };
 }
 
+it("finds an earlier ACP request in the chat the harness reads", () =>
+  withAdmission(async ({ hostCapabilities, prior }) => {
+    await expect(
+      hostCapabilities.findAcpRequest?.(`${prior.messageId}:acp:interrupted`),
+    ).resolves.toMatchObject({
+      id: prior.messageId,
+      message: { role: "user", content: "prior" },
+    });
+    await expect(hostCapabilities.findAcpRequest?.("missing:acp:request")).resolves.toBeUndefined();
+  }));
+
 describe("host-owned current admission annotation", () => {
   it("annotates the exact cron run while its same-ID base row changes", async () => {
     const cronBaseKey = "agent:main:cron:annotation";

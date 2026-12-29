@@ -24,16 +24,6 @@ function boundedString(value: unknown, maxChars: number): string | undefined {
   return text ? truncateUtf16Safe(text, maxChars) : undefined;
 }
 
-export function normalizeToolApprovalNote(value: unknown) {
-  const note = asNullableRecord(value);
-  const decision = note?.decision;
-  if (decision !== "deny" && decision !== "allow-once" && decision !== "allow-always") {
-    return undefined;
-  }
-  const text = boundedString(note?.text, 500);
-  return text ? ({ decision, text } as const) : undefined;
-}
-
 function isReviewStatus(value: string | undefined): value is ToolApprovalReview["status"] {
   return value !== undefined && REVIEW_STATUSES.has(value);
 }

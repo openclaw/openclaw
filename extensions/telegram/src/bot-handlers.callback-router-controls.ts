@@ -24,6 +24,7 @@ import type { TelegramCallbackMessageActions } from "./bot-handlers.callback-act
 import {
   buildSyntheticContext,
   buildSyntheticTextMessage,
+  resolveTelegramCallbackMessageStamp,
 } from "./bot-handlers.message-context.js";
 import type { TelegramMessagePipeline } from "./bot-handlers.message-pipeline.js";
 import type { RegisterTelegramHandlerParams } from "./bot-handlers.types.js";
@@ -32,7 +33,6 @@ import {
   createTelegramSpooledReplayDeferredParticipant,
   getTelegramSpooledReplayDeferredParticipant,
   isTelegramSpooledReplayUpdate,
-  resolveTelegramUpdateReceivedAtSeconds,
 } from "./bot-processing-outcome.js";
 import { withResolvedTelegramForumFlag } from "./bot/helpers.js";
 import type { TelegramContext } from "./bot/types.js";
@@ -383,13 +383,19 @@ export async function handleTelegramInteractiveCallback(params: {
     replyToCallbackChat,
   } = actions;
   const buildSynthetic = (text: string) => {
+    const stamp = resolveTelegramCallbackMessageStamp({
+      callbackId: callback.id,
+      text,
+      update: ctx.update,
+      botUsername: ctx.me?.username,
+    });
     const message = buildSyntheticTextMessage({
       base: withResolvedTelegramForumFlag(callbackMessage, isForum),
       from: callback.from,
       text,
-      date: resolveTelegramUpdateReceivedAtSeconds(ctx.update),
+      date: stamp.date,
     });
-    return { ctx: buildSyntheticContext(ctx, message), message };
+    return { ctx: buildSyntheticContext(ctx, message), message, messageId: stamp.messageId };
   };
   const processSubmitText = async (text: string): Promise<"completed" | "skipped" | "dropped"> => {
     const synthetic = buildSynthetic(text);
@@ -408,7 +414,7 @@ export async function handleTelegramInteractiveCallback(params: {
           spooledReplay: true,
           isolateSpooledReplaySettlement: true,
           forceWasMentioned: true,
-          messageIdOverride: callback.id,
+          messageIdOverride: synthetic.messageId,
           channelIngressResolvers: [channelIngress],
         },
         spooledReplayAbortSignal: participant?.abortSignal,
@@ -560,7 +566,7 @@ export async function handleTelegramInteractiveCallback(params: {
     storeAllowFrom,
     options: {
       forceWasMentioned: true,
-      messageIdOverride: callback.id,
+      messageIdOverride: synthetic.messageId,
       channelIngressResolvers: [channelIngress],
     },
   });
