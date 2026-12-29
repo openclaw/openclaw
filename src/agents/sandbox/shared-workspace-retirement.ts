@@ -80,7 +80,7 @@ function recovery(runtime: Runtime, cause: unknown, confirmPodmanStore = false):
     backendFor(runtime) === "docker" &&
     (runtime.kind === "browser" || !runtime.entry.backendTarget);
   return new Error(
-    `Shared sandbox ${containerName} needs recovery. Stop the Gateway and restore the original engine. Verify that the runtime belongs to this installation and save any files you need. Then run openclaw sandbox recreate --runtime ${containerName}${runtime.kind === "browser" ? " --browser" : ""}${confirmDocker ? " --original-docker-daemon <id>" : ""}${confirmPodmanStore ? " --original-podman-store <path>" : ""}. ${cause instanceof Error ? cause.message : String(cause)}`,
+    `Shared sandbox ${containerName} needs recovery. Stop the Gateway and restore the original engine. Verify that the runtime belongs to this installation and save any files you need. ${confirmPodmanStore ? "If the runtime is still missing, run" : "Then run"} openclaw sandbox recreate --runtime ${containerName}${runtime.kind === "browser" ? " --browser" : ""}${confirmDocker ? " --original-docker-daemon <id>" : ""}${confirmPodmanStore ? " --original-podman-store <path>" : ""}. ${cause instanceof Error ? cause.message : String(cause)}`,
     { cause },
   );
 }
@@ -89,7 +89,7 @@ function missingLocalPodman(runtime: Runtime): Error {
   return recovery(
     runtime,
     new Error(
-      "Check the original Podman account and storage configuration. Confirm the original graph root from podman info --format '{{.Store.GraphRoot}}' only after restoring that configuration.",
+      "Check the original Podman account and storage configuration. If the runtime is present, restart the Gateway to stop and retain it. Otherwise, confirm the original graph root from podman info --format '{{.Store.GraphRoot}}'.",
     ),
     true,
   );
@@ -259,6 +259,11 @@ export async function captureSandboxRecoveryGeneration(
   }
   if (!row && previousLocalPodman && originalPodmanStore === undefined) {
     throw missingLocalPodman(runtime);
+  }
+  if (row && originalPodmanStore !== undefined) {
+    throw new Error(
+      "The previous shared Podman runtime is present. Restart the Gateway to stop and retain it, or omit --original-podman-store to recreate it intentionally.",
+    );
   }
   if (
     row &&

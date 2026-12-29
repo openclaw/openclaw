@@ -859,6 +859,7 @@ it("requires recovery when the original registered shared Podman runtime is miss
   const alternateStore = path.join(state.root, "alternate store");
   let activeStore = alternateStore;
   let changeAfterLookup = false;
+  const removed: string[] = [];
   const original = vi.mocked(execContainer).getMockImplementation()!;
   vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
     if (engine.id === "podman" && args[2] === "{{json .Store.GraphRoot}}") {
@@ -867,6 +868,11 @@ it("requires recovery when the original registered shared Podman runtime is miss
     }
     if (changeAfterLookup && engine.id === "podman" && args[0] === "ps") {
       activeStore = alternateStore;
+    }
+    if (engine.id === "podman" && args[0] === "rm") {
+      removed.push(args.at(-1)!);
+      listed = false;
+      return result();
     }
     return original(engine, args, options);
   });
@@ -893,6 +899,11 @@ it("requires recovery when the original registered shared Podman runtime is miss
   expect(await fs.readdir(root)).toEqual([]);
   changeAfterLookup = false;
   activeStore = originalStore;
+  listed = true;
+  await expect(confirm()).rejects.toThrow(/runtime is present/u);
+  expect(removed).toEqual([]);
+  expect(await readRegistryEntry(name)).toMatchObject({ containerName: name });
+  listed = false;
   await confirm();
   expect(await readRegistryEntry(name)).toBeNull();
   await expect(prepare()).resolves.toBeDefined();

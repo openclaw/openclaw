@@ -91,10 +91,11 @@ Retire previous shared containers that you recreated, renamed, or relabeled outs
 their original engine.
 Before changing the local Podman account or storage configuration, retire previous shared runtimes in
 the original store, including registered runtimes. If you already changed either, restore the original
-account and complete storage configuration before upgrading or running recovery. If a previous shared
-local Podman runtime is missing there, confirm the graph-root path from
+configuration before upgrading. If a registered Podman sandbox is missing, restore its original
+account and complete storage configuration before recovery. For a previous shared local Podman
+runtime still missing there, confirm the graph-root path from
 `podman info --format '{{.Store.GraphRoot}}'` with `--original-podman-store <path>` on the named
-recovery command. If the connection
+recovery command. If the runtime is present, restart the Gateway to stop and retain it. If the connection
 changed, follow the [Podman connection recovery steps](/gateway/sandboxing/podman-backend#changing-connections-and-upgrading-existing-sandboxes).
 Use separate, nonoverlapping directories for managed sandboxes and agent workspaces. Files inside an
 agent workspace are visible to sandboxes with `ro` or `rw` access

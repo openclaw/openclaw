@@ -77,7 +77,9 @@ storage configuration before clearing its registration. Verify the graph-root pa
 `podman info --format '{{.Store.GraphRoot}}'`. Pass that path with `--original-podman-store` and
 the runtime name with `--runtime`. This confirms that you restored the original account and complete
 storage configuration. OpenClaw checks the active graph-root path before clearing the registration.
-Bulk recreation leaves these missing runtimes for named recovery.
+If restoring the original store makes the runtime visible, restart the Gateway to stop and retain it.
+The confirmation option refuses to remove a present runtime. Bulk recreation leaves missing
+previous shared local Podman runtimes for named recovery.
 
 #### Recreate while the Gateway runs
 
