@@ -66,6 +66,37 @@ const toolStream = (model: Model, name: string, id = "call") =>
     createAssistant(model, [{ type: "toolCall", id, name, arguments: {} }], "toolUse"),
   );
 
+it.each([false, true])(
+  "respects a separate request for steering queued before the opening prompt (audio: %s)",
+  async (audio) => {
+    const { session } = await createTestSession();
+    const requests = recordRequests();
+    session.agent.steeringMode = "all";
+    await session.steer(
+      "early correction",
+      undefined,
+      undefined,
+      audio ? [{ url: "media://inbound/second.wav", nativeAudio: true }] : undefined,
+    );
+    await session.prompt("opening request");
+    const inputs = requests.map(({ context }) =>
+      context.messages
+        .filter((message) => message.role === "user")
+        .map((message) =>
+          typeof message.content === "string"
+            ? message.content
+            : message.content.find((block) => block.type === "text")?.text,
+        ),
+    );
+    expect(inputs).toEqual(
+      audio
+        ? [["opening request"], ["opening request", "early correction"]]
+        : [["opening request", "early correction"]],
+    );
+    expectQueues(session);
+  },
+);
+
 function queueSnapshot(session: AgentSession) {
   return {
     steering: [...session.getSteeringMessages()],

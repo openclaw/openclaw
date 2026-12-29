@@ -3,9 +3,11 @@ import os from "node:os";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { resetDiagnosticEventsForTest } from "../infra/diagnostic-events.js";
 import {
+  createChildDiagnosticTraceContext,
   createDiagnosticTraceContext,
   runWithDiagnosticTraceContext,
 } from "../infra/diagnostic-trace-context.js";
+import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import { PluginStateStoreError } from "../plugin-state/plugin-state-store.types.js";
 import {
   capturePluginStateWorkerFailure,
@@ -215,12 +217,32 @@ it("captures trace fields before message serialization invokes caller code", asy
   });
 });
 
+it("correlates active HTTP request logs with the exported server span", async () => {
+  const capture = createDiagnosticLogRecordCapture();
+  const exported = { traceId: TRACE_ID, spanId: SPAN_ID, traceFlags: "01" };
+  const stop = registerDiagnosticTracePropagationBridge({ resolveTraceContext: () => exported });
+  try {
+    const request = createDiagnosticTraceContext({ httpRequest: true });
+    runWithDiagnosticTraceContext(request, () => getLogger().info("request completed"));
+    await capture.flush();
+    expect((await readRecords())[0]).toMatchObject(exported);
+    expect(capture.records[0]?.trace).toMatchObject(exported);
+  } finally {
+    stop();
+    capture.cleanup();
+  }
+});
+
 it("writes active request trace context as top-level JSONL fields", async () => {
+  const parent = createDiagnosticTraceContext({ traceId: TRACE_ID });
   runWithDiagnosticTraceContext(
-    createDiagnosticTraceContext({ traceId: TRACE_ID, spanId: SPAN_ID }),
+    createChildDiagnosticTraceContext(parent, { spanId: SPAN_ID, httpRequest: true }),
     () => getLogger().info({ route: "/api/health" }, "request completed"),
   );
-  expect((await readRecords())[0]).toMatchObject({ traceId: TRACE_ID, spanId: SPAN_ID });
+  const [record] = await readRecords();
+  expect(record).toMatchObject({ traceId: TRACE_ID, spanId: SPAN_ID, parentSpanId: parent.spanId });
+  expect(record).not.toHaveProperty("parentKind");
+  expect(record).not.toHaveProperty("httpRequest");
 });
 
 it("keeps bounded file-log messages UTF-16 safe", async () => {

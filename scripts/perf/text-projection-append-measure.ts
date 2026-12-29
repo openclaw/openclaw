@@ -9,7 +9,11 @@ import {
 } from "../../src/agents/embedded-agent-utils.js";
 import { assistantVisibleTextFilters } from "../../src/shared/text/assistant-visible-text.js";
 import { createTextProjection } from "../../src/shared/text/text-projection.js";
-import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import {
+  startCollectedHeapSampling,
+  startConnectedHeapSampling,
+  sumSampledHeapBytes,
+} from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -80,11 +84,7 @@ if (values.workload === "reasoning") {
       const projection = createAssistantVisibleStreamText("final_answer");
       for (const [window, windowChunks] of chunkWindows.entries()) {
         if (values.mode === "allocation") {
-          await inspector.post("HeapProfiler.startSampling", {
-            samplingInterval: 4096,
-            includeObjectsCollectedByMajorGC: true,
-            includeObjectsCollectedByMinorGC: true,
-          });
+          await startConnectedHeapSampling(inspector, 4096);
         }
         const cpu = process.cpuUsage();
         const started = performance.now();

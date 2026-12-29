@@ -1,7 +1,7 @@
 import os from "node:os";
 import { parseNodeOptionsEnvVar } from "../../node-runtime-env.mjs";
 import type { GatewayDaemonRuntime } from "../commands/daemon-runtime.js";
-import { readProcessMemory } from "../infra/host-memory.js";
+import { readProcessMemoryLimitBytes } from "../infra/host-memory.js";
 import { resolveServiceEntrypointIndex } from "./service-layout.js";
 import {
   hasGatewayServiceEnvironmentOverride,
@@ -33,7 +33,7 @@ function readMemoryCapacity(): {
   bytes: number | null;
   source: GatewayHeapMemorySource;
 } {
-  const constrainedMemoryBytes = readProcessMemory().limitBytes;
+  const constrainedMemoryBytes = readProcessMemoryLimitBytes();
   const physicalMemoryBytes = os.totalmem();
   const validPhysical = Number.isSafeInteger(physicalMemoryBytes) && physicalMemoryBytes > 0;
   if (

@@ -27,6 +27,7 @@ import {
   getSteeringRuntimeContext,
 } from "./embedded-agent-runner/run/runtime-context-prompt.js";
 import { flushPendingToolResultsAfterIdle } from "./embedded-agent-runner/wait-for-idle-before-flush.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "./harness/hook-helpers.js";
 import { guardSessionManager } from "./session-tool-result-guard-wrapper.js";
 import { sessionManagerReleaseTranscript } from "./sessions/session-manager-core.js";
@@ -129,18 +130,29 @@ describe("guardSessionManager integration", () => {
     ]);
   });
 
-  it("releases turn callbacks and cleanup frames while the session manager stays live", async () => {
-    function finishTurn() {
+  it("releases history guard entries, turn callbacks and cleanup frames while the session manager stays live", async () => {
+    async function finishTurn() {
       const onUserMessagePersisted = () => {};
       const { sm } = createGuard({ contextWindowTokens: 16_000, onUserMessagePersisted });
+      await sm.appendMessageAsync(makeUserMessage("Synthetic retained history", 1));
+      const history = sm.getBranch().map((entry) => new WeakRef(entry));
+      expect(sm.getHistoryGuardPressure({ maxBytes: 1_000_000, maxEvents: 100 })).toEqual({
+        shouldCompact: false,
+        historyDropped: false,
+      });
       sm.clearTranscriptRunCallbacks?.();
       const release = () => sm[sessionManagerReleaseTranscript]();
       release();
-      return { sm, callback: new WeakRef(onUserMessagePersisted), caller: new WeakRef(release) };
+      return {
+        sm,
+        history,
+        callback: new WeakRef(onUserMessagePersisted),
+        caller: new WeakRef(release),
+      };
     }
 
-    const { sm, callback, caller } = finishTurn();
-    await expectCollected(callback, caller);
+    const { sm, history, callback, caller } = await finishTurn();
+    await expectCollected(...history, callback, caller);
     expect(() => sm.getBranch()).toThrow(
       "Session transcript view was released when its turn ended",
     );
@@ -195,13 +207,11 @@ describe("guardSessionManager integration", () => {
 
   it("keeps accepted writes bound to their run while the manager is rebound", async () => {
     const manager = SessionManager.inMemory();
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
+    const gate = createEnteredGate();
     const append = manager.appendMessageWithTranscriptAnchorAsync.bind(manager);
     vi.spyOn(manager, "appendMessageWithTranscriptAnchorAsync").mockImplementationOnce(
       async (...args) => {
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
         return append(...args);
       },
     );
@@ -219,7 +229,7 @@ describe("guardSessionManager integration", () => {
       ...previous,
     });
     const pending = sm.appendMessageAsync(makeAgentAssistantMessage({ content: text("previous") }));
-    await entered.promise;
+    await gate.entered;
     const queued = sm.appendMessageAsync(makeUserMessage("queued previous turn", 2));
     const queuedAssistant = sm.appendMessageAsync(
       makeAgentAssistantMessage({ content: text("queued previous reply") }),
@@ -230,7 +240,7 @@ describe("guardSessionManager integration", () => {
       preparedUserTurnMessage: makeUserMessage("prepared current turn", 3),
       ...current,
     });
-    release.resolve();
+    gate.release();
     await Promise.all([pending, queued, queuedAssistant]);
 
     expect(getMessages(sm)).toMatchObject([

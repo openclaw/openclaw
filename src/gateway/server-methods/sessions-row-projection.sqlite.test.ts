@@ -1,7 +1,8 @@
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { withinTest } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
 import * as historyWorker from "../../config/sessions/session-transcript-worker-runtime.js";
 import * as sqlite from "../../infra/kysely-sync.js";
@@ -134,14 +135,12 @@ describe("resident session rows", () => {
         pending: true,
       });
       admission.recordAgentDatabaseAdmissions([refusal], { ...state, source: "startup" });
-      const entered = createDeferred();
-      const release = createDeferred();
+      const enteredGate = createEnteredGate();
       const open = nativeWorker.openAgentDatabaseSqliteWorkerStore;
       const gate = vi
         .spyOn(nativeWorker, "openAgentDatabaseSqliteWorkerStore")
         .mockImplementationOnce(async (...args) => {
-          entered.resolve();
-          await release.promise;
+          await enteredGate.hold();
           return open(...args);
         });
       const opening = admission.preparePendingAgentDatabase(
@@ -151,7 +150,7 @@ describe("resident session rows", () => {
       );
       let initialize: Promise<void> | undefined;
       try {
-        await withinTest(entered.promise, signal);
+        await withinTest(enteredGate.entered, signal);
         initialize = initializeSessionReadContext(context);
         await withinTest(initialize, signal);
         const respond = await dispatchAuthorizationRequest(
@@ -186,7 +185,7 @@ describe("resident session rows", () => {
           },
         ]);
       } finally {
-        release.resolve();
+        enteredGate.release();
         gate.mockRestore();
         await opening;
         await initialize;

@@ -24,6 +24,7 @@ import {
   NODE_WORKER_ENVIRONMENT_STOP_COMMAND,
   NODE_WORKER_WORKSPACE_EXEC_COMMAND,
 } from "../../infra/node-commands.js";
+import { NODE_WORKER_SANDBOX_EXEC_VERSION } from "../../infra/node-runner-inventory.js";
 import { NodeWorkerWorkspaceRuntime } from "../../node-host/node-worker-workspace.js";
 import type { WorkerProvider } from "../../plugins/types.js";
 import * as projectClones from "../../projects/project-clone.js";
@@ -201,7 +202,11 @@ process.stdin.pipe(child.stdin);
               adapter.listCurrentNodes = async () => {
                 const nodes = await listNodes();
                 for (const current of nodes) {
-                  Object.assign(current.workerHost, { capturedExecPolicy: true, promptContext: 1 });
+                  Object.assign(current.workerHost, {
+                    capturedExecPolicy: true,
+                    promptContext: 1,
+                    sandboxExec: NODE_WORKER_SANDBOX_EXEC_VERSION,
+                  });
                 }
                 return nodes;
               };
@@ -233,10 +238,6 @@ process.stdin.pipe(child.stdin);
                 listEnvironments: store.list,
                 getTransport: () => adapter,
                 workspaceTransfer: transfer,
-                validateWorkerTurn: (claim) => placements.validateTurnClaim(claim),
-                launchNodeWorker: async () => {
-                  throw new Error("No model turn belongs in destination proof");
-                },
               });
               let config: OpenClawConfig = {
                 agents: {
@@ -261,7 +262,7 @@ process.stdin.pipe(child.stdin);
               const provider: WorkerProvider = {
                 id: "synthetic",
                 requiresNodeEnrollment: true,
-                supportedExecutionModes: ["worker-turn"],
+                supportedExecutionModes: ["remote-exec"],
                 resolveAllocation: unexpectedProvision,
                 provision: unexpectedProvision,
                 inspect: async () => ({ status: "active" }),
@@ -387,7 +388,7 @@ process.stdin.pipe(child.stdin);
                   ...intent,
                   providerId: provider.id,
                   profileId: "development",
-                  profileSnapshot: { settings: {}, executionMode: "worker-turn" },
+                  profileSnapshot: { settings: {}, executionMode: "remote-exec" },
                 });
                 environment = await store.transition({
                   environmentId: environment.environmentId,
@@ -416,7 +417,7 @@ process.stdin.pipe(child.stdin);
                     ...identity,
                     profileId: "development",
                     requiredProfile: "development",
-                    executionMode: "worker-turn",
+                    executionMode: "remote-exec",
                     idempotencyKey,
                   },
                   undefined,

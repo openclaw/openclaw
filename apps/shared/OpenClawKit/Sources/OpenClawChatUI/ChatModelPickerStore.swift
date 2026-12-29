@@ -78,6 +78,13 @@ public final class ChatModelPickerStore {
         self.defaults.set(self.favorites, forKey: Self.favoritesKey)
     }
 
+    func removeFavorite(_ selectionID: String) {
+        self.favorites = self.defaults.stringArray(forKey: Self.favoritesKey) ?? []
+        guard self.isFavorite(selectionID) else { return }
+        self.favorites.removeAll { $0 == selectionID }
+        self.defaults.set(self.favorites, forKey: Self.favoritesKey)
+    }
+
     public func recordRecent(_ selectionID: String) {
         guard !selectionID.isEmpty, selectionID != OpenClawChatViewModel.defaultModelSelectionID else { return }
         self.recents = self.defaults.stringArray(forKey: Self.recentsKey) ?? []
@@ -155,7 +162,7 @@ public final class ChatModelPickerStore {
         defaultProvider: String? = nil) -> ChatModelPickerCatalog
     {
         let choices = choices.filter { $0.manualSelectionAllowed != false }
-        let providers = self.providerSections(choices, defaultProvider: defaultProvider)
+        let providers = self.providerSections(choices, defaultProvider: defaultProvider, groupRoutes: true)
         let recents: [String] = if let current {
             providers.count > 1 ? [current] + recents.filter { $0 != current } : recents.filter { $0 != current }
         } else {
@@ -175,21 +182,25 @@ public final class ChatModelPickerStore {
     /// Models grouped by provider in catalog order; the default provider first, then by name.
     private static func providerSections(
         _ models: [OpenClawChatModelChoice],
-        defaultProvider: String?) -> [ChatModelProviderSection]
+        defaultProvider: String?,
+        groupRoutes: Bool = false) -> [ChatModelProviderSection]
     {
-        let normalizedDefaultProvider = self.normalizedProviderIfPresent(defaultProvider)
+        let normalized = self.normalizedProviderIfPresent(defaultProvider)
+        let primary = groupRoutes && normalized == "claude-cli" ? "anthropic" : normalized
         var seen = Set<String>()
         let grouped = Dictionary(grouping: models.filter { seen.insert($0.selectionID).inserted }) {
-            self.effectiveProvider($0)
+            groupRoutes ? self.pickerProvider($0) : self.effectiveProvider($0)
         }
         return grouped.map { provider, models in
-            ChatModelProviderSection(
+            let split = groupRoutes && provider == "anthropic"
+            let names = split ? models.filter { !self.runsOnClaudeCLI($0) } : models
+            let ordered = split ? models.filter { self.runsOnClaudeCLI($0) } + names : models
+            return ChatModelProviderSection(
                 id: provider,
-                // A name the operator configured for the provider wins over the built-in one.
-                displayName: models.lazy.compactMap { $0.providerName?.trimmedNonEmpty }.first
+                displayName: names.lazy.compactMap { $0.providerName?.trimmedNonEmpty }.first
                     ?? self.providerDisplayName(provider),
-                models: models,
-                isDefaultProvider: normalizedDefaultProvider.map { provider == $0 } ?? false)
+                models: ordered,
+                isDefaultProvider: provider == primary)
         }.sorted { lhs, rhs in
             if lhs.isDefaultProvider != rhs.isDefaultProvider {
                 return lhs.isDefaultProvider
@@ -231,7 +242,17 @@ public final class ChatModelPickerStore {
         provider?.trimmedNonEmpty?.lowercased()
     }
 
-    private static func effectiveProvider(_ choice: OpenClawChatModelChoice) -> String {
+    static func pickerProvider(_ choice: OpenClawChatModelChoice) -> String {
+        let provider = self.effectiveProvider(choice)
+        return provider == "claude-cli" ? "anthropic" : provider
+    }
+
+    static func runsOnClaudeCLI(_ choice: OpenClawChatModelChoice) -> Bool {
+        let provider = self.effectiveProvider(choice)
+        return provider == "claude-cli" || (provider == "anthropic" && choice.agentRuntime?.id == "claude-cli")
+    }
+
+    static func effectiveProvider(_ choice: OpenClawChatModelChoice) -> String {
         let metadataProvider = self.normalizedProvider(choice.provider)
         if metadataProvider != "other" {
             return metadataProvider
@@ -265,6 +286,9 @@ public final class ChatModelPickerStore {
         case "google", "google-gemini-cli": "Google"
         case "minimax", "minimax-portal": "MiniMax"
         case "openai": "OpenAI"
+        #if os(iOS)
+        case "vercel-ai-gateway": "Vercel AI Gateway"
+        #endif
         case "xai": "xAI"
         case "other": String(localized: "Other")
         default:

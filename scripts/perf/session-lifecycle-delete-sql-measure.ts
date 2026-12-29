@@ -7,7 +7,7 @@ import { loadavg } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import type { SqliteSessionReclamationPlan } from "../../src/config/sessions/session-accessor.sqlite-lifecycle-types.js";
-import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { startConnectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -317,11 +317,7 @@ inspector.connect();
 async function measure(mode: "timing" | "allocation", arm: string) {
   global.gc?.();
   if (mode === "allocation") {
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startConnectedHeapSampling(inspector, 4096);
   }
   const cpuBefore = process.threadCpuUsage();
   const hostLoad = loadavg();

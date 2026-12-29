@@ -311,9 +311,15 @@ it.each([
 
 const titanImage = "amazon.titan-embed-image-v1";
 
-it.each([undefined, 1024, 256, 384])(
-  "sends Titan image embedding width %s for queries and documents",
-  async (dimensions) => {
+it.each([
+  [undefined, titanImage],
+  [1024, titanImage],
+  [256, titanImage],
+  [384, titanImage],
+  [384, `aws/${titanImage}`],
+] as const)(
+  "sends Titan image embedding width %s for %s queries and documents",
+  async (dimensions, model) => {
     const width = dimensions ?? 1024;
     const embedding = Array.from({ length: width }, (_, i) => Number(i === 0));
     const send = vi
@@ -323,9 +329,11 @@ it.each([undefined, 1024, 256, 384])(
       } as never);
     const { client, provider } = await createBedrockEmbeddingProvider({
       config: {},
-      model: titanImage,
+      model,
       dimensions,
     });
+    expect(client.model).toBe(titanImage);
+    expect(provider.model).toBe(titanImage);
     expect(client.dimensions).toBe(width);
     expect(provider.dimensions).toBe(width);
     await expect(provider.embed("query", { inputType: "query" })).resolves.toEqual(embedding);
@@ -338,6 +346,7 @@ it.each([undefined, 1024, 256, 384])(
       if (!input || !("body" in input) || typeof input.body !== "string") {
         throw new Error("Expected a JSON embedding request body");
       }
+      expect(input).toMatchObject({ modelId: titanImage });
       expect(JSON.parse(input.body)).toEqual({
         inputText,
         ...(width === 1024 ? {} : { embeddingConfig: { outputEmbeddingLength: width } }),

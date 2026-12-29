@@ -176,8 +176,7 @@ async function selectNativeLayoutAction(pane: Locator, name: string | RegExp): P
     ["Review", "Show session changes", "detail"],
     ["Files", "Show session files", "workspace"],
     ["Files", "Collapse session workspace", "workspace"],
-    ["Side chat", "Show side chat", "companion"],
-    ["Side chat", "Collapse side chat", "companion"],
+    ["Side chat", "Side chat"],
     ["Browser", "Toggle browser panel", "browser"],
     ["Desktop", "Toggle desktop panel", "desktop"],
     ["Terminal", "Toggle terminal", "terminal"],
@@ -192,8 +191,9 @@ async function selectNativeLayoutAction(pane: Locator, name: string | RegExp): P
     if (mobile) {
       await button(host, "Panels").click();
     }
-    const retained = pane.locator('[data-panel-slot="' + panel[2] + '"]');
-    const contentId = (await retained.count()) ? await retained.first().getAttribute("id") : null;
+    const retained = panel[2] && pane.locator('[data-panel-slot="' + panel[2] + '"]');
+    const contentId =
+      retained && (await retained.count()) ? await retained.first().getAttribute("id") : null;
     if (contentId) {
       const tab = side
         .locator('[role="tab"][aria-controls=' + JSON.stringify(contentId) + "]")

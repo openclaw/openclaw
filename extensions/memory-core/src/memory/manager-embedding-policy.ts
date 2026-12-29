@@ -71,14 +71,17 @@ type MemoryBatchRetryResult =
   | { kind: "failure"; error: unknown; attempts: 1 | 2 };
 
 export async function runMemoryEmbeddingBatchTimeoutRetry(params: {
+  signal?: AbortSignal;
   onRetry: () => void;
   run: () => Promise<number[][] | null>;
 }): Promise<MemoryBatchRetryResult> {
   let attempts: 1 | 2 = 1;
   while (true) {
+    params.signal?.throwIfAborted();
     try {
       return { kind: "success", value: await params.run() };
     } catch (error) {
+      params.signal?.throwIfAborted();
       if (attempts === 2 || !/timed out|timeout/i.test(formatErrorMessage(error))) {
         return { kind: "failure", error, attempts };
       }

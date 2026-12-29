@@ -12,6 +12,7 @@ import { WorkerRuntimeContextFragmentsSchema } from "./worker-runtime-context.js
 
 /** Workers advertising this accept `worker.turn.steer` and report it on the committed user row. */
 export const WORKER_TURN_STEER_PROTOCOL_FEATURE = "worker-turn-steer-v1";
+export const WORKER_TURN_STEER_TIMING_PROTOCOL_FEATURE = "worker-turn-steer-timing-v1";
 export const WORKER_TURN_STEER_EVENT = "worker.turn.steer";
 /**
  * Both peers advertising this exchange per-input receipts: the worker reports each
@@ -33,6 +34,7 @@ const WorkerTurnSteerFrameSchema = closedObject({
   event: Type.Literal(WORKER_TURN_STEER_EVENT),
   payload: closedObject({
     ...steerTarget,
+    steeringTiming: Type.Optional(Type.Literal("after-tool")),
     text: Type.String({ minLength: 1, maxLength: WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES }),
     /** Model-only inbound context for this input, as the assignment's runtime context. */
     runtimeContext: Type.Optional(WorkerRuntimeContextFragmentsSchema),

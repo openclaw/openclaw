@@ -2,12 +2,17 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { captureAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import { isSessionWorkStartInvalidatedError } from "../../config/sessions/lifecycle.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { ensureSessionDiffBaseline } from "../../sessions/session-diff-baseline.js";
+import {
+  ensureSessionDiffBaseline,
+  shouldCaptureSessionDiffBaseline,
+} from "../../sessions/session-diff-baseline.js";
 import type { SessionInitResult } from "./session-init.types.js";
 
 type ReplySessionDiffBaselineParams = {
+  cfg: OpenClawConfig;
   agentId: string;
   workspaceDir: string;
   sessionState: Pick<
@@ -21,35 +26,54 @@ export type ReplyDiffBaseline = {
     params: ReplySessionDiffBaselineParams,
     trace: (name: string, run: () => Promise<void>) => Promise<void>,
   ): (() => Promise<void>) | undefined;
+  resumeAfterRestore(): void;
 };
 
 export async function withReplySessionDiffBaseline<T>(
   run: (baseline: ReplyDiffBaseline) => Promise<T>,
 ): Promise<T> {
   let capture: Promise<void> | undefined;
+  let captureRestored: (() => Promise<void>) | undefined;
+  const track = (pending: Promise<void>) => {
+    capture = pending;
+    void pending.catch(() => {});
+  };
   try {
     return await run({
       start(params, trace) {
         const { sessionEntry, isNewSession } = params.sessionState;
-        const pending = trace("reply.capture_session_diff_baseline", () =>
-          prepareReplySessionDiffBaseline(params),
-        ).catch((error: unknown) => {
-          if (isSessionWorkStartInvalidatedError(error)) {
-            throw error;
+        const prepare = async () => {
+          try {
+            await trace("reply.capture_session_diff_baseline", () =>
+              prepareReplySessionDiffBaseline(params),
+            );
+          } catch (error) {
+            if (isSessionWorkStartInvalidatedError(error)) {
+              throw error;
+            }
+            logVerbose(
+              `session diff baseline capture failed; continuing without attribution filtering: ${formatErrorMessage(error)}`,
+            );
           }
-          logVerbose(
-            `session diff baseline capture failed; continuing without attribution filtering: ${formatErrorMessage(error)}`,
-          );
-        });
-        capture = pending;
-        void pending.catch(() => {});
-        return !sessionEntry.execNode &&
-          (sessionEntry.sessionDiffBaselineCapture?.status === "pending" ||
-            (isNewSession &&
-              sessionEntry.createdVia === "operator" &&
-              sessionEntry.sessionDiffBaseline?.sessionId !== sessionEntry.sessionId))
-          ? () => pending
+        };
+        track(
+          prepare().catch(async (error: unknown) => {
+            const { SessionWorktreeUnavailableError } =
+              await import("../../agents/worktrees/session-lifecycle.js");
+            if (!(error instanceof SessionWorktreeUnavailableError)) {
+              throw error;
+            }
+            captureRestored = prepare;
+          }),
+        );
+        return shouldCaptureSessionDiffBaseline(sessionEntry, isNewSession)
+          ? async () => await capture
           : undefined;
+      },
+      resumeAfterRestore() {
+        if (capture) {
+          track(capture.then(() => captureRestored?.()));
+        }
       },
     });
   } finally {
@@ -65,6 +89,7 @@ async function prepareReplySessionDiffBaseline(
     return;
   }
   const entry = await ensureSessionDiffBaseline({
+    cfg: params.cfg,
     agentId: params.agentId,
     cwd:
       normalizeOptionalString(sessionState.sessionEntry.spawnedCwd) ??

@@ -15,7 +15,7 @@ scenario:
     - Agent explains the QA lab and message bus correctly.
     - Agent keeps the dev C-3PO personality.
   docsRefs:
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
     - contributing/help/testing.md
   codeRefs:
     - extensions/qa-channel/src/gateway.ts

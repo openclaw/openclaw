@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import {
   afterAll,
@@ -13,9 +14,18 @@ import {
   onTestFinished,
   test,
   vi,
+  type MockInstance,
 } from "vitest";
+import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
+import { spyOnScaledBackoffSleep } from "../../test/helpers/backoff-sleep.js";
 import { withinTest } from "../../test/helpers/promise.js";
+import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
+import * as replyRoutes from "../auto-reply/reply/route-reply.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
+import { drainFormattedSystemEvents } from "../auto-reply/reply/session-system-events.js";
+import { attachWaitingStatusProgressContinuation } from "../auto-reply/reply/waiting-status.js";
+import * as loadedChannels from "../channels/plugins/registry-loaded.js";
+import type { ProgressContinuationDraft } from "../channels/progress-continuation.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
@@ -25,36 +35,61 @@ import {
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import * as sessionReads from "../config/sessions/session-entry-read-runtime.js";
+import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { removeCronRunContinuationSessionIfIdle } from "../cron/run-continuation-cleanup.js";
+import { createContext } from "../gateway/server-plugin-in-process-dispatch.test-support.js";
+import { emitAgentEvent } from "../infra/agent-events.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
-import { withExecRequestTurn } from "../infra/exec-request-context.js";
+import {
+  setCurrentExecRequestUnansweredUserReply,
+  withExecRequestTurn,
+} from "../infra/exec-request-context.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
-import { peekSystemEventEntries, resetSystemEventsForTest } from "../infra/system-events.js";
+import {
+  consumeSelectedSystemEventEntries,
+  enqueueRequiredSystemEventEntry,
+  peekSystemEventEntries,
+  resetSystemEventsForTest,
+  type SystemEvent,
+} from "../infra/system-events.js";
 import { createTestPluginApi } from "../plugin-sdk/plugin-test-api.js";
 import type { OpenClawPluginDefinition } from "../plugins/plugin-definition.types.js";
+import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import type { OpenClawPluginToolFactory } from "../plugins/tool-types.js";
+import { chatRef } from "../sessions/chat-ref.js";
 import * as owedResults from "../sessions/owed.js";
+import { noteReplyOperationSteeredUserInput } from "../sessions/reply-operation-steered-input.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
+import { createReplyOperation } from "../sessions/session-controller.operation.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
+import * as wakeOwner from "../sessions/wake.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
+import { createChannelTestPluginBase } from "../test-utils/channel-plugins.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
-import { readAdmittedRunOperatorAuthority } from "./admitted-run-context.js";
+import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
+import {
+  createOperationalRunInstanceRef,
+  readAdmittedRunOperatorAuthority,
+} from "./admitted-run-context.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { captureExecRequestCancellation } from "./bash-process-control.js";
-import { getFinishedSession, getSession, waitForExecScope } from "./bash-process-registry.js";
-import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import {
-  awaitExecsForYield,
-  listYieldAwaitableExecs,
+  getFinishedSession,
+  getSession,
   openExecYieldResume,
-} from "./bash-tools.exec-notify.js";
+  retireExecYieldWake,
+  waitForExecScope,
+} from "./bash-process-registry.js";
+import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
+import { awaitExecsForYield, listYieldAwaitableExecs } from "./bash-tools.exec-notify.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
 import {
@@ -68,6 +103,7 @@ import {
 import { createProcessTool } from "./bash-tools.process.js";
 import type { RunEmbeddedAgentParams } from "./embedded-agent-runner/run/params.js";
 import { runEmbeddedAgent } from "./embedded-agent.js";
+import { adoptExecProgressDraft, joinExecWakeProgress } from "./exec-progress-draft.js";
 import { createRequesterYieldCallback } from "./openclaw-tools.requester-yield.js";
 import {
   preparePluginToolExecutionCapabilities,
@@ -75,11 +111,20 @@ import {
 } from "./plugin-tool-execution.js";
 import { createSubagentRunRecord } from "./subagent-test-fixtures.test-helpers.js";
 import { SessionFollowupCompletion } from "./subagents/completion/session-followup-completion.js";
+import { subagentRuns } from "./subagents/registry/subagent-registry-memory.js";
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 import { runWithAgentWorkspaceReadiness } from "./workspace-readiness.js";
 
 // mock-isolation: Keep model inference outside the real process and session-event ownership fixture.
 vi.mock("./embedded-agent-runner/run.js", () => ({ runEmbeddedAgent: vi.fn() }));
+const childOwner = vi.hoisted(() => ({
+  adopt: vi.fn((_spawns: readonly unknown[], _draft: ProgressContinuationDraft) => true),
+}));
+// mock-isolation: The child side of a shared card is a second holder here; its registry has its own tests.
+vi.mock("./subagents/registry/subagent-progress-draft.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./subagents/registry/subagent-progress-draft.js")>()),
+  adoptSubagentProgressDraft: childOwner.adopt,
+}));
 const model = vi.mocked(runEmbeddedAgent);
 await Promise.all([
   import("../auto-reply/dispatch.js"),
@@ -120,7 +165,11 @@ beforeAll(async () => {
   openOpenClawStateDatabase();
 });
 
+let owedWakes: MockInstance<typeof wakeOwner.wakeForOwed>;
+let backoffSleep: ReturnType<typeof spyOnScaledBackoffSleep> | undefined;
 beforeEach(() => {
+  backoffSleep = spyOnScaledBackoffSleep();
+  owedWakes = vi.spyOn(wakeOwner, "wakeForOwed");
   setRuntimeConfigSnapshot(config);
   model.mockReset().mockImplementation(async (params: RunEmbeddedAgentParams) => {
     await admitModelTurn(params);
@@ -134,9 +183,13 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  // A wake starts a moment after its command exits; it must not reach the next test.
+  const waiting = owedWakes.mock.results.map(({ value }) => value);
+  waiting.forEach((wake) => wake.withdraw());
   for (const receipt of receipts) {
     receipt.cancel();
   }
+  await Promise.all(waiting.map((wake) => wake.settled));
   await Promise.all(receipts.map((receipt) => receipt.settled));
   receipts.length = 0;
   checkedReceipts = 0;
@@ -147,7 +200,7 @@ afterEach(async () => {
 
 afterAll(() => state?.cleanup());
 
-async function seedOrigin(sessionKey: string, spawnedBy?: string) {
+async function seedOrigin(sessionKey: string, spawnedBy?: string, verboseLevel?: "on") {
   await replaceSessionEntry(
     { agentId: "main", sessionKey },
     {
@@ -157,6 +210,7 @@ async function seedOrigin(sessionKey: string, spawnedBy?: string) {
       sessionStartedAt: Date.now(),
       permissionMode: "full",
       ...(spawnedBy ? { spawnedBy, spawnDepth: 1 } : {}),
+      ...(verboseLevel ? { verboseLevel } : {}),
     },
   );
 }
@@ -388,6 +442,12 @@ test.for(["ordinary", "live cron", "queued cron", "ended cron", "cron ended duri
           expect(receipts).toHaveLength(0);
         }
         expect(model).not.toHaveBeenCalled();
+        // The run has no later turn, so its saved result must not stay queued.
+        await vi.waitFor(async () =>
+          expect((await listSessionPendingInputs({ ...exact, sessionId })).items).toMatchObject([
+            { state: "cancelled", endCause: "failed" },
+          ]),
+        );
       } else {
         await completion(signal);
         expect(receipts).toHaveLength(1);
@@ -479,11 +539,6 @@ test("admits every completion that arrives while its cron run is live", async ({
     { sessionKey, sessionId, agentId: "main", cronRunsByJobId: cronInvocation() },
     { trackOwner: true },
   );
-  vi.spyOn(sessionEvents, "enqueueSessionEventForHost").mockImplementation((text, options) => {
-    const receipt = enqueue(text, options);
-    receipts.push(receipt);
-    return receipt;
-  });
   const exec = backgroundExec(sessionKey, { agentId: "main" });
   try {
     await exec("cron-two-a", 'process.stdout.write("A")');
@@ -499,6 +554,162 @@ test("admits every completion that arrives while its cron run is live", async ({
     releaseAgentRunContext("cron-run-two-live", claim);
   }
 });
+
+test.for(["room", "read", "stop", "ended"] as const)(
+  "finishes a cron command while its result waits behind a full queue: %s",
+  async (scenario, { signal }) => {
+    if (scenario !== "room") {
+      backoffSleep?.restore();
+    }
+    const sessionKey = `agent:main:cron:nightly:run:full-${scenario}`;
+    const sessionId = sessionKey.replaceAll(":", "-");
+    const runId = `cron-run-full-${scenario}`;
+    const identity = { runId, sessionKey, sessionId, agentId: "main" };
+    await seedOrigin(sessionKey);
+    const claim = claimAgentRunContext(
+      runId,
+      { sessionKey, sessionId, agentId: "main", cronRunsByJobId: cronInvocation() },
+      { trackOwner: true },
+    );
+    const pending = () =>
+      listSessionPendingInputs({ agentId: "main", sessionKey, sessionId }).then(
+        ({ items }) => items,
+      );
+    try {
+      const filler = fillWakeQueue(sessionKey);
+      const started = await withExecRequestTurn({ identity }, () =>
+        backgroundExec(sessionKey, identity)("cron-full", 'process.stdout.write("CRON_FULL_DONE")'),
+      );
+      const { sessionId: processId } = runningSession(started.details);
+      const wakeAttempts = vi.mocked(sessionEvents.enqueueSessionEventForHost).mock.calls;
+      await vi.waitFor(() => expect(wakeAttempts.length).toBeGreaterThan(0), WAKE_WAIT);
+      await vi.waitFor(() => expect(getFinishedSession(processId)?.finalizing).toBe(false));
+      expect(receipts).toHaveLength(0);
+      expect(await pending()).toMatchObject([{ state: "queued" }]);
+
+      if (scenario === "read") {
+        const result = await createProcessTool({
+          scopeKey: sessionKey,
+          sessionKey,
+          agentId: "main",
+        }).execute("collect", { action: "poll", sessionId: processId });
+        expect(result.details).toMatchObject({ status: "completed", exitCode: 0 });
+        acknowledgeInternalToolResult(result);
+      }
+      if (scenario === "stop") {
+        expect(captureExecRequestCancellation(identity).cancel()).toBe(true);
+      }
+      if (scenario === "ended") {
+        releaseAgentRunContext(runId, claim);
+      }
+      if (scenario !== "room") {
+        const endCause = scenario === "ended" ? "failed" : "user-stop";
+        await vi.waitFor(
+          async () => expect(await pending()).toMatchObject([{ state: "cancelled", endCause }]),
+          WAKE_WAIT,
+        );
+      }
+      const attemptsBeforeRoom = wakeAttempts.length;
+      consumeSelectedSystemEventEntries(sessionKey, filler);
+      if (scenario === "room") {
+        await completion(signal);
+        expect(model.mock.calls[0]?.[0].prompt).toContain("CRON_FULL_DONE");
+      }
+      // Longer than the wait between two attempts.
+      await sleep(1_200);
+      expect(wakeAttempts.length - attemptsBeforeRoom).toBe(scenario === "room" ? 1 : 0);
+      expect(receipts).toHaveLength(scenario === "room" ? 1 : 0);
+      expect(model).toHaveBeenCalledTimes(scenario === "room" ? 1 : 0);
+    } finally {
+      releaseAgentRunContext(runId, claim);
+    }
+  },
+);
+
+test.for(["channel chat", "cron run", "cron run that ends"] as const)(
+  "keeps one copy of a result while its turn is refused for now: %s",
+  async (scenario, { signal }) => {
+    if (scenario === "cron run that ends") {
+      backoffSleep?.restore();
+    }
+    const cron = scenario !== "channel chat";
+    const name = scenario.replaceAll(" ", "-");
+    const sessionKey = cron ? `agent:main:cron:nightly:run:${name}` : `agent:main:${name}`;
+    const sessionId = sessionKey.replaceAll(":", "-");
+    await seedOrigin(sessionKey);
+    const claim = claimAgentRunContext(
+      name,
+      {
+        sessionKey,
+        sessionId,
+        agentId: "main",
+        ...(cron ? { cronRunsByJobId: cronInvocation() } : {}),
+      },
+      { trackOwner: true },
+    );
+    const leftovers: SystemEvent[] = [];
+    vi.mocked(sessionEvents.enqueueSessionEventForHost).mockImplementation((text, options) => {
+      leftovers.push(...peekSystemEventEntries(sessionKey));
+      const refuse = scenario === "cron run that ends" || receipts.length < 2;
+      let queued = false;
+      const receipt = enqueue(text, {
+        ...options,
+        assertAcceptanceCurrent: () => {
+          options.assertAcceptanceCurrent?.();
+          if (refuse && queued) {
+            throw new GatewayOperatorAccessUnavailableError();
+          }
+        },
+      });
+      queued = true;
+      receipts.push(receipt);
+      return receipt;
+    });
+    try {
+      await backgroundExec(sessionKey, {
+        agentId: "main",
+        ...(cron ? {} : { messageProvider: "telegram", currentChannelId: "-100001" }),
+      })("refused", 'process.stdout.write("REFUSED_DONE")');
+      await vi.waitFor(() => expect(receipts).toHaveLength(2), WAKE_WAIT);
+      expect(await expectDefined(receipts[1], "second attempt").settled).toMatchObject({
+        status: "failed",
+        executionStarted: false,
+        retryable: true,
+      });
+      // What an ordinary message would pick up between two attempts.
+      const nextMessage = await drainFormattedSystemEvents({
+        cfg: config,
+        agentId: "main",
+        sessionKey,
+        isMainSession: false,
+        isNewSession: false,
+      });
+      expect(nextMessage ?? "").not.toContain("REFUSED_DONE");
+      if (scenario === "cron run that ends") {
+        releaseAgentRunContext(name, claim);
+        await vi.waitFor(
+          async () =>
+            expect(
+              (await listSessionPendingInputs({ agentId: "main", sessionKey, sessionId })).items,
+            ).toMatchObject([{ state: "cancelled", endCause: "failed" }]),
+          WAKE_WAIT,
+        );
+        await sleep(1_200);
+        expect(model).not.toHaveBeenCalled();
+      } else {
+        await vi.waitFor(() => expect(receipts).toHaveLength(3), WAKE_WAIT);
+        await completion(signal);
+        expect(receipts).toHaveLength(3);
+        expect(model).toHaveBeenCalledOnce();
+        expect(model.mock.calls[0]?.[0].prompt.split("REFUSED_DONE")).toHaveLength(2);
+      }
+      expect(leftovers).toEqual([]);
+      expect(peekSystemEventEntries(sessionKey)).toEqual([]);
+    } finally {
+      releaseAgentRunContext(name, claim);
+    }
+  },
+);
 
 test.for([
   { label: "starting run", runId: "origin-run", expected: { runId: "origin-run" } },
@@ -529,12 +740,6 @@ test.for([
 test.for([
   { label: "share the next turn", runIds: ["run-0", "run-0", "run-0"], turns: [[1], [2, 3]] },
   {
-    label: "share their live output when the owed store is unavailable",
-    runIds: ["live", "live", "live"],
-    turns: [[1], [2, 3]],
-    storeUnavailable: true,
-  },
-  {
     label: "keep separate launch runs apart",
     runIds: ["run-0", "run-0", "run-1"],
     turns: [[1], [2], [3]],
@@ -547,11 +752,6 @@ test.for([
   },
 ])("completions pending behind a completion turn $label", async (testCase, { signal }) => {
   const { runIds } = testCase;
-  if (testCase.storeUnavailable) {
-    const unavailable = new Error("Owed result store is unavailable");
-    vi.spyOn(owedResults, "owe").mockRejectedValue(unavailable);
-    vi.spyOn(owedResults, "fold").mockRejectedValue(unavailable);
-  }
   const sessionKey = `agent:main:dashboard:batched-${runIds.join("-")}`;
   await seedOrigin(sessionKey);
   const gate = createDeferredCore();
@@ -580,10 +780,7 @@ test.for([
   await withinTest(firstTurn.promise, signal);
   await fs.writeFile(release(2), "");
   await withinTest(waitForExecScope(sessionKey), signal);
-  await vi.waitFor(
-    () => expect(peekSystemEventEntries(sessionKey)).toHaveLength(runIds.length - 1),
-    { timeout: 30_000 },
-  );
+  // The finished commands wait in their stored rows while the first turn runs.
   expect(receipts).toHaveLength(1);
   gate.resolve();
   const turnCount = (testCase.sizes ?? testCase.turns ?? []).length;
@@ -643,8 +840,163 @@ test("starts and notifies when identity enrichment fails, then resolves child id
 
 function waitForRelease(release: string) {
   onTestFinished(() => fs.writeFile(release, "release").catch(() => {}));
-  return `const fs = require("node:fs"); const release = ${JSON.stringify(release)}; const done = () => { if (fs.existsSync(release)) { watcher.close(); process.stdout.write("WAITER_DONE"); } }; const watcher = fs.watch(${JSON.stringify(state.workspaceDir)}, done); done();`;
+  return `const fs = require("node:fs"); const release = ${JSON.stringify(release)}; const done = () => { if (fs.existsSync(release)) { clearInterval(poll); process.stdout.write("WAITER_DONE"); } }; const poll = setInterval(done, 50); done();`;
 }
+
+test("reports only the marked command after a private parent turn closes", async ({ signal }) => {
+  const sessionKey = "agent:main:telegram:group:-100001:topic:42";
+  const runId = "parent-followup";
+  const streaming = {
+    ...config,
+    agents: {
+      ...config.agents,
+      defaults: {
+        ...config.agents?.defaults,
+        blockStreamingDefault: "on" as const,
+        blockStreamingChunk: { minChars: 1, maxChars: 160 },
+        blockStreamingCoalesce: { minChars: 1, maxChars: 160, idleMs: 0 },
+      },
+    },
+  };
+  setRuntimeConfigSnapshot(streaming);
+  vi.spyOn(loadedChannels, "getLoadedChannelPluginForRead").mockReturnValue(
+    createChannelTestPluginBase({
+      id: "telegram",
+    }),
+  );
+  const scope = { agentId: "main", sessionKey };
+  const route = { channel: "telegram", to: "-100001", threadId: "42", accountId: "default" };
+  const entry = {
+    sessionId: "parent-followup",
+    lifecycleRevision: "original",
+    permissionMode: "full" as const,
+    chatType: "group" as const,
+    delivery: normalizeSessionDeliveryState({ context: route }),
+    updatedAt: Date.now(),
+  };
+  await replaceSessionEntry(scope, entry);
+  const exec = createExecTool({
+    config: streaming,
+    ...fullGatewayExec,
+    ...scope,
+    runId,
+    scopeKey: sessionKey,
+    notifyOnExit: true,
+    allowBackground: true,
+    messageProvider: route.channel,
+    currentChannelId: route.to,
+    currentThreadTs: route.threadId,
+    accountId: route.accountId,
+  });
+  const claim = claimAgentRunContext(
+    runId,
+    {
+      ...scope,
+      sessionEventDelivery: false,
+      privateParentCompletion: true,
+    },
+    { trackOwner: true },
+  );
+  const release = (name: string) => path.join(state.workspaceDir, "report-" + name);
+  try {
+    await withGatewayToolCallerIdentity(
+      {
+        ...scope,
+        operationalRunInstance: createOperationalRunInstanceRef(runId),
+        receiptAuthority: () => true,
+      },
+      async () => {
+        for (const [name, replyOnExit] of [
+          ["requested", true],
+          ["internal", false],
+          ["earlier", true],
+          ["sent", true],
+          ["progress", true],
+          ["changed", true],
+        ] as const) {
+          const result = await exec.execute(name, {
+            command: nodeCommand(waitForRelease(release(name))),
+            background: true,
+            replyOnExit,
+            awaitResults: false,
+            pty: false,
+            elevated: false,
+          });
+          runningSession(result.details);
+        }
+      },
+    );
+  } finally {
+    releaseAgentRunContext(runId, claim);
+  }
+  const routeFinal = vi
+    .spyOn(replyRoutes, "routePreparedReply")
+    .mockResolvedValue({ ok: true, delivered: true });
+  const routeProgress = vi
+    .spyOn(replyRoutes, "routeReply")
+    .mockResolvedValue({ ok: true, delivered: true });
+  const post = {
+    tool: "message",
+    provider: route.channel,
+    to: route.to,
+    accountId: route.accountId,
+    threadId: route.threadId,
+  };
+  for (const name of ["requested", "internal", "earlier", "sent", "progress", "changed"]) {
+    if (name === "changed") {
+      await replaceSessionEntry(scope, {
+        ...entry,
+        delivery: normalizeSessionDeliveryState({ context: { ...route, threadId: "43" } }),
+      });
+    }
+    model.mockImplementationOnce(async (params) => {
+      await admitModelTurn(params);
+      expect(params.finalAnswerOnly, name).toBe(name === "internal" ? undefined : true);
+      const text = name + " answer";
+      await params.onBlockReply?.({ text });
+      await params.onBlockReplyFlush?.({ reason: "terminal" });
+      const said = name === "sent" ? "All checks passed." : "Still checking.";
+      return {
+        payloads: [
+          { text: "interim", isCommentary: true },
+          ...(name === "earlier"
+            ? [setReplyPayloadMetadata({ text: "other input" }, { precedingInputAnswer: true })]
+            : []),
+          { text },
+        ],
+        ...(name === "sent" || name === "progress"
+          ? {
+              didSendViaMessagingTool: true,
+              didDeliverSourceReplyViaMessageTool: name === "sent",
+              messagingToolSentTexts: [said],
+              messagingToolSentTargets: [
+                { ...post, text: said, sourceReplyFinal: name === "sent" },
+              ],
+            }
+          : {}),
+        meta: { durationMs: 1, terminalReply: { disposition: "visible", text } },
+      };
+    });
+    await fs.writeFile(release(name), "release");
+    const outcome = await completion(signal);
+    expect(outcome.delivered, name).toBe(["requested", "earlier", "progress"].includes(name));
+    if (name === "changed") {
+      expect(outcome.deliveryError).toContain("original conversation");
+    } else {
+      expect(outcome.deliveryError, name).toBeUndefined();
+    }
+  }
+  expect(routeProgress).not.toHaveBeenCalled();
+  expect(routeFinal.mock.calls.map(([{ plan }]) => plan.payload.text)).toEqual([
+    "requested answer",
+    "earlier answer",
+    "progress answer",
+  ]);
+  const [call] = expectDefined(routeFinal.mock.calls[0], "requested reply");
+  expect(call).toMatchObject(route);
+  expect(JSON.stringify(call.plan)).toContain("requested answer");
+  expect(JSON.stringify(call.plan)).not.toMatch(/interim|WAITER_DONE|internal answer/);
+});
 
 test.for(["launch", "later wait"])(
   "Stop leaves a background service running without waking its %s request",
@@ -742,6 +1094,54 @@ test("tells a woken conversation to end its wait and names its other running com
   }
 });
 
+function fillWakeQueue(sessionKey: string) {
+  return Array.from({ length: 20 }, (_, i) =>
+    expectDefined(enqueueRequiredSystemEventEntry(`other ${i}`, { sessionKey }), "queue slot"),
+  );
+}
+
+test("keeps a stored exit result through a full wake queue and delivers it once there is room", async ({
+  signal,
+}) => {
+  backoffSleep?.restore();
+  const sessionKey = "agent:main:dashboard:full-queue-exit";
+  await seedOrigin(sessionKey);
+  const chat = chatRef({
+    agentId: "main",
+    sessionKey,
+    storePath: resolveSessionStorePathCore(config.session?.store, { agentId: "main" }),
+  });
+  const stored = vi.spyOn(owedResults, "owe");
+  const withheld = vi.spyOn(owedResults, "withhold");
+  // Exits from earlier tests can settle late; only this conversation's row matters.
+  const ownCall = ([owed]: [owedResults.Owed, ...unknown[]]) => owed.to.sessionKey === sessionKey;
+  const release = path.join(state.workspaceDir, "release-full-queue-exit");
+  const others = fillWakeQueue(sessionKey);
+  try {
+    const exec = backgroundExec(sessionKey, { agentId: "main" });
+    runningSession((await exec("full-queue-exit", waitForRelease(release))).details);
+    await fs.writeFile(release, "release");
+    await vi.waitFor(() => expect(stored.mock.calls.some(ownCall)).toBe(true), WAKE_WAIT);
+    const ownWrite = stored.mock.results[stored.mock.calls.findIndex(ownCall)];
+    await withinTest(expectDefined(ownWrite, "owed write").value, signal);
+    // The refused admission settles within a few reads of the stored row.
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 1_500);
+    });
+    expect(withheld.mock.calls.filter(ownCall)).toEqual([]);
+    expect(await owedResults.shouldWake(chat)).toBe(true);
+  } finally {
+    consumeSelectedSystemEventEntries(sessionKey, others);
+  }
+  await completion(signal);
+  expect(vi.mocked(sessionEvents.enqueueSessionEventForHost).mock.calls.at(-1)?.[0]).toMatch(
+    /^Exec completed .*code 0, [^\n]+\nWAITER_DONE$/,
+  );
+  await vi.waitFor(async () => expect(await owedResults.shouldWake(chat)).toBe(false), WAKE_WAIT);
+  expect(withheld.mock.calls.filter(ownCall)).toEqual([]);
+  await withinTest(waitForExecScope(sessionKey), signal);
+});
+
 test("wakes a dashboard conversation on silent success, with exit, duration, a bounded tail and the output file", async ({
   signal,
 }) => {
@@ -749,8 +1149,8 @@ test("wakes a dashboard conversation on silent success, with exit, duration, a b
   await seedOrigin(sessionKey);
   const exec = backgroundExec(sessionKey, { agentId: "main" });
   const wakes = vi.mocked(sessionEvents.enqueueSessionEventForHost);
-  const wake = async (script: string) => {
-    await exec("silent-waiter", script);
+  const wake = async (script: string, run = exec) => {
+    await run("silent-waiter", script);
     await withinTest(waitForExecScope(sessionKey), signal);
     await completion(signal);
     return String(wakes.mock.calls.at(-1)?.[0]);
@@ -768,6 +1168,12 @@ test("wakes a dashboard conversation on silent success, with exit, duration, a b
   expect(await fs.readFile(expectDefined(shortPath, "path"), "utf8")).toBe(
     `${"x".repeat(3000)}TAIL_END`,
   );
+  const padded = await wake('process.stdout.write("Invoice 1 missing" + "\\n".repeat(2500))');
+  expect(padded).toContain("Invoice 1 missing");
+  expect(padded).toContain("Full output:");
+  const quiet = backgroundExec(sessionKey, { agentId: "main", notifyOnExitEmptySuccess: false });
+  const spilled = await wake('process.stdout.write("FIRST" + "\\n".repeat(250000))', quiet);
+  expect(spilled).toMatch(/Full output: \S+ \(250005 bytes\)/);
   const long = await wake('process.stdout.write("FIRST\\n" + "y".repeat(500000) + "LAST")');
   const [, longPath] = expectDefined(
     /\nFull output: (\S+) \(500010 bytes\)$/.exec(long),
@@ -822,32 +1228,41 @@ test("wakes a reset conversation by its key", async ({ signal }) => {
   await vi.waitFor(() => expect(wakes.mock.calls.length).toBe(calls + 1), WAKE_WAIT);
 });
 
-test("notices a quiet background command once, and its exit still wakes the chat", async ({
-  signal,
-}) => {
-  const sessionKey = "agent:main:dashboard:quiet-waiter";
-  await seedOrigin(sessionKey);
-  const release = path.join(state.workspaceDir, "release-quiet-waiter");
+async function startQuietCommand(sessionKey: string, callId: string, script: string) {
   const timers = vi.spyOn(globalThis, "setTimeout");
-  let check: () => void;
-  let processId: string;
   try {
-    processId = runningSession(
-      (await backgroundExec(sessionKey, { agentId: "main" })("quiet", waitForRelease(release)))
+    const processId = runningSession(
+      (await backgroundExec(sessionKey, { agentId: "main", runId: "quiet-run" })(callId, script))
         .details,
     ).sessionId;
     const [handler] = expectDefined(
       timers.mock.calls.find(([, delay]) => delay === 15 * 60_000),
       "quiet-output deadline",
     );
-    check = handler as () => void;
+    return {
+      processId,
+      session: expectDefined(getSession(processId), "quiet process"),
+      check: handler as () => void,
+    };
   } finally {
     timers.mockRestore();
   }
+}
+
+test("notices a quiet background command once, and its exit still wakes the chat", async ({
+  signal,
+}) => {
+  const sessionKey = "agent:main:dashboard:quiet-waiter";
+  await seedOrigin(sessionKey);
+  const release = path.join(state.workspaceDir, "release-quiet-waiter");
+  const { processId, session, check } = await startQuietCommand(
+    sessionKey,
+    "quiet",
+    waitForRelease(release),
+  );
   const wakes = vi.mocked(sessionEvents.enqueueSessionEventForHost);
   const calls = wakes.mock.calls.length;
   const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 16 * 60_000);
-  const session = expectDefined(getSession(processId), "quiet process");
   const rescheduled = vi.spyOn(globalThis, "setTimeout");
   try {
     session.backgrounded = false;
@@ -856,6 +1271,7 @@ test("notices a quiet background command once, and its exit still wakes the chat
     expect(wakes.mock.calls.length).toBe(calls);
     session.backgrounded = true;
     rescheduled.mockRestore();
+    await awaitExecsForYield([session], "quiet-run");
     check();
     check();
   } finally {
@@ -875,6 +1291,76 @@ test("notices a quiet background command once, and its exit still wakes the chat
   expect(String(wakes.mock.calls.at(-1)?.[0])).toMatch(/^Exec completed /);
 });
 
+test("a command exit reclaims its queued stall alert and preserves a quiet sibling", async ({
+  signal,
+}) => {
+  const sessionKey = "agent:main:dashboard:pending-stall";
+  await seedOrigin(sessionKey);
+  const release = path.join(state.workspaceDir, "release-pending-stall");
+  const siblingRelease = path.join(state.workspaceDir, "release-sibling-stall");
+  const first = await startQuietCommand(sessionKey, "first", waitForRelease(release));
+  const sibling = await startQuietCommand(sessionKey, "sibling", waitForRelease(siblingRelease));
+  const pending = () => peekSystemEventEntries(sessionKey).map((event) => event.text);
+  await withSessionTurn(
+    {
+      sessionKey,
+      sessionId: sessionKey.replaceAll(":", "-"),
+      agentId: "main",
+      storePath: resolveSessionStorePathCore(config.session?.store, { agentId: "main" }),
+    },
+    async () => {
+      const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 16 * 60_000);
+      try {
+        first.check();
+        sibling.check();
+      } finally {
+        clock.mockRestore();
+      }
+      expect(receipts).toHaveLength(2);
+      const alert = expectDefined(receipts[0], "first quiet-command alert");
+      expect(await withinTest(alert.accepted, signal)).toEqual({ ok: true });
+      expect(model).not.toHaveBeenCalled();
+      expect(pending()).toEqual([
+        expect.stringContaining(first.processId),
+        expect.stringContaining(sibling.processId),
+      ]);
+      const others: SystemEvent[] = [];
+      try {
+        for (let i = 0; i < 18; i++) {
+          others.push(
+            expectDefined(
+              enqueueRequiredSystemEventEntry(`other ${i}`, { sessionKey }),
+              "queue slot",
+            ),
+          );
+        }
+        expect(peekSystemEventEntries(sessionKey)).toHaveLength(20);
+        await fs.writeFile(release, "release");
+        await vi.waitFor(() => {
+          expect(pending()).toEqual([
+            expect.stringContaining(sibling.processId),
+            ...others.map((event) => event.text),
+            expect.stringMatching(/^Exec completed /),
+          ]);
+        }, WAKE_WAIT);
+      } finally {
+        consumeSelectedSystemEventEntries(sessionKey, others);
+      }
+    },
+  );
+  await vi.waitFor(() => expect(receipts).toHaveLength(3), { timeout: 30_000 });
+  await completion(signal);
+  const prompts = model.mock.calls.map(([params]) => params.prompt);
+  expect(prompts).toEqual([
+    expect.stringContaining(sibling.processId),
+    expect.stringContaining("WAITER_DONE"),
+  ]);
+  expect(prompts[0]).not.toContain(first.processId);
+  await fs.writeFile(siblingRelease, "release");
+  await withinTest(waitForExecScope(sessionKey), signal);
+  await completion(signal);
+});
+
 test("keeps an emoji whole when the quiet-command notice caps its command and output", async ({
   signal,
 }) => {
@@ -882,27 +1368,11 @@ test("keeps an emoji whole when the quiet-command notice caps its command and ou
   await seedOrigin(sessionKey);
   const release = path.join(state.workspaceDir, "release-quiet-surrogate");
   const output = `z${"\u{1F9EA}".repeat(100)}`;
-  const timers = vi.spyOn(globalThis, "setTimeout");
-  let check: () => void;
-  let processId: string;
-  try {
-    processId = runningSession(
-      (
-        await backgroundExec(sessionKey, { agentId: "main" })(
-          "quiet-surrogate",
-          `process.stdout.write(${JSON.stringify(output)}); ${waitForRelease(release)}`,
-        )
-      ).details,
-    ).sessionId;
-    const [handler] = expectDefined(
-      timers.mock.calls.find(([, delay]) => delay === 15 * 60_000),
-      "quiet-output deadline",
-    );
-    check = handler as () => void;
-  } finally {
-    timers.mockRestore();
-  }
-  const session = expectDefined(getSession(processId), "quiet process");
+  const { session, check } = await startQuietCommand(
+    sessionKey,
+    "quiet-surrogate",
+    `process.stdout.write(${JSON.stringify(output)}); ${waitForRelease(release)}`,
+  );
   await vi.waitFor(() => expect(session.tail).toContain("\u{1F9EA}"));
   const wakes = vi.mocked(sessionEvents.enqueueSessionEventForHost);
   const calls = wakes.mock.calls.length;
@@ -1079,6 +1549,480 @@ test.for(["before settlement", "after a later wait"])(
   },
 );
 
+async function startYieldedWait(name: string, commands: string[], signal: AbortSignal) {
+  const key = `agent:main:telegram:direct:${name}`;
+  await seedOrigin(key, undefined, "on");
+  const runId = `${name}-asker`;
+  const identity = { agentId: "main", sessionKey: key, sessionId: key.replaceAll(":", "-"), runId };
+  const release = (command: string) => path.join(state.workspaceDir, `release-${name}-${command}`);
+  await withExecRequestTurn({ identity }, async () => {
+    const exec = createExecTool({
+      config,
+      ...fullGatewayExec,
+      ...identity,
+      scopeKey: key,
+      notifyOnExit: true,
+      allowBackground: true,
+      sessionsYieldAvailabilityRef: { value: true },
+      messageProvider: "telegram",
+      currentChannelId: "telegram:1001",
+    });
+    for (const command of commands) {
+      const result = await exec.execute(command, {
+        command: nodeCommand(waitForRelease(release(command))),
+        yieldMs: 10,
+      });
+      const details = runningSession(result.details);
+      expect(details.followUp).toContain(
+        "If only waiting remains, call sessions_yield with a short acknowledgment now",
+      );
+    }
+    setCurrentExecRequestUnansweredUserReply(true);
+  });
+  const yieldAs = (requesterTurnRunId: string) =>
+    createRequesterYieldCallback({
+      requesterSessionKey: key,
+      requesterAgentId: "main",
+      requesterTurnRunId,
+    })?.();
+  expect(await yieldAs(runId)).toEqual({ execWakeArmed: true });
+  const draft = { push: vi.fn(), retire: vi.fn(), fail: vi.fn() };
+  const sent: Array<string | undefined> = [];
+  const record = (text: string | undefined) => {
+    sent.push(text);
+    return { ok: true, delivered: true };
+  };
+  vi.spyOn(replyRoutes, "routeReply").mockImplementation(async ({ payload }) =>
+    record(payload.text),
+  );
+  const finalRoute = vi
+    .spyOn(replyRoutes, "routePreparedReply")
+    .mockImplementation(async ({ plan }) => record(JSON.stringify(plan)));
+  return {
+    key,
+    runId,
+    draft,
+    sent,
+    finalRoute,
+    yieldAs,
+    rows: () => draft.push.mock.calls.map(([item]) => `${item.title ?? item.name}: ${item.status}`),
+    exit: (command: string) => fs.writeFile(release(command), "release"),
+    settled: () => withinTest(waitForExecScope(key), signal),
+  };
+}
+
+test("one card spans a yielded wait, its siblings and a repeated wait", async ({ signal }) => {
+  const wait = await startYieldedWait("card", ["first", "second"], signal);
+  expect(adoptExecProgressDraft("someone-else", wait.draft)).toBe(false);
+  expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
+  expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(false);
+  expect(wait.rows()).toHaveLength(2);
+  expect(wait.rows().every((row) => row.endsWith(": running"))).toBe(true);
+
+  model.mockImplementationOnce(async (params) => {
+    await admitModelTurn(params);
+    emitAgentEvent({
+      runId: params.runId,
+      stream: "item",
+      data: { itemId: "read-1", kind: "tool", name: "read", phase: "start", status: "running" },
+    });
+    expect(await wait.yieldAs(params.runId)).toEqual({ execWakeArmed: true });
+    return {
+      payloads: [],
+      meta: { durationMs: 1, yielded: true, yieldAcknowledgment: "Still checking the second one." },
+    };
+  });
+  await wait.exit("first");
+  await completion(signal);
+  expect(wait.rows()).toContain("read: running");
+  expect(wait.rows().some((row) => row.endsWith(": completed"))).toBe(true);
+  expect(wait.draft.retire).not.toHaveBeenCalled();
+  expect(wait.sent).toEqual([]);
+
+  const answering = createDeferredCore();
+  const answer = createDeferredCore();
+  model.mockImplementationOnce(async (params) => {
+    await admitModelTurn(params);
+    answering.resolve();
+    await answer.promise;
+    return { payloads: [{ text: "Both finished." }], meta: { durationMs: 1 } };
+  });
+  await wait.exit("second");
+  await withinTest(answering.promise, signal);
+  expect(wait.draft.retire).not.toHaveBeenCalled();
+  answer.resolve();
+  await completion(signal);
+  await wait.settled();
+  await vi.waitFor(() => expect(wait.draft.retire).toHaveBeenCalledOnce(), WAKE_WAIT);
+  expect(wait.sent).toEqual([expect.stringContaining("Both finished.")]);
+});
+
+test("a yielded wait without a live card still sends its acknowledgment", async ({ signal }) => {
+  const wait = await startYieldedWait("no-card", ["first", "second"], signal);
+  model.mockImplementationOnce(async (params) => {
+    await admitModelTurn(params);
+    await wait.yieldAs(params.runId);
+    return {
+      payloads: [],
+      meta: { durationMs: 1, yielded: true, yieldAcknowledgment: "Still checking the second one." },
+    };
+  });
+  await wait.exit("first");
+  await completion(signal);
+  expect(wait.sent).toEqual([expect.stringContaining("Still checking the second one.")]);
+  model.mockImplementationOnce(async (params) => {
+    await admitModelTurn(params);
+    return { payloads: [{ text: "Both finished." }], meta: { durationMs: 1 } };
+  });
+  await wait.exit("second");
+  await completion(signal);
+  expect(wait.sent.at(-1)).toContain("Both finished.");
+  await wait.settled();
+});
+
+test.for([
+  { reason: "rejected", route: { ok: false, delivered: false, error: "chat unavailable" } },
+  { reason: "withheld", route: { ok: true, delivered: false } },
+  { reason: "unconfirmed", route: { ok: true, delivered: false, ambiguous: true } },
+  { reason: "partly withheld", route: { ok: true, delivered: false }, firstDelivered: true },
+])("a live card reports a $reason answer", async (testCase, { signal }) => {
+  const { reason, route, firstDelivered } = testCase;
+  const wait = await startYieldedWait(reason, ["only"], signal);
+  expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
+  wait.finalRoute.mockResolvedValue(route);
+  if (firstDelivered) {
+    wait.finalRoute.mockResolvedValueOnce({ ok: true, delivered: true });
+  }
+  model.mockImplementation(async (params) => {
+    await admitModelTurn(params);
+    await params.onToolResult?.({ text: "Read the log." });
+    return {
+      payloads: [{ text: "Finished." }, { text: "Full report." }],
+      meta: { durationMs: 1, terminalReply: { disposition: "visible", text: "Finished." } },
+    };
+  });
+  await wait.exit("only");
+  await wait.settled();
+  await vi.waitFor(
+    () =>
+      expect(wait.draft.fail.mock.calls).toEqual([
+        [expect.stringContaining("may not have reached you")],
+      ]),
+    WAKE_WAIT,
+  );
+  expect(wait.draft.retire).not.toHaveBeenCalled();
+  expect(wait.sent).toContainEqual(expect.stringContaining("Read the log."));
+});
+
+test.for([
+  { child: "settled", expectsCompletionMessage: false },
+  { child: "running", expectsCompletionMessage: true },
+])("a $child child does not end a command's card", async (params, { signal }) => {
+  const { child, expectsCompletionMessage } = params;
+  const wait = await startYieldedWait(`child-${child}`, ["only"], signal);
+  childOwner.adopt.mockClear();
+  const operation = createReplyOperation({
+    sessionKey: wait.key,
+    sessionId: `session-child-${child}`,
+    resetTriggered: false,
+  });
+  onTestFinished(() => operation.complete());
+  const payload = { text: "Still checking." };
+  await attachWaitingStatusProgressContinuation({
+    payload,
+    runId: wait.runId,
+    acceptedSessionSpawns: [
+      { runId: "child", childSessionKey: "agent:main:subagent:child", expectsCompletionMessage },
+    ],
+    operation,
+  });
+  expect(getReplyPayloadMetadata(payload)?.progressContinuation?.adopt(wait.draft)).toBe(true);
+  expect(childOwner.adopt).toHaveBeenCalledTimes(expectsCompletionMessage ? 1 : 0);
+  expect(wait.draft.push).toHaveBeenCalled();
+  expect(wait.draft.push.mock.contexts.every((receiver) => receiver === wait.draft)).toBe(true);
+  childOwner.adopt.mock.calls[0]?.[1].retire();
+  expect(wait.draft.retire).not.toHaveBeenCalled();
+  await Promise.all(retireExecYieldWake(wait.runId, wait.key, "main"));
+  await wait.exit("only");
+  await wait.settled();
+  expect(wait.draft.retire).toHaveBeenCalledOnce();
+});
+
+test("a message steered into a waiting turn keeps its own acknowledgment", async ({ signal }) => {
+  const wait = await startYieldedWait("steered", ["first", "second"], signal);
+  const operation = createReplyOperation({
+    sessionKey: wait.key,
+    sessionId: "session-steered",
+    resetTriggered: false,
+  });
+  noteReplyOperationSteeredUserInput(operation);
+  const payload = { text: "Got your message." };
+  await attachWaitingStatusProgressContinuation({
+    payload,
+    runId: wait.runId,
+    acceptedSessionSpawns: [
+      {
+        runId: "child",
+        childSessionKey: "agent:main:subagent:child",
+        expectsCompletionMessage: true,
+      },
+    ],
+    operation,
+  });
+  expect(getReplyPayloadMetadata(payload)?.progressContinuation).toBeUndefined();
+  operation.complete();
+
+  expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
+  model.mockImplementationOnce(async (params) => {
+    await admitModelTurn(params);
+    noteReplyOperationSteeredUserInput(expectDefined(params.replyOperation, "wake operation"));
+    await wait.yieldAs(params.runId);
+    return {
+      payloads: [],
+      meta: { durationMs: 1, yielded: true, yieldAcknowledgment: "Got your message." },
+    };
+  });
+  await wait.exit("first");
+  await completion(signal);
+  expect(wait.sent).toEqual([expect.stringContaining("Got your message.")]);
+  expect(wait.draft.retire).not.toHaveBeenCalled();
+  await Promise.all(retireExecYieldWake(wait.runId, wait.key, "main"));
+  await wait.exit("second");
+  await wait.settled();
+});
+
+test.for([
+  { first: "partly withheld", second: "delivered", expects: "result-required", ending: "retire" },
+  { first: "partly withheld", second: "missing", expects: "result-required", ending: "fail" },
+  { first: "delivered", second: "pending", expects: "optional", ending: "fail" },
+] as const)(
+  "a $first answer, then a $second message-tool answer, ends the card with $ending",
+  async ({ first, second, expects, ending }, { signal }) => {
+    const wait = await startYieldedWait(`tool-${second}`, ["first", "second"], signal);
+    expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
+    wait.finalRoute
+      .mockResolvedValueOnce({ ok: true, delivered: true })
+      .mockResolvedValueOnce({ ok: true, delivered: first === "delivered" });
+    model.mockImplementationOnce(async (params) => {
+      await admitModelTurn(params);
+      return {
+        payloads: [{ text: "First finished." }, { text: "First report." }],
+        meta: {
+          durationMs: 1,
+          terminalReply: { disposition: "visible", text: "First finished." },
+        },
+      };
+    });
+    await wait.exit("first");
+    await completion(signal);
+    let expectation: string | undefined;
+    model.mockImplementationOnce(async (params) => {
+      await admitModelTurn(params);
+      expectation = params.terminalReplyExpectation;
+      return {
+        payloads: [],
+        meta: { durationMs: 1 },
+        didSendViaMessagingTool: second !== "missing",
+        sourceReplyDeliveryState: second,
+      };
+    });
+    await wait.exit("second");
+    await wait.settled();
+    await vi.waitFor(() => expect(wait.draft[ending]).toHaveBeenCalledOnce(), WAKE_WAIT);
+    expect(wait.draft[ending === "fail" ? "retire" : "fail"]).not.toHaveBeenCalled();
+    expect(expectation).toBe(expects);
+  },
+);
+
+test("an undelivered update does not reopen an answered request", async ({ signal }) => {
+  const wait = await startYieldedWait("answered", ["first", "second", "third"], signal);
+  wait.finalRoute
+    .mockResolvedValueOnce({ ok: true, delivered: true })
+    .mockResolvedValueOnce({ ok: true, delivered: false });
+  const expectations: Array<string | undefined> = [];
+  model.mockImplementation(async (params) => {
+    await admitModelTurn(params);
+    expectations.push(params.terminalReplyExpectation);
+    return {
+      payloads: [{ text: "Finished." }],
+      meta: { durationMs: 1, terminalReply: { disposition: "visible", text: "Finished." } },
+    };
+  });
+  for (const command of ["first", "second", "third"]) {
+    await wait.exit(command);
+    await completion(signal);
+  }
+  await wait.settled();
+  expect(expectations).toEqual(["result-required", "optional", "optional"]);
+});
+
+test.for([
+  { queued: "while the answer is owed", commands: ["only"], expects: "result-required" },
+  { queued: "behind the answer", commands: ["first", "only"], expects: "optional" },
+])("a quiet notice queued $queued leaves the exit $expects", async (testCase, { signal }) => {
+  const { commands, expects } = testCase;
+  const timers = vi.spyOn(globalThis, "setTimeout");
+  const wait = await startYieldedWait(`quiet-${expects}`, commands, signal);
+  const [check] = expectDefined(
+    timers.mock.calls.findLast(([, delay]) => delay === 15 * 60_000),
+    "quiet-output deadline",
+  );
+  timers.mockRestore();
+  const notice = () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 16 * 60_000);
+    (check as () => void)();
+    clock.mockRestore();
+  };
+  const reply = (text: string) => ({
+    payloads: [{ text }],
+    meta: { durationMs: 1, terminalReply: { disposition: "visible" as const, text } },
+  });
+  if (commands.length > 1) {
+    model.mockImplementationOnce(async (params) => {
+      await admitModelTurn(params);
+      notice();
+      return reply("All passed.");
+    });
+    await wait.exit("first");
+  } else {
+    notice();
+  }
+  const prompts: string[] = [];
+  const expectations: Array<string | undefined> = [];
+  model.mockImplementation(async (params) => {
+    await admitModelTurn(params);
+    prompts.push(params.prompt);
+    expectations.push(params.terminalReplyExpectation);
+    return reply("Still running.");
+  });
+  await vi.waitFor(() => expect(prompts).toHaveLength(1), WAKE_WAIT);
+  await completion(signal);
+  expect(prompts[0]).toContain("Exec still running with no output");
+  await wait.exit("only");
+  await wait.settled();
+  await vi.waitFor(() => expect(expectations).toHaveLength(2), WAKE_WAIT);
+  expect(expectations[1]).toBe(expects);
+});
+
+test("a later silent wake keeps an earlier undelivered result visible", async ({ signal }) => {
+  const wait = await startYieldedWait("sibling", ["only"], signal);
+  expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
+  joinExecWakeProgress(wait.runId, "first-wake")?.leave("failed");
+  joinExecWakeProgress(wait.runId, "second-wake")?.leave();
+  await Promise.all(retireExecYieldWake(wait.runId, wait.key, "main"));
+  expect(wait.draft.fail).toHaveBeenCalledOnce();
+  expect(wait.draft.retire).not.toHaveBeenCalled();
+  await wait.exit("only");
+  await wait.settled();
+});
+
+test("a yielded wait in an archived chat ends its card with the finished command", async ({
+  signal,
+}) => {
+  const wait = await startYieldedWait("archived", ["only"], signal);
+  expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
+  const chat = { agentId: "main", sessionKey: wait.key };
+  await replaceSessionEntry(chat, {
+    ...expectDefined(loadSessionEntry(chat), "waiting chat"),
+    archivedAt: Date.now(),
+  });
+  await wait.exit("only");
+  await wait.settled();
+  await vi.waitFor(() => expect(wait.draft.fail).toHaveBeenCalledOnce(), WAKE_WAIT);
+  expect(wait.rows().map((row) => row.split(": ").at(-1))).toEqual(["running", "completed"]);
+  expect(model).not.toHaveBeenCalled();
+});
+
+test("stopping a yielded wait clears its card without reporting a failure", async ({ signal }) => {
+  const wait = await startYieldedWait("stopped", ["only"], signal);
+  expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
+  await Promise.all(retireExecYieldWake(wait.runId, wait.key, "main"));
+  expect(wait.rows().map((row) => row.split(": ").at(-1))).toEqual(["running", "wait ended"]);
+  expect(wait.draft.retire).toHaveBeenCalledOnce();
+  expect(wait.draft.fail).not.toHaveBeenCalled();
+  expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(false);
+  await wait.exit("only");
+  await wait.settled();
+  expect(model).not.toHaveBeenCalled();
+});
+
+test("tells a visible child whose parent awaits its result to yield instead of ending the turn", async ({
+  signal,
+}) => {
+  const sessionKey = "agent:main:dashboard:visible-waiter";
+  await replaceSessionEntry(
+    { agentId: "main", sessionKey },
+    {
+      sessionId: "visible-waiter",
+      lifecycleRevision: "original",
+      updatedAt: Date.now(),
+      sessionStartedAt: Date.now(),
+      permissionMode: "full",
+      spawnedBy: "agent:main:main",
+      spawnDepth: 1,
+      createdVia: "spawn",
+    },
+  );
+  const exec = backgroundExec(sessionKey, {
+    agentId: "main",
+    runId: "visible-run",
+    sessionsYieldAvailabilityRef: { value: true },
+  });
+  onTestFinished(() => {
+    subagentRuns.delete("visible-run");
+  });
+  const setRun = (parentWaits: boolean) =>
+    subagentRuns.set(
+      "visible-run",
+      createSubagentRunRecord({
+        runId: "visible-run",
+        childSessionKey: sessionKey,
+        childAgentId: "main",
+        expectsCompletionMessage: true,
+        ...(parentWaits ? {} : { startedAt: 1, endedAt: 2 }),
+      }),
+    );
+  const processTool = createProcessTool({ scopeKey: sessionKey });
+  const pollText = async (sessionId: string) => {
+    const result = await processTool.execute("visible-poll", { action: "poll", sessionId });
+    return result.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+  };
+  for (const parentWaits of [false, true]) {
+    setRun(parentWaits);
+    const release = path.join(state.workspaceDir, `release-visible-${parentWaits}`);
+    try {
+      const started = runningSession(
+        (await exec(`visible-${parentWaits}`, waitForRelease(release))).details,
+      );
+      expect(started.followUp).toContain("Its exit wakes this conversation with the result");
+      if (parentWaits) {
+        expect(started.followUp).toContain(
+          "Your parent receives this turn's reply as your final result, so if only waiting remains, call sessions_yield now",
+        );
+        expect(started.followUp).not.toContain("end this turn");
+        const awaited = listYieldAwaitableExecs({ agentId: "main", sessionKey });
+        expect(awaited.map((session) => session.id)).toEqual([started.sessionId]);
+        expect(await pollText(started.sessionId)).toContain(
+          "call sessions_yield instead of polling",
+        );
+        setRun(false);
+        const laterPoll = await pollText(started.sessionId);
+        expect(laterPoll).toContain(
+          "If only waiting remains, call sessions_yield with a short acknowledgment",
+        );
+        expect(laterPoll).not.toContain("Your parent receives");
+      } else {
+        expect(started.followUp).toContain(
+          "If only waiting remains, call sessions_yield with a short acknowledgment now",
+        );
+      }
+    } finally {
+      await fs.writeFile(release, "release");
+      await withinTest(waitForExecScope(sessionKey), signal);
+    }
+  }
+});
+
 test("resumes a yielded cron run in place with the exit instead of a session event", async ({
   signal,
 }) => {
@@ -1189,8 +2133,12 @@ test.for(["completed", "retry", "revoked", "missing"] as const)(
     await seedOrigin(sessionKey);
     const revoked = new AbortController();
     let references = 1;
+    const guest = ensureProfileForEmail("original-guest@example.test");
+    const gateway = createContext();
+    gateway.getRuntimeConfig = () => config;
+    gateway.resolveGatewayContext = () => gateway;
     const authority = createTestOperatorAuthority({
-      profileId: "original-guest",
+      profileId: guest.id,
       scopes: ["operator.write"],
       signal: revoked.signal,
       retain() {
@@ -1267,12 +2215,16 @@ test.for(["completed", "retry", "revoked", "missing"] as const)(
       return { payloads: [{ text: "NO_REPLY" }], meta: { durationMs: 1 } };
     });
     try {
-      const started = await withGatewayToolCallerIdentity(
-        { agentId: "main", sessionKey, operatorAuthority: original },
+      const started = await withPluginRuntimeGatewayContextResolver(
+        () => gateway,
         () =>
-          backgroundExec(sessionKey, { agentId: "main" })(
-            "guest-command",
-            'process.stdout.write("GUEST_COMMAND_DONE")',
+          withGatewayToolCallerIdentity(
+            { agentId: "main", sessionKey, operatorAuthority: original },
+            () =>
+              backgroundExec(sessionKey, { agentId: "main" })(
+                "guest-command",
+                'process.stdout.write("GUEST_COMMAND_DONE")',
+              ),
           ),
       );
       runningSession(started.details);

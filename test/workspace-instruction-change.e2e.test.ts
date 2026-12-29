@@ -9,7 +9,6 @@ import {
   buildFakeProvider,
   latestInput,
   readWireRequest,
-  toolNames,
   writeReply,
   type FakeTransport,
   type WireRequest,
@@ -58,7 +57,6 @@ it.each<FakeTransport>(["anthropic-messages", "openai-responses"])(
         requests.push(wire);
         writeReply(api, response, { text: `ok ${requests.length}` }, ++ordinal, {
           inputTokens: Math.ceil(body.length / 4),
-          listed: toolNames(wire.tools),
           ...(typeof json.model === "string" ? { model: json.model } : {}),
         });
       });

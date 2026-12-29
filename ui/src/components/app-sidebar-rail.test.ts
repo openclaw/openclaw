@@ -4,7 +4,6 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
-import { normalizeSidebarEntries } from "../app-navigation.ts";
 import { isRouteId, locationForRoute, routePageSpec, type RouteId } from "../app-route-paths.ts";
 import { selectShellRouteState } from "../app/app-host-route-state.ts";
 import type { ApplicationContext } from "../app/context.ts";
@@ -14,6 +13,7 @@ import {
   childSessionListQuery,
 } from "../lib/sessions/child-session-data.ts";
 import * as toast from "../lib/toast.ts";
+import { normalizeSidebarEntries } from "../sidebar-entries.ts";
 import { createFrameClock } from "../test-helpers/animation-frame-clock.ts";
 import {
   createContext,
@@ -131,7 +131,7 @@ async function seed(sidebar: Sidebar, rows: Parameters<Sidebar["pinnedSessions"]
   await sidebar.updateComplete;
 }
 function cachedPin(key: string, label = "Saved title") {
-  return restoreSnapshotSession({ key, label, pinned: true, isChild: false, children: [] }, "");
+  return restoreSnapshotSession({ key, label, pinned: true, isChild: false, children: [] });
 }
 async function pinLookup(key = "agent:other:unloaded", fallback = false) {
   const base = await fixture();
@@ -385,6 +385,33 @@ describe("personal navigation rail", () => {
     expect(
       rail(sidebar, "session-rail:agent:main:mine")!.querySelector(".session-glyph__ring"),
     ).toBeNull();
+  });
+
+  it("marks a shortcut unread only once nothing is due to wake its agent", async () => {
+    const key = "agent:main:mine";
+    const { sidebar, publish } = await fixture({ sidebarEntries: [`session-rail:${key}`] });
+    for (const [yieldWaitReasons, labels] of [
+      [["background-command"], ["Waiting for a background command"]],
+      [["children"], ["Waiting for subagents"]],
+      [["message"], ["Waiting for a message", "Unread"]],
+      [undefined, ["Unread"]],
+    ] as const) {
+      publish(
+        {
+          status: "done",
+          unread: true,
+          hasActiveRun: false,
+          yieldWaitReasons: yieldWaitReasons && [...yieldWaitReasons],
+        },
+        key,
+      );
+      await sidebar.updateComplete;
+      expect(
+        [...rail(sidebar, `session-rail:${key}`)!.querySelectorAll('[role="img"]')].map((element) =>
+          element.getAttribute("aria-label"),
+        ),
+      ).toEqual(labels);
+    }
   });
 
   it("supports native page drop, direct pin reordering, and context-menu unpin with unloaded refs retained", async () => {
@@ -1007,6 +1034,45 @@ describe("personal navigation rail", () => {
       expect(sessions.patch).not.toHaveBeenCalled();
     },
   );
+
+  it("rejects nesting in either direction for visible cron rows", async () => {
+    const { sidebar, gateway, sessions, result, dom } = await fixture({ sessionsShowCron: true });
+    gateway.publish({
+      hello: gatewayHelloForMethods(["sessions.list", "sessions.patch"], ["operator.admin"]),
+    });
+    const cron = "agent:main:cron:daily",
+      first = "agent:main:dashboard:first",
+      second = "agent:main:dashboard:second";
+    sessions.publishList({
+      agentId: "main",
+      result: {
+        ...result,
+        sessions: [first, second, cron].map((key) =>
+          Object.assign({}, result.sessions[1]!, {
+            key,
+            sessionId: key,
+            sharingRole: "owner" as const,
+          }),
+        ),
+      },
+    });
+    await sidebar.updateComplete;
+    const row = (key: string) => dom.query(`.sidebar-recent-session[data-session-key="${key}"]`)!;
+    const over = (from: string, to: string) => {
+      const transfer = createDataTransferStub();
+      drag(row(from), "dragstart", transfer);
+      const allowed = drag(row(to), "dragover", transfer).defaultPrevented;
+      if (!allowed) {
+        drag(row(to), "drop", transfer);
+      }
+      drag(row(from), "dragend", transfer);
+      return allowed;
+    };
+    expect(over(first, second)).toBe(true);
+    expect(over(first, cron)).toBe(false);
+    expect(over(cron, first)).toBe(false);
+    expect(sessions.patch).not.toHaveBeenCalled();
+  });
 
   it("reorders a descriptor-only personal pin without requiring a loaded roster row", async () => {
     const { sidebar, gateway, sessions, result, key, pending, read, dom } =

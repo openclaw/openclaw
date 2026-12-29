@@ -549,7 +549,7 @@ it("uses the result row's Gateway receipt for stripped statuses, not completion 
     })),
   ]);
   const { tool } = historyFixture({ ...page });
-  const expectedStatuses = ["blocked", "approval-pending", undefined, undefined, "failed"];
+  const expectedStatuses = ["blocked", "approval-pending", "running", undefined, "failed"];
   expect((await readHistory(tool, { view: "exec" })).messages).toEqual(
     ids.map((id, index) => ({
       command: id,
@@ -698,4 +698,41 @@ it("recalls shell calls and optionally joins their results by ID, not by proximi
     expect(JSON.stringify(page)).not.toContain("not-for-recall");
   }
   expect(requests.filter((r) => r.method === "chat.history")).toHaveLength(2);
+});
+
+it("stops an activity search at what the model receives and continues from its cursor", async () => {
+  const commands = Array.from({ length: 24 }, (_, index) => `${index}:${"x".repeat(3_000)}`);
+  const { tool } = historyFixture(
+    (request) => {
+      const { limit, cursor } = request.params as { limit: number; cursor?: string };
+      const end = cursor
+        ? commands.findIndex((_, index) => edge(String(index)).olderCursor === cursor)
+        : commands.length;
+      const start = Math.max(0, end - limit);
+      return {
+        messages: commands.slice(start, end).map((command, index) => ({
+          role: "assistant",
+          content: [call(String(start + index), "exec", { command })],
+          __openclaw: { id: String(start + index) },
+        })),
+        hasMore: start > 0,
+        ...(start > 0 ? { olderCursor: edge(String(start)).olderCursor } : {}),
+      };
+    },
+    { modelContextWindowTokens: 128_000 },
+  );
+  const seen: unknown[] = [];
+  let cursor: unknown;
+  let reads = 0;
+  do {
+    const page = await readHistory(tool, {
+      view: "exec",
+      matchLimit: 256,
+      ...(cursor ? { cursor } : {}),
+    });
+    expect(JSON.stringify(page).length).toBeLessThanOrEqual(32_000);
+    seen.unshift(...(page.messages as { command: string }[]).map(({ command }) => command));
+    cursor = page.olderCursor;
+  } while (cursor && ++reads < commands.length);
+  expect(seen).toEqual(commands);
 });

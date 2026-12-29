@@ -1,0 +1,30 @@
+title: Google AI Ultra OAuth refresh and text turn
+scenario:
+  id: google-ai-ultra-oauth
+  surface: model-provider
+  coverage:
+    primary:
+      - agent-runtime.auth-setup-provider-auth
+  objective: Refresh the selected Google AI Ultra OAuth profile and complete a text turn using that same profile.
+  successCriteria:
+    - The selected Google AI Ultra OAuth profile refreshes through the real Google runtime.
+    - The same profile completes an Interactions text turn without API-key or profile fallback.
+    - Evidence identifies the mode and retains no credentials or provider text.
+  codeRefs:
+    - extensions/google/plan-oauth.ts
+    - extensions/qa-lab/src/test-support/google-ultra/google-plan-fixture.ts
+    - extensions/qa-lab/src/test-support/google-ultra/google-ultra.ts
+    - test/e2e/qa-lab/runtime/google-ai-ultra-oauth.ts
+  execution:
+    kind: script
+    explicitOnly: live-frontier
+    timeoutMs: 180000
+    path: test/e2e/qa-lab/runtime/google-ai-ultra-oauth.ts
+    summary: The beta QA profile uses the Crabline Telegram adapter and a separate synthetic Google Plan fixture. Live-frontier requires an explicitly admitted same-host Google AI Ultra profile.
+    args:
+      - --artifact-base
+      - ${outputDir}
+      - --provider-mode
+      - ${providerMode}
+      - --primary-model
+      - ${primaryModel}

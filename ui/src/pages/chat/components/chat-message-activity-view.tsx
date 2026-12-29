@@ -1,6 +1,6 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { JSX } from "@solidjs/web";
-import { createMemo, For, Show } from "solid-js";
+import { createMemo, For, onSettled, Show } from "solid-js";
 import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display-call.js";
 import { fnv1aUtf16 } from "../../../../../src/shared/fnv1a.js";
 import { Icon } from "../../../components/solid/icon.tsx";
@@ -48,6 +48,7 @@ import type {
   ActivityOperationGroup,
 } from "./chat-message-bubble-options.ts";
 import type { NativeMessageGroupOptions } from "./chat-message-group-options.ts";
+import { ChatStatusNote } from "./chat-status-note.tsx";
 import { syncToolDisclosureOverflow } from "./chat-tool-card-chrome.tsx";
 import { createToolOperationCopy } from "./chat-tool-operation-copy-loader.ts";
 import { ToolReviewOutcome } from "./chat-tool-outcome-summary.solid.tsx";
@@ -91,7 +92,9 @@ function prepareActivityGroup(
   const visibleActivity = [...source.visibleActivity]
     .filter((item) => !item.hideFromChannelProgress && !item.suppressChannelProgress)
     .toSorted((left, right) => data.activityOrder.get(left)! - data.activityOrder.get(right)!);
-  const rawFallback = cardGroups.length > 0 && !visibleActivity.some((item) => !item.compaction);
+  const rawFallback =
+    cardGroups.length > 0 &&
+    !visibleActivity.some((item) => !item.compaction && item.kind !== "status");
   const activityKeys = rawFallback ? new Map(data.activityKeys) : data.activityKeys;
   const currentActivity = [
     ...new Map(
@@ -173,7 +176,10 @@ function prepareActivityGroup(
     }
   }
   const continuingExecutions = new Set<string>();
-  if (activeGroup && !visibleActivity.some((item) => item.status === "running")) {
+  if (
+    activeGroup &&
+    !visibleActivity.some((item) => item.kind !== "status" && item.status === "running")
+  ) {
     for (const group of cardGroups) {
       if (
         !group.executionCards?.some(
@@ -240,8 +246,13 @@ function prepareActivityGroup(
   const stepInput =
     stepCall && resolveToolCallInput(stepCall.name, asNullableRecord(stepCall.args));
   const visibleCalls = new Set(visibleActivity.map((item) => item.toolCallId ?? item.itemId));
+  const statusOnly =
+    cardGroups.length === 0 &&
+    visibleActivity.length > 0 &&
+    visibleActivity.every((item) => item.kind === "status");
   const soleStep =
     (visibleActivity.length === 1 && visibleActivity[0]?.compaction && entries.length === 0) ||
+    statusOnly ||
     (!activeGroup &&
       !headline &&
       !reviewOutcome &&
@@ -283,6 +294,7 @@ function prepareActivityGroup(
     activeGroup,
     nestedOnly: cardGroups.length > 0 && cardGroups.every(({ card }) => card.parentToolCallId),
     soleStep,
+    statusOnly,
   };
 }
 
@@ -304,7 +316,7 @@ function ActivityGroupBody(props: {
   let disclosureContent: HTMLSpanElement | undefined;
   const syncOverflow = (event: Event) => syncToolDisclosureOverflow(event, disclosureContent);
   const state = () => props.state;
-  const soleStep = () => state().soleStep && !props.options.bubbleMode;
+  const soleStep = () => state().soleStep && (state().statusOnly || !props.options.bubbleMode);
   const exposed = () => soleStep() || props.inline;
   const compact = () => Boolean(props.options.bubbleMode);
   const liveBubble = () =>
@@ -487,10 +499,15 @@ function ActivityOperationSegments(props: ActivityGroupContentProps & { data: Ac
                             <Show
                               when={activity().compaction}
                               fallback={
-                                <PreparedActivityRow
-                                  activity={activity()}
-                                  options={props.options}
-                                />
+                                <Show
+                                  when={activity().kind !== "status"}
+                                  fallback={<ChatStatusNote item={activity()} />}
+                                >
+                                  <PreparedActivityRow
+                                    activity={activity()}
+                                    options={props.options}
+                                  />
+                                </Show>
                               }
                             >
                               {(compaction) => <ChatCompactionActivity item={compaction()} />}
@@ -555,6 +572,7 @@ function ActivityOperationSegments(props: ActivityGroupContentProps & { data: Ac
 }
 
 export function ActivityGroupContent(props: ActivityGroupContentProps) {
+  onSettled(() => () => props.options.pluginToolIcons?.retire?.());
   const data = createMemo(() => collectRenderableActivityGroup(props.groups, props.options));
   const body = () => <ActivityOperationSegments {...props} data={data()!} />;
 

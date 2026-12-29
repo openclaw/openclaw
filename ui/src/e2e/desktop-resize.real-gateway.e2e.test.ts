@@ -130,7 +130,7 @@ async function resizeWindow(page: Page, width: number, height: number) {
 async function captureDesktopSockets(page: Page) {
   await page.addInitScript(() => {
     localStorage.setItem(
-      "openclaw:control-ui:community-invite:v2",
+      "openclaw:control-ui:community-invite:v3",
       JSON.stringify({ dismissedAtMs: 1770000000000 }),
     );
     const sockets: WebSocket[] = [];
@@ -457,6 +457,14 @@ suite.define(() => {
             ["06-landscape", 900, 500],
           ] as const) {
             await observer.setViewportSize({ width, height });
+            // The desktop document is capped by the shell's next-frame visual viewport update.
+            // Do not freeze the previous height as the guest and framebuffer target.
+            await observer.waitForFunction(
+              (requestedHeight) =>
+                document.documentElement.style.getPropertyValue("--shell-viewport-height") ===
+                `${requestedHeight}px`,
+              height,
+            );
             await verifyMatch(stage, observerCanvas);
           }
           const colorCount = await sampledFramebufferColors(observerCanvas);

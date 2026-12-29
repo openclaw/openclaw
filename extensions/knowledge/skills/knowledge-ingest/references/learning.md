@@ -41,24 +41,48 @@ The prompt names which conversations (active only, or active and archived) and
 how far back to start (today, the last 30 or 90 days, or any time, in the
 owner's time zone).
 
-1. **Checkpoint.** Look up `Knowledge scribe checkpoint · Learn from conversations`
-   with `knowledge_lookup`. If found, read its body with `knowledge_record`; if
-   missing, start with no cursors. Each entry records the session key and the
+1. **Checkpoint.** For scheduled batches, the planner reads checkpoints and
+   returns the relevant cursors. Go to step 2. Otherwise look up
+   `Knowledge scribe checkpoint · Learn from conversations`
+   with `knowledge_lookup`. The planner also reads numbered `· Part N` notes.
+   Use its `previousCursors` across all parts. Each entry records the session key and the
    time of the last learned message. New rows also carry the observed list
    activity and publication request ID. Existing Markdown entries keep their
    progress. If an entry is ambiguous, verify its original time and normalize
    only that entry before continuing.
 2. **List.** `sessions_list` with `agentId` from Runtime, `archived: false` for
-   active only or `"all"` to include archived, and `excludeSubagents: true`. Follow
+   active only or `"all"` to include archived, and `excludeSubagents: true`.
+   Omit `activeOnly`: it filters for runs in progress, not unarchived chats.
+   Include idle conversations and completed cron sessions in the time window.
+   List across channels without `relationship`, `ownerId`, or `creatorId`:
+   an authorized chat need not be linked to the dashboard profile. If `visibility.mode`
+   is `self` or `tree`, report that limit with the final counts. Follow
    `nextOffset` and keep only rows whose `agentId` matches this agent and whose
-   activity is inside the prompt's window. Exclude this run, sessions whose
-   `displayName` or `label` starts with `Scribe · `. For each page, send all eligible keys
+   activity is inside the prompt's window (for scheduled `from today on` runs,
+   unfinished conversations from yesterday stay eligible across midnight). Exclude this run, sessions whose
+   `displayName` or `label` starts with `Scribe · `.
+   When `batchInventory: true` is returned, the run collects the eligible
+   rows. Follow `nextOffset` to the end. Call `knowledge_plan_conversations`
+   with `sources: []` after the last page. Finish every returned `pending`
+   conversation. If skipped or incomplete chats left slots free and `remaining`
+   is positive, plan again with `sources: []` to fill those slots until the
+   target is reached or no candidates remain. Retry clipped pages as below
+   before refilling. Count `unavailable` rows as incomplete; they lack valid
+   listing metadata. Use the last `remaining` and `unavailable` counts. Include `N remaining`
+   in the final status line, using the exact decimal count without separators.
+   Report `Scribe status: on` with learned and remaining counts when the batch
+   succeeds. Never checkpoint deferred rows.
+   When the list returns session rows instead, send every page’s eligible keys
    and their listed `updatedAt` to `knowledge_plan_conversations` as `sources`
    (`sessionKey`, `updatedAt`). An empty inventory is an empty plan. Only keys
    it returns as `pending` need work. A `covered` entry is already learned;
    count zero new writes for it and continue. A later plan cannot cancel earlier work.
 3. **Learn.** Use `sessions_history` only for pending keys from this run's
-   in-scope list. Learn only from messages newer than the corresponding checkpoint.
+   in-scope list. Learn only from messages newer than the corresponding checkpoint,
+   except when `previousCursors` includes `partialBefore` or `coveredFrom`: in
+   those resumed or widened runs, learn from all returned unread messages (both
+   newer arrivals and older unread pages at or before `partialBefore` /
+   `coveredFrom`).
    A checkpoint is a cursor, not a source list: ignore old entries that do not
    match a listed key, including entries for other agents. Leave those entries
    and existing claims unchanged for the owner to review.
@@ -78,11 +102,12 @@ owner's time zone).
    Discard the incomplete attempt and consume the replacement page and its
    continuation. The 80 KiB result budget still applies: an oversized placeholder
    or still-clipped message is not recovered by reducing the count again.
-   If that retry remains incomplete, leave the source's checkpoint unchanged,
-   count it as incomplete, and continue with the next pending source. Do not
-   publish lessons or a checkpoint for any part of that incomplete window, even
-   if newer messages are readable. Do not retry it again in this run. This is
-   not a failed step, but it is not a learned or missing conversation either.
+   After that targeted `limit: 1`, `maxChars: 64000` retry at the affected offset
+   still returns an oversized placeholder or clipped text, continue paging the
+   remaining offsets for that conversation so normal messages can be learned and
+   the checkpoint can advance with a recorded truncation note. If an offset fails
+   without that retry, leave the source's checkpoint unchanged, count it as
+   incomplete, and continue with the next pending source.
    If this key's entry in `previousCursors` has `recoverBoundary: true` and the
    complete read returns only the message at its saved `through` timestamp,
    call `knowledge_finish_conversation` with that `sessionKey`, the same `through`
@@ -90,10 +115,15 @@ owner's time zone).
    learn from that message again. Go directly to step 5. The cursor alone
    is not enough: an empty history is still a skip.
    Make required corrections and subject-page updates only after the entire new
-   window is readable. Never advance past a gap or unresolved write.
+   window is readable (aside from single-message offsets already retried at
+   `limit: 1`, `maxChars: 64000`). Never advance past an unretried gap or
+   unresolved write.
 4. **Publish the window.** Call `knowledge_finish_conversation` with the exact
    listed `sessionKey`, `through` (the last processed message timestamp in
-   milliseconds, not the session activity time), and `lessons`. Each lesson
+   milliseconds, not the session activity time), and `lessons`. A complete walk
+   that advanced past an exhausted `limit: 1`, `maxChars: 64000` offset still
+   calls `knowledge_finish_conversation` so readable messages publish and the
+   checkpoint records the truncation count. Each lesson
    has its exact supporting `excerpt`, claim `kind` and `text`; include its
    subject and dates when known. No new lessons after reading means an empty
    array. Never call it for an unread or missing source. A source whose complete
@@ -103,9 +133,22 @@ owner's time zone).
    operation publishes the new claims and this window's checkpoint in the same
    batch. It supplies the mutation UUID. Inspect and recover an uncertain
    receipt before moving on.
+   For a long multi-page history that cannot finish in one run, after reading
+   contiguous pages from `offset: 0` with `contentTruncated: false` while
+   `hasMore: true`, pass `partial: true` to `knowledge_finish_conversation` with
+   the newest read `through` timestamp and the lessons from those pages. The
+   checkpoint records partial progress so the next run resumes older messages
+   and any newer arrivals without re-reading the saved segment. When resuming a
+   `partialBefore` or widening a `coveredFrom` entry from `previousCursors`,
+   pass `through` equal to the greater of the saved `previousCursors` `through`
+   and the newest read message timestamp (never lower than the saved `through`);
+   if a complete read of the remaining pages leaves zero visible messages after
+   filtering, still call `knowledge_finish_conversation` with that saved
+   `through` and `lessons: []` to settle the checkpoint.
 5. A published receipt has a `checkpoint` item and one `lesson…` item per new
    claim. An `alreadyPublished` result returns the original receipt for the
-   window. Its items count as zero new writes in this run. Continue with the next window or the
+   window. Count none of its original items again. A separate `checkpointReceipt`
+   records one new checkpoint write, not new lessons. Continue with the next window or the
    next listed source. Only report success after every pending key has either
    a published checkpoint covering the messages read, a genuine missing
    history response, or a complete empty history counted as skipped. If
@@ -117,10 +160,7 @@ owner's time zone).
 
 ### Learn from Memory
 
-The prompt names the Memory files to read: `MEMORY.md`, daily notes
-(`memory/YYYY-MM-DD.md`), and the Dreaming diary (`DREAMS.md`), all in the
-agent workspace. Daily notes also include `memory/YYYY-MM-DD-slug.md` files
-saved by `/new` or `/reset`.
+The tool lists the selected Memory files from the agent’s configured memory folders, including daily and reset notes. Search can be off. Use the returned paths rather than assuming a filename or folder.
 
 Start from the selected sources on every run, including after a restart. A
 completed path with the same hash is already covered. Leave all originals intact.
@@ -131,10 +171,29 @@ completed path with the same hash is already covered. Leave all originals intact
    If the workspace cannot be listed here, use `ls` and supply the selected
    paths in `files` in batches of up to 100. A sandbox can supply observed hashes.
 2. Read each pending file through its final page with `read`, following each
-   continuation. A daily note’s filename dates the note only.
-   Keep dates stated in the text at their original precision. When a date
-   matches the filename, quote it with the claim it describes. Omit unstated
-   dates. If a date is unresolved, reread the file before completing it.
+   continuation. A daily note’s filename dates the note and anchors relative
+   expressions in its text, not undated facts. Resolve relative dates against
+   that source date, never the import date, and preserve their precision.
+   For each resolved field, include `sourceRelativeDates` on its item, keyed
+   by that field (`occurred_at`, `due_at`, `valid_from`, or `expires_at`), with
+   the verbatim supporting phrase as `quote` and its exact relative
+   `expression`. Quote only the relevant event, not surrounding calendar dates
+   or other events. This applies in any source language. Only `occurred_at`
+   supports year/month precision. A commitment’s `due_at` needs a calendar day
+   or offset timestamp. Put resolved month/year-only deadlines in the claim
+   text and retain the original excerpt. Omit `due_at` and
+   `sourceRelativeDates.due_at`; do not invent a day or move the deadline to
+   `occurred_at`. Do not invent a time or time zone. `valid_from` and
+   `expires_at` still require source-supported UTC timestamps; omit them if
+   only a day is known.
+   Explicit event dates take precedence:
+   remembering an older event today does not date that event today.
+   When an explicit date matches the filename, quote it with the claim it
+   describes. Omit unstated dates, not supported relative dates. If a date is
+   unresolved, reread the file before completing it and retain the original
+   claim wording and supporting passage when correcting its date evidence.
+   Invalid relative evidence saves nothing from that call. Correct it and
+   resubmit the whole batch, not only the affected claim.
 3. Finish one source at a time. Call `knowledge_memory_import_progress` with
    `operation: "complete"`, the returned `file: {path, sha256}`, the final page’s
    `readReceipt`, and `result: {excerpt, items}`. Quote a verbatim passage from
@@ -144,8 +203,7 @@ completed path with the same hash is already covered. Leave all originals intact
    for earlier batches and `"complete"` for the last. If a hash is unavailable,
    `"save"` retains the facts without a checkpoint. Only for a source that
    contains no durable facts, complete with `result: {noDurableFacts: "reason"}`.
-4. For `DREAMS.md`, save only grounded inferences with `knowledge_create_claim`,
-   and cite the diary entry. A legacy file-only import that exposes `knowledge_remember`
+4. A legacy file-only import that exposes `knowledge_remember`
    can save a file excerpt in one call. Set
    `attribution` to an object with the workspace `filePath` and its inclusive `start_line` and
    `end_line`. For previously retained files, use `evidence.source` as `source`

@@ -10,10 +10,10 @@
     "test/test-home-context.mts": "3bbf81b074da5622d7659d5079807f3d40b0d00715ee5cb25e8b3f65dc4f9ec7",
     "test/test-home-policy.mts": "38332a0c75ca5045ce7ab8b7a03075c138e0aad0ddf7275fef1e134cb138f460",
     "test/vitest/credential-env-name.ts": "86ceb309e7fb4835315aaf532bb75801b9f006a7b028b78ef050bb7f9ea70385",
-    "test/vitest/vitest.node-base.ts": "0cd496b7514fccdb5bcdcb9a04eb8a78551d7ca10c2d0fee6dad88e95e21fea2",
+    "test/vitest/vitest.node-base.ts": "873155c45c2d7fd4e7035725abeaa73cf70a78cba130dc991d78923cfd91a812",
     "test/vitest/vitest.shared.config.ts": "af6319d093970b3d862210a5c0b427e238d282c6258cd4a28d122091b4d1265e",
     "test/vitest/vitest.timeouts.ts": "82465558c77ce00d1e892a4ba06be6df5d4e449eecffb5383d1c45ce8ad7d073",
-    "test/vitest/vitest.unit-fast.config.ts": "e6603c190b5a8dcbfca9945d1782d88a34375a6901f5d55d207e3fecc12c85c3",
+    "test/vitest/vitest.unit-fast.config.ts": "eeb98cf7ae83b1825ad823e397d83116c850bc3bbe78df0e02557692d9399ea4",
     "tsconfig.json": "cc8276888a14d7c92c647f0d4ad8a922bd31fb0864bc50fda3240b4df6ff4c95"
   },
   "tests": {
@@ -84,7 +84,7 @@
     "src/daemon/launchd-label.test.ts": "057764b9f2893bc20cd7866e9b4dbece54f507ab6723837619555c3e79e97600",
     "src/daemon/runtime-format.test.ts": "3726a4a1c964067e7573868b9ab7bba6ad91a76091c277069f4dadfce347b358",
     "src/daemon/systemd-time-span.test.ts": "ed99c5ae67c9f5723cb943f5db295df435cbd4a410ce9a8487f2a103feb07545",
-    "src/hooks/policy.test.ts": "e1ff669fdfa5a6cfde168cbd2096b6453b7e344b5e5d8daa5bf7481ded958cdc",
+    "src/hooks/policy.test.ts": "861180fe5f9bcfef6a85d3bb3e8a4b4f320ccb05a9ef870782807d1031d39c39",
     "src/infra/approval-display-paths.test.ts": "89232645cfd17d65c56459055302095a96e97c63b81d089f0ae97d4fb8f2645d",
     "src/infra/approval-errors.test.ts": "e35de1447fb17daea181c0061e612070b5bd4f35751f26de9a75a3cc69f3b950",
     "src/infra/approval-resolution-ref.test.ts": "33cb9b7bf1c6ca3134ebdd20201bd9e030ca8dc1d79569ec6bac6080978dfd21",

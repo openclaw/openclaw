@@ -1,4 +1,5 @@
 import {
+  execFileSync,
   spawn,
   spawnSync,
   type ChildProcess,
@@ -974,6 +975,7 @@ function expectIdleSourceMirror(
   const { key, id } = expectMirrorDirectories(syncRoot, repository, allocation);
   expect(lstatSync(source).isDirectory()).toBe(true);
   const receipt = readJson(path.join(allocation, "staging.json"));
+  expect(receipt.hold, "source mirror retained for unverified work").toBeUndefined();
   expect(receipt).toMatchObject({
     version: 2,
     id,
@@ -984,7 +986,6 @@ function expectIdleSourceMirror(
     state: users === "none" ? "prepared" : "preserved",
     mirror: { key, idle: true },
   });
-  expect(receipt.hold).toBeUndefined();
   expect(receipt.manifest).toBe(
     createHash("sha256")
       .update(readFileSync(path.join(allocation, "manifest.json")))
@@ -1121,7 +1122,11 @@ if (entry === ${JSON.stringify(implementationPath)}) {
     const child = spawn(command, args, options);
     if (${checkoutMissing} && args?.[0]?.endsWith("crabbox-staging-writer-owner.js")) {
       child.on("message", (message) => {
-        if (message !== "ready") setImmediate(() => fs.writeFileSync(${JSON.stringify(nativeExitPath)}, JSON.stringify(message)));
+        if (message !== "ready") setImmediate(() => {
+          const temporary = ${JSON.stringify(nativeExitPath)} + "." + process.pid;
+          fs.writeFileSync(temporary, JSON.stringify(message));
+          fs.renameSync(temporary, ${JSON.stringify(nativeExitPath)});
+        });
       });
     }
     if (${receiptFailure} && args?.[0]?.endsWith("crabbox-staging-writer-owner.js")) {
@@ -2839,9 +2844,13 @@ describe("scripts/crabbox-wrapper", () => {
     expect(invocations.filter(([command]) => command === "whoami")).toEqual([]);
   });
 
-  it.each([["--id", "tbx_unused", "--no-sync"]])(
-    "rejects unsupported Testbox sync flags before delegation: %j",
-    (...flags) => {
+  it.each([
+    { flags: ["--id", "tbx_unused", "--no-sync"], unsupported: "--no-sync" },
+    { flags: ["--stop-after", "never"], unsupported: "--stop-after" },
+    { flags: ["--stop-after=always"], unsupported: "--stop-after" },
+  ])(
+    "rejects unsupported Testbox run options before staging or delegation: $flags",
+    ({ flags, unsupported }) => {
       const invocationLog = makeInvocationLog();
       const result = runDefaultWrapper(["run", ...flags, "--", "echo ok"], {
         configJson: { provider: "blacksmith-testbox" },
@@ -2849,8 +2858,17 @@ describe("scripts/crabbox-wrapper", () => {
       });
 
       expect(result).toMatchObject({ status: 2, stdout: "" });
-      expect(result.stderr).toContain("provider=blacksmith-testbox does not support --no-sync");
-      expect(readInvocations(invocationLog).filter(([command]) => command === "run")).toEqual([]);
+      expect(result.stderr).toContain(
+        `provider=blacksmith-testbox does not support ${unsupported}`,
+      );
+      expect(result.stderr).not.toContain("syncing from temporary full checkout");
+      expect(
+        readInvocations(invocationLog).filter(
+          (args) =>
+            ["sync-plan", "run", "warmup"].includes(args[0] ?? "") &&
+            !(args.length === 2 && args[0] === "run" && args[1] === "--help"),
+        ),
+      ).toEqual([]);
     },
   );
 
@@ -2941,6 +2959,26 @@ describe("scripts/crabbox-wrapper", () => {
       } else {
         expect(output.args.at(-1)).toContain("echo --no-sync");
       }
+    },
+  );
+
+  it.each([
+    { provider: "aws", flags: ["--stop-after=always"], command: ["echo", "ok"] },
+    { provider: "blacksmith-testbox", flags: [], command: ["echo", "--stop-after=always"] },
+    { provider: "blacksmith-testbox", flags: ["--label", "--stop-after"], command: ["echo", "ok"] },
+    {
+      provider: "blacksmith-testbox",
+      flags: ["--stop-after=never", "--stop-after="],
+      command: ["echo", "ok"],
+    },
+  ])(
+    "preserves supported --stop-after usage: $provider $flags $command",
+    ({ provider, flags, command }) => {
+      const { output, remoteCommand } = runSuccessfulDefaultWrapper(
+        runArgs(provider, ...flags, "--", ...command),
+      );
+      expect(output.args.filter((arg) => flags.includes(arg))).toEqual(flags);
+      expect(remoteCommand).toContain(command.join(" "));
     },
   );
 
@@ -4100,7 +4138,7 @@ console.error = function (...args) {
       name: "bootstraps Bun for AWS macOS script-stdin bun shebangs",
       input: ["#!/usr/bin/env bun", "console.log(Bun.version);"].join("\n"),
       includes: [
-        "bun_version=1.4.4",
+        "bun_version=1.5.0",
         'npm install --global --prefix "$bun_root" --fetch-timeout=120000 --fetch-retries=2 --fetch-retry-mintimeout=2000 --fetch-retry-maxtimeout=15000 "bun@${bun_version}"',
         "bun --version >&2 || return 1",
       ],
@@ -4978,12 +5016,28 @@ process.on("exit", () => {
       const fakeBin = makeFakeCrabbox(defaultProviderHelp);
       const home = path.join(root, "home");
       const nodeExecPath = resolveTestNodeExecPath();
+      const executableDirs = [fakeBin, path.dirname(nodeExecPath), process.env.PATH ?? ""];
+      if (scenario === "native-git-lifetime") {
+        const systemGit = execFileSync("/bin/sh", ["-c", "command -v git"], {
+          encoding: "utf8",
+        }).trim();
+        mkdirSync(home, { recursive: true });
+        writeFileSync(path.join(home, ".gitconfig"), '[filter "unrelated"]\n\tclean = cat\n');
+        const gitBin = path.join(root, "git-bin");
+        mkdirSync(gitBin);
+        executableDirs.unshift(gitBin);
+        // The native preparation probe intentionally clears Git environment overrides.
+        writeShellCommand(
+          path.join(gitBin, "git"),
+          `export GIT_CONFIG_NOSYSTEM=1\nexport GIT_CONFIG_GLOBAL=/dev/null\nexec ${shellQuote(systemGit)} "$@"`,
+        );
+      }
       const env = {
         ...sourceFixtureEnv(home, path.join(root, "sync")),
         TMPDIR: root,
         TMP: root,
         TEMP: root,
-        PATH: [fakeBin, path.dirname(nodeExecPath), process.env.PATH ?? ""].join(path.delimiter),
+        PATH: executableDirs.join(path.delimiter),
         GIT_OPTIONAL_LOCKS: "0",
         OPENCLAW_FAKE_CRABBOX_COPY_CHANGED_GATE_BUNDLE_TO: capturedBundle,
         OPENCLAW_FAKE_CRABBOX_NATIVE_SYNC_CAPTURE:
@@ -5490,6 +5544,27 @@ require('node:module').syncBuiltinESMExports();`,
         return;
       }
       if (scenario === "native-git-lifetime") {
+        const filterCanary = path.join(root, "receiver-filter-called");
+        const configSelector = path.join(root, "receiver-config-selector");
+        writeFileSync(configSelector, "");
+        const template = path.join(root, "receiver-template");
+        mkdirSync(path.join(template, "info"), { recursive: true });
+        writeFileSync(
+          path.join(template, "config"),
+          Buffer.from('[remote "\xe9"]\nurl = https://example.invalid/unrelated\n', "latin1"),
+        );
+        writeFileSync(path.join(template, "info", "attributes"), "owner.txt -diff\n");
+        const filterEnv = {
+          GIT_CONFIG_COUNT: "4",
+          GIT_CONFIG_KEY_2: "filter.receiver-probe.clean",
+          GIT_CONFIG_VALUE_2: `touch ${shellQuote(filterCanary)}; cat`,
+          GIT_CONFIG_KEY_3: "filter.receiver-probe.required",
+          GIT_CONFIG_VALUE_3: "true",
+          GIT_TEMPLATE_DIR: template,
+          GIT_CONFIG: configSelector,
+          RECEIVER_FILTER_CANARY: filterCanary,
+        };
+        const sourceAttributes = readFileSync(path.join(producer, ".gitattributes"), "utf8");
         const receiver = path.join(root, "native-reused");
         git(root, ["clone", "-q", `file://${origin}`, receiver]);
         const nativeGit = path.join(receiver, ".git");
@@ -5501,13 +5576,28 @@ require('node:module').syncBuiltinESMExports();`,
         const payload = [
           'const {execFileSync}=require("node:child_process");',
           'const fs=require("node:fs");',
+          'const assert=require("node:assert/strict");',
+          'if(process.env.RECEIVER_FILTER_CANARY)assert.equal(fs.existsSync(process.env.RECEIVER_FILTER_CANARY),false,"refresh must not run filters");',
+          'if(process.env.RECEIVER_FILTER_CANARY)assert.equal(fs.readFileSync(".git/info/attributes","utf8"),"owner.txt -diff\\n");',
           'const git=(args)=>execFileSync("git",args,{encoding:"utf8"}).trim();',
+          'assert.match(git(["check-attr","filter","--","owner.txt"]),/^owner\\.txt: filter:(?: (?:receiver-probe|with=equals))?$/);',
+          'for(const file of ["owner.txt","unchanged.bin"]){',
+          'const cached=git(["ls-files","--debug","--",file]);',
+          'assert.match(cached,/mtime: [1-9][0-9]*:/,"source index mtime: "+file);',
+          'assert.equal(Number(/size: ([0-9]+)/.exec(cached)?.[1]),fs.lstatSync(file).size,"source index size: "+file);',
+          "}",
           'const status=git(["status","--porcelain","--untracked-files=all"]);',
           'fs.writeFileSync("payload-untracked.txt","probe\\n");',
           'let untracked;try{untracked=git(["status","--porcelain","--untracked-files=all"]);}finally{fs.unlinkSync("payload-untracked.txt");}',
           'console.log(JSON.stringify({head:git(["rev-parse","HEAD"]),parent:git(["rev-parse","HEAD^"]),owner:fs.readFileSync("owner.txt","utf8"),args:process.argv.slice(1),status,untracked}));',
         ].join("");
         for (const mode of ["direct", "shell", "script", "stdin"] as const) {
+          const driver =
+            mode === "direct" ? "" : mode === "shell" ? "with=equals" : "receiver-probe";
+          writeFileSync(
+            path.join(producer, ".gitattributes"),
+            sourceAttributes + `owner.txt filter=${driver}\nunchanged.bin filter=${driver}\n`,
+          );
           writeFileSync(path.join(producer, "owner.txt"), mode + " source\n");
           chmodSync(path.join(producer, "mode.sh"), mode === "direct" ? 0o755 : 0o644);
           if (mode === "shell") {
@@ -5532,7 +5622,15 @@ require('node:module').syncBuiltinESMExports();`,
           if (mode === "script" || mode === "stdin") {
             expect(sent.remoteArgs).toEqual(command);
           }
-          const imported = receive("native-reused", sent, { remoteArgs: sent.remoteArgs });
+          rmSync(filterCanary, { force: true });
+          const imported = receive("native-reused", sent, {
+            remoteArgs: sent.remoteArgs,
+            extraEnv: {
+              ...filterEnv,
+              GIT_CONFIG_KEY_2: `filter.${driver}.clean`,
+              GIT_CONFIG_KEY_3: `filter.${driver}.required`,
+            },
+          });
           expect(imported.result.status, failureDetail(imported.result)).toBe(0);
           expect(imported.result.stdout, mode + "\n" + failureDetail(imported.result)).toMatch(
             /^\{/u,
@@ -5550,6 +5648,18 @@ require('node:module').syncBuiltinESMExports();`,
             mode === "direct" ? 0o100 : 0,
           );
           expect(existsSync(path.join(receiver, "deleted.txt"))).toBe(mode === "direct");
+          if (mode === "stdin") {
+            writeFileSync(
+              path.join(template, "config"),
+              Buffer.from('[filter "\xe9"]\nclean = cat\n', "latin1"),
+            );
+            const rejected = receive("native-reused", sent, {
+              remoteArgs: sent.remoteArgs,
+              extraEnv: { ...filterEnv, LC_ALL: "en_US.UTF-8" },
+            });
+            expect(rejected.result.status, failureDetail(rejected.result)).toBe(2);
+            expect(rejected.result.stderr).toContain("unsupported non-UTF-8 Git filter metadata");
+          }
           expect(
             lstatSync(nativeGit).ino,
             "native transport Git owner must survive source payloads",
@@ -6686,6 +6796,7 @@ require('node:module').syncBuiltinESMExports();`,
           nearRef: "fatal: couldn't find remote reference PRIVATE_SENTINEL\n",
         };
         const fetchFailures = [
+          ["index-refresh", "permission-denied", "EACCES"],
           ["base-fetch", "no-space", "ENOSPC"],
           ["capsule-fetch", "permission-denied", "EACCES"],
           ["base-fetch", "permission-denied", "EPERM"],
@@ -6710,7 +6821,10 @@ const original = cp.spawnSync;
 const fault = ${JSON.stringify({ phase, code, errno, signal, stderr })};
 cp.spawnSync = (command, args, options) => {
   const fetchIndex = args.indexOf("fetch");
-  if (command !== "git" || fetchIndex < 0 || args.slice(fetchIndex + 1).some(arg => arg.endsWith(":refs/remotes/origin/main")) !== (fault.phase === "base-fetch"))
+  const matches = fault.phase === "index-refresh"
+    ? args.includes("update-index") && args.includes("--refresh")
+    : fetchIndex >= 0 && args.slice(fetchIndex + 1).some(arg => arg.endsWith(":refs/remotes/origin/main")) === (fault.phase === "base-fetch");
+  if (command !== "git" || !matches)
     return original(command, args, options);
   return { status: fault.code || fault.signal ? null : 128, signal: fault.signal ?? null,
     stdout: Buffer.alloc(0), stderr: Buffer.from(fault.stderr ?? "PRIVATE_SENTINEL\\n"),
@@ -6744,7 +6858,9 @@ cp.spawnSync = (command, args, options) => {
           expect(existsSync(argvPath)).toBe(false);
           expect(git(rejected.receiver, ["rev-parse", "HEAD"])).toBe(base);
           expect(readFileSync(path.join(rejected.receiver, ".git", "index"))).toEqual(priorIndex);
-          expectFileText(rejected.receiver, "owner.txt", "native stale bytes\n");
+          if (phase !== "index-refresh") {
+            expectFileText(rejected.receiver, "owner.txt", "native stale bytes\n");
+          }
           expect(
             readdirSync(rejected.receiver).filter((file) => file.startsWith(".openclaw-source-")),
           ).toEqual([]);

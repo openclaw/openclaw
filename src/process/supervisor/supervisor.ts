@@ -23,7 +23,7 @@ import {
   appendSupervisorCapturedOutput,
   DEFAULT_MAX_CAPTURED_OUTPUT_CHARS,
 } from "./supervisor-captured-output.js";
-import { waitForExecRootCompletion } from "./supervisor-completion.js";
+import { createExecRootCompletion } from "./supervisor-completion.js";
 import {
   recordScopeCleanupFailure,
   releaseRuns,
@@ -191,12 +191,12 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       return settleConstructionResult(owner.terminationReason);
     }
 
-    if (input.mode !== "anchored-shell" && input.argv.length === 0) {
+    if ((input.mode === "child" || input.mode === "pty") && input.argv.length === 0) {
       throw new Error("spawn argv cannot be empty");
     }
     const resolvedArgs = input.mode === "child" ? input.resolveArgs?.() : undefined;
     const argv =
-      input.mode === "anchored-shell"
+      input.mode === "anchored-shell" || input.mode === "adapter"
         ? []
         : resolvedArgs
           ? [...input.argv, ...resolvedArgs]
@@ -271,6 +271,7 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       const durationMs = resolveOptionalIntegerOption(asPositiveFiniteNumber(value), { min: 1 });
       let deadlineMs: number | null = null;
       let timer: ReturnType<typeof setProcessTimeout> | undefined;
+      let cleared = false;
       const schedule = (remainingMs: number, deadline: number) => {
         const cappedIntervalMs = resolveTimerTimeoutMs(remainingMs, 1);
         timer = setProcessTimeout(() => {
@@ -290,27 +291,39 @@ export function createProcessSupervisor(): ProcessSupervisor & {
           return deadlineMs;
         },
         reset: () => {
-          if (!durationMs || resultSettled) {
+          if (!durationMs || cleared) {
             return;
           }
           timer?.clear();
           deadlineMs = performance.now() + durationMs;
           schedule(durationMs, deadlineMs);
         },
-        clear: () => timer?.clear(),
+        clear: () => {
+          cleared = true;
+          timer?.clear();
+        },
       };
     };
     const overallDeadline = createDeadline("overall-timeout", input.timeoutMs);
     const outputDeadline = createDeadline("no-output-timeout", input.noOutputTimeoutMs);
+    const clearDeadlines = () => {
+      overallDeadline.clear();
+      outputDeadline.clear();
+    };
+    const rootCompletion = createExecRootCompletion(
+      input,
+      () => forcedReason !== null,
+      clearDeadlines,
+    );
     const touchOutput = () => {
+      rootCompletion.onOutput();
       lastOutputAtMs = Date.now();
       outputDeadline.reset();
     };
     const settleResult = (adapter?: SpawnProcessAdapter) => {
       resultSettled = true;
       outputCompletion.resolve();
-      overallDeadline.clear();
-      outputDeadline.clear();
+      clearDeadlines();
       detachOutput();
       if (cleanupSettled) {
         adapter?.dispose();
@@ -342,45 +355,49 @@ export function createProcessSupervisor(): ProcessSupervisor & {
         },
       };
       const startupPromise =
-        input.mode === "pty"
-          ? createPtyAdapter({
-              ...construction,
-              shell: expectDefined(argv[0], "spawn executable"),
-              args: argv.slice(1),
-            }).then((adapter) => ({ adapter, ready: Promise.resolve() }))
-          : input.mode === "anchored-shell"
-            ? createChildAdapter({
+        input.mode === "adapter"
+          ? input
+              .start(constructionAbort.signal)
+              .then((adapter) => ({ adapter, ready: Promise.resolve() }))
+          : input.mode === "pty"
+            ? createPtyAdapter({
                 ...construction,
-                anchoredShellCommand: input.command,
-              })
-            : createChildAdapter({
-                ...construction,
-                ownProcessTree: (requireProcessTree || hostExec) && !external ? true : undefined,
-                ...(releaseOnRootExit ? { releaseOnRootExit: true as const } : {}),
-                retainNativeCustody:
-                  requireProcessTree && !releaseOnRootExit && !external ? true : undefined,
-                argv,
-                argv0: input.argv0,
-                exactEnv: input.exactEnv,
-                sandboxTransport:
-                  external && input.executionIntent === "agent-tool" ? true : undefined,
-                windowsVerbatimArguments: input.windowsVerbatimArguments,
-                input: input.input,
-                prepareInput: input.prepareInput,
-                ...(input.onInputSubmitted && {
-                  onPendingLaunch: (mayHaveStarted) => {
-                    pendingLaunch = mayHaveStarted;
-                  },
-                  onInputSubmitted: () => {
-                    pendingLaunch = undefined;
-                    if (!resultSettled) {
-                      input.onInputSubmitted?.();
-                    }
-                  },
-                }),
-                stdinMode: input.stdinMode,
-                secretInput: input.secretInput,
-              });
+                shell: expectDefined(argv[0], "spawn executable"),
+                args: argv.slice(1),
+              }).then((adapter) => ({ adapter, ready: Promise.resolve() }))
+            : input.mode === "anchored-shell"
+              ? createChildAdapter({
+                  ...construction,
+                  anchoredShellCommand: input.command,
+                })
+              : createChildAdapter({
+                  ...construction,
+                  ownProcessTree: (requireProcessTree || hostExec) && !external ? true : undefined,
+                  ...(releaseOnRootExit ? { releaseOnRootExit: true as const } : {}),
+                  retainNativeCustody:
+                    requireProcessTree && !releaseOnRootExit && !external ? true : undefined,
+                  argv,
+                  argv0: input.argv0,
+                  exactEnv: input.exactEnv,
+                  sandboxTransport:
+                    external && input.executionIntent === "agent-tool" ? true : undefined,
+                  windowsVerbatimArguments: input.windowsVerbatimArguments,
+                  input: input.input,
+                  prepareInput: input.prepareInput,
+                  ...(input.onInputSubmitted && {
+                    onPendingLaunch: (mayHaveStarted) => {
+                      pendingLaunch = mayHaveStarted;
+                    },
+                    onInputSubmitted: () => {
+                      pendingLaunch = undefined;
+                      if (!resultSettled) {
+                        input.onInputSubmitted?.();
+                      }
+                    },
+                  }),
+                  stdinMode: input.stdinMode,
+                  secretInput: input.secretInput,
+                });
       const nativeExtinctionPromise = startupPromise
         .then(
           async ({ adapter: started, ready }) => {
@@ -574,7 +591,7 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       }
 
       const waitPromise = (async (): Promise<RunExit> => {
-        const result = await waitForExecRootCompletion(input, adapter, () => forcedReason !== null);
+        const result = await rootCompletion.wait(adapter);
         const terminalReason = forcedReason;
         settleResult(adapter);
 
@@ -620,6 +637,15 @@ export function createProcessSupervisor(): ProcessSupervisor & {
           },
           get lastOutputAtMs() {
             return lastOutputAtMs;
+          },
+          escalateCancellation() {
+            if (external || !forceKillTimer || cleanupSettled) {
+              return false;
+            }
+            adapter.kill("SIGKILL");
+            clearTimeout(forceKillTimer);
+            forceKillTimer = null;
+            return true;
           },
         }),
         runId,

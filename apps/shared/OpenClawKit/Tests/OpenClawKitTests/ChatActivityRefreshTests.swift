@@ -1,5 +1,7 @@
 import Foundation
+import Observation
 import OpenClawKit
+import Synchronization
 import Testing
 @testable import OpenClawChatUI
 
@@ -94,6 +96,65 @@ struct ChatActivityRefreshTests {
             hasActiveRun: true,
             startedAt: 260)))
         checkRoster()
+    }
+
+    @MainActor @Test func `events that change nothing do not notify activity readers`() async {
+        let parent = "agent:main:main"
+        let child = OpenClawChatSessionEntry(
+            key: "agent:main:subagent:one",
+            updatedAt: 100,
+            sessionId: "one",
+            parentSessionKey: parent,
+            status: "running",
+            subagentRunState: "active",
+            startedAt: 50)
+        let model = OpenClawChatViewModel(sessionKey: parent, transport: TestChatTransport(
+            historyResponses: [],
+            listSessionsHook: { _ in
+                .init(ts: 1, path: nil, count: 1, defaults: nil, sessions: [child])
+            }))
+        defer { model.detachTransport() }
+        model.sessionId = "run-1"
+        await model.fetchSessions(limit: 50)
+        #expect(model.activityChildren.rows.keys.contains(child.key))
+
+        func send(_ seq: Int, _ stream: String, _ data: [String: AnyCodable]) {
+            model.handleTransportEvent(.agent(OpenClawAgentEventPayload(
+                runId: "run-1", seq: seq, stream: stream, ts: 1000 + seq, data: data)))
+        }
+        func edit(_ phase: String, _ extra: [String: AnyCodable]) -> [String: AnyCodable] {
+            extra.merging([
+                "phase": AnyCodable(phase),
+                "name": AnyCodable("apply_patch"),
+                "toolCallId": AnyCodable("tool-1"),
+            ]) { _, new in new }
+        }
+        func diff(added: Int) -> [String: AnyCodable] {
+            ["diff": AnyCodable(["added": AnyCodable(added), "removed": AnyCodable(4)])]
+        }
+        send(1, "tool", edit("start", ["args": AnyCodable(["patch": "*** Begin Patch"])]))
+        send(2, "tool", edit("input_delta", diff(added: 12)))
+        #expect(model.turnToolCallsById["tool-1"]?.diffStat == ChatToolDiffStat(added: 12, removed: 4))
+
+        let children = Mutex(0)
+        let calls = Mutex(0)
+        withObservationTracking {
+            _ = model.activityChildren
+        } onChange: { children.withLock { $0 += 1 } }
+        withObservationTracking {
+            _ = model.turnToolCallsById
+        } onChange: { calls.withLock { $0 += 1 } }
+        await model.fetchSessions(limit: 50)
+        #expect(children.withLock { $0 } == 0)
+        send(3, "tool", edit("input_delta", diff(added: 12)))
+        #expect(calls.withLock { $0 } == 0)
+        send(4, "item", [
+            "kind": AnyCodable("answer_candidate"), "phase": AnyCodable("update"),
+            "itemId": AnyCodable("answer"), "title": AnyCodable("Answer"),
+        ])
+        #expect(calls.withLock { $0 } == 0)
+        send(5, "tool", edit("input_delta", diff(added: 13)))
+        #expect(calls.withLock { $0 } == 1)
     }
 
     @Test func `a separate turn does not settle a paused delegation`() {

@@ -788,7 +788,7 @@ export function createEngineEventLoadScenarios(
   inventory = 1_000,
   interactionsOnly = false,
 ): EngineScenario[] {
-  return ([-1, 0, 5, 20, 100, "pageup", "end"] as const).map((entry) => {
+  return ([-1, 0, 2, 3, 5, 20, 100, "pageup", "end"] as const).map((entry) => {
     const pageUpProof = entry === "pageup";
     const endProof = entry === "end";
     const count = pageUpProof || endProof ? 0 : entry;
@@ -1092,8 +1092,6 @@ export function createEngineEventLoadScenarios(
                               return {
                                 index: row.dataset.index,
                                 key: row.dataset.virtualRowKey,
-                                prepared: row.dataset.preparedRow,
-                                preparing: row.dataset.preparingRow,
                                 streaming: row.dataset.streamingRow,
                                 top: rect.top,
                                 bottom: rect.bottom,

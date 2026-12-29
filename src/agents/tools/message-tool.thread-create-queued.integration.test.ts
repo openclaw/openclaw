@@ -281,18 +281,6 @@ it.each(["unchanged", "deleted", "edited", "unadopted"] as const)(
             const copies = posts.filter(
               (post) => !post.deleted && post.channelId === answerChannelId && post.text === answer,
             );
-            console.log(
-              "THREAD_CREATE_QUEUE_PROOF " +
-                JSON.stringify({
-                  scenario,
-                  answerChannelId,
-                  initialDelivery: result.details,
-                  sentTexts: ctx.state.messagingToolSentTexts,
-                  sentTargets: ctx.state.messagingToolSentTargets,
-                  queuedFinalCount: finals.length,
-                  acceptedThreadCopies: copies,
-                }),
-            );
             expect(copies).toHaveLength(1);
           } finally {
             endRoute();

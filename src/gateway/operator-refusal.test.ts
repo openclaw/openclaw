@@ -24,7 +24,7 @@ const SENTENCES = {
   "owner-only":
     "OpenClaw did not start this request. It needs the Gateway owner's authority, and this turn does not run with it. Ask the Gateway owner to do it.",
   "session-owner-required":
-    "OpenClaw did not start this request. Only a trusted agent can do that when its owner asks directly. If both conditions apply, omit the user field entirely, even if it is empty. Ask for a child session using normal delegation rules in all other cases.",
+    "OpenClaw did not start this request. The trusted agent cannot act for the Gateway owner on this request. Ask the Gateway owner to start a non-sandboxed turn with the trusted agent. Omit the user field.",
   "channel-unverified":
     "OpenClaw did not start this request. This channel cannot confirm who you are. Use Control UI, Discord or Telegram for this. If you are not the Gateway owner, ask an admin to link your channel account to your Gateway profile first.",
   "agent-not-in-role":
@@ -59,20 +59,34 @@ const SENTENCES = {
     "OpenClaw did not start this request. The sign-in used to make this copy is no longer valid. Choose Clone from the menu to run a new copy with your permissions.",
   "automation-script-source-unsupported":
     "OpenClaw did not start this request. This script runs outside a chat and cannot use the restricted environment your session requires. Use a conversation automation that supports these restrictions instead.",
+  "automation-gateway-secret-changed":
+    "OpenClaw did not start this request. OpenClaw's sign-in token or password changed, which stops automations approved before then. Its owner needs to sign in with the new one, then turn this automation on again.",
   "automation-channel-settings":
     "OpenClaw did not start this request. An agent created this automation in a conversation, so it cannot change channel settings. Ask the Gateway owner to create it in the Control UI or with the openclaw CLI.",
   "automation-command-admin-only":
     "OpenClaw did not start this request. Changing command or on-exit automations needs a Control UI administrator or the configured channel owner. Ask one of them in chat, or use the Automations page.",
+  "automation-host-command-admin-only":
+    "OpenClaw did not start this request. Running, enabling, or changing a host command requires administrator access. Ask an administrator with operator.admin to perform this action.",
+  "automation-shared-owner-required":
+    "OpenClaw did not start this request. Only the OpenClaw ID owner signed in as Shared owner with administrator access can take ownership this way. Select an available personal profile instead.",
+  "automation-shared-acceptance-required":
+    "OpenClaw did not start this request. Only the OpenClaw ID owner signed in as Shared owner with administrator access can accept this offer. Ask that administrator to open this automation and accept the transfer.",
   "automation-agent-admin-only":
     "OpenClaw did not start this request. Only a Control UI administrator or the configured channel owner can assign an automation to another agent. Ask one of them in chat, or use the Automations page.",
   "automation-create-agent-scope":
     "OpenClaw did not start this request. This chat can only create automations for the agent you’re talking to. Create it on the Automations page and choose the other agent. [Learn more](https://docs.openclaw.ai/automation/cron-jobs/troubleshooting#creating-an-automation-for-another-agent).",
+  "automation-turn-limited":
+    "OpenClaw did not start this request. This turn has limited access to automations. If you can normally do this in this chat, ask again when the chat is idle. Otherwise, use the Automations page if you have access.",
   "automation-account-missing":
     "OpenClaw did not start this request. Its pinned inference account no longer exists. Pick another account with `openclaw automations edit <jobId> --model <provider/model>@<account>`, or remove the pin with `--model <provider/model>`.",
+  "automation-channel-and-gateway":
+    'OpenClaw did not start this request. This automation has no recorded creator channel. Chat access alone can\'t renew its original Gateway authorization. To run under the channel account, pause the original on the Automations page. Then recreate it in the original chat with the same tools and toolsAllowMode set to "exact".',
   "automation-owner-unrecorded":
     "OpenClaw did not start this request. The automation's human owner is not recorded. Run openclaw doctor --fix, or ask an administrator to select an owner on the Automations page.",
   "automation-edit-chat-unrecorded":
     "OpenClaw did not start this request. This automation isn’t linked to a chat for editing. To change its instructions or tools, open it on the Automations page and choose Edit. You can still pause, resume, reschedule or remove it here, or create a new automation in this chat. [Learn more](https://docs.openclaw.ai/automation/cron-jobs/troubleshooting#editing-an-automation-from-chat).",
+  "automation-owner-account-run":
+    "OpenClaw did not start this request. This automation runs on its owner's personal account. Ask its owner or an administrator to run it.",
   "automation-owner-catalog-unavailable":
     "OpenClaw did not start this request. The automation's human owner could not be checked because the profile catalog is not ready. Retry when the Gateway is ready.",
   "automation-owner-removed":

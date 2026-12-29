@@ -109,8 +109,6 @@ const migratedBundledPluginSessionAccessorFiles = new Set([
   "extensions/discord/src/monitor/native-command-model-picker-ui.ts",
   "extensions/discord/src/monitor/thread-session-close.ts",
   "extensions/feishu/src/reasoning-preview.ts",
-  "extensions/memory-core/src/dreaming-phases.ts",
-  "extensions/memory-core/src/dreaming-narrative.ts",
   "extensions/mattermost/src/mattermost/model-picker.ts",
   "extensions/matrix/src/matrix/monitor/handler.ts",
   "extensions/matrix/src/session-route.ts",
@@ -212,7 +210,6 @@ const migratedMemoryHostSessionCorpusFiles = new Set([
 const memoryHostSessionCorpusFunctionNames = new Set([
   "listSessionTranscriptCorpusEntriesForAgentSync",
   "listSessionTranscriptCorpusEntriesForAgent",
-  "loadDreamingNarrativeTranscriptPathSetForAgent",
   "loadSessionTranscriptClassificationForAgent",
   "listSessionFilesForAgent",
 ]);

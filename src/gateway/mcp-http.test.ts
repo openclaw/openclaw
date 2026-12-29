@@ -142,6 +142,7 @@ import { getSubagentRunByRunId } from "../agents/subagents/registry/subagent-reg
 import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
 import {
   activateMcpLoopbackClientGrantCapture,
+  bindMcpLoopbackClientGrantAdmission,
   deactivateMcpLoopbackClientGrantCapture,
   mintAttachGrant,
   mintMcpLoopbackClientGrant,
@@ -1091,8 +1092,8 @@ describe("mcp loopback server", () => {
     expect(first.context).not.toHaveProperty("toolPolicyConfig");
   });
 
-  it("keeps prepared auth stores isolated between CLI grants", async () => {
-    await startLoopbackServerForTest();
+  it("keeps prepared auth stores and skill settings isolated between CLI grants", async () => {
+    const { runtime } = await startLoopbackServerForTest();
     const firstStore: AuthProfileStore = {
       version: 1,
       profiles: {
@@ -1105,13 +1106,29 @@ describe("mcp loopback server", () => {
         "xai:second": { type: "token", provider: "xai", token: "second-token" },
       },
     };
+    const firstRun = await activeAdmission("run-auth-/agents/first");
     const firstGrant = await createCliGrant("run-auth-/agents/first", {
+      admittedRunContext: firstRun,
       captureKey: "capture-first",
       toolAuth: { agentDir: "/agents/first", store: firstStore },
     });
+    bindMcpLoopbackClientGrantAdmission({
+      token: firstGrant.token,
+      runtimeOwnerToken: runtime.ownerToken,
+      admittedRunContext: firstRun,
+      skillEnv: { SKILL_FIXTURE_KEY: "first-account" },
+    });
+    const secondRun = await activeAdmission("run-auth-/agents/second");
     const secondGrant = await createCliGrant("run-auth-/agents/second", {
+      admittedRunContext: secondRun,
       captureKey: "capture-second",
       toolAuth: { agentDir: "/agents/second", store: secondStore },
+    });
+    bindMcpLoopbackClientGrantAdmission({
+      token: secondGrant.token,
+      runtimeOwnerToken: runtime.ownerToken,
+      admittedRunContext: secondRun,
+      skillEnv: { SKILL_FIXTURE_KEY: "second-account" },
     });
     expect((await sendLoopbackToolsList(firstGrant.scope)).status).toBe(200);
     expect((await sendLoopbackToolsList(secondGrant.scope)).status).toBe(200);
@@ -1119,10 +1136,12 @@ describe("mcp loopback server", () => {
     expect(getScopedToolsCall(0)).toMatchObject({
       agentDir: "/agents/first",
       authProfileStore: firstStore,
+      skillEnv: { SKILL_FIXTURE_KEY: "first-account" },
     });
     expect(getScopedToolsCall(1)).toMatchObject({
       agentDir: "/agents/second",
       authProfileStore: secondStore,
+      skillEnv: { SKILL_FIXTURE_KEY: "second-account" },
     });
   });
 

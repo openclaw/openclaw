@@ -288,6 +288,42 @@ describe("transcript input order", () => {
     }
   });
 
+  it("does not attach an unresolved session correction to a later turn", () => {
+    const restored = {
+      ...queuedInput("Change", 1, "waiting-reconnect"),
+      queueMode: "steer" as const,
+      displayTargetRunId: null,
+      waitingForInjection: true as const,
+    };
+    const sending = { ...restored, sendState: "sending" as const };
+    buildCachedChatItems(createInput({ runActive: true, runId: null, queue: [sending] }));
+    for (const item of [
+      sending,
+      { ...sending },
+      restored,
+      { ...restored, sendState: "sending" as const, sendAttempts: 2 },
+    ]) {
+      const items = buildCachedChatItems(
+        createInput({
+          runActive: true,
+          runWorking: true,
+          runId: "later",
+          messages: [
+            nativeMessage("user", "New request", 3, { seq: 3, idempotencyKey: "later:user" }),
+          ],
+          queue: [item],
+        }),
+      );
+      const correction = items.findLast((row) => row.kind === "group" && row.role === "user");
+      expect(correction?.kind).toBe("group");
+      if (correction?.kind === "group") {
+        const message = correction.messages[0]?.message;
+        expect(message).toMatchObject({ __openclaw: { awaitingInjection: true } });
+        expect(causalBoundary.steerTargetRunId(message)).toBeUndefined();
+      }
+    }
+  });
+
   it("keeps a late prompt before a correction seen before acknowledgment", () => {
     const input = createInput({
       messages: [],
@@ -556,6 +592,92 @@ describe("transcript input order", () => {
       ]);
     },
   );
+
+  it.each([undefined, "steer"] as const)(
+    "places a submitted correction before the next turn (mode %s)",
+    (queueMode) => {
+      const runId = "active";
+      const original = nativeMessage("user", "Original", 1, {
+        idempotencyKey: `${runId}:user`,
+        seq: 1,
+      });
+      const next = nativeMessage("user", "Next turn", 3, { idempotencyKey: "next:user", seq: 4 });
+      const correction = {
+        ...queuedInput("Correction", 2, "sending"),
+        queueMode,
+        displayTargetRunId: runId,
+        waitingForInjection: true as const,
+      };
+      const props = createInput({
+        messages: [original, next],
+        runId,
+        runActive: true,
+        runWorking: true,
+        stream: "Reviewing",
+        streamStartedAt: 1,
+        queue: [correction],
+      });
+      const order = () =>
+        buildCachedChatItems({ ...props }).flatMap((item) =>
+          item.kind === "group"
+            ? item.messages.map(({ message }) => extractTextCached(message))
+            : [item.kind],
+        );
+      expect(order()).toEqual([
+        "Original",
+        "stream",
+        "Correction",
+        "reading-indicator",
+        "Next turn",
+      ]);
+      props.queue = [];
+      props.stream = null;
+      props.messages = [
+        original,
+        nativeMessage("assistant", "Reviewing", 1, { runId, seq: 2 }),
+        nativeMessage("user", correction.text, 2, {
+          idempotencyKey: `${correction.sendRunId}:user`,
+          seq: 3,
+          steerTargetRunId: runId,
+        }),
+        next,
+      ];
+      expect(order()).toEqual([
+        "Original",
+        "Reviewing",
+        "Correction",
+        "reading-indicator",
+        "Next turn",
+      ]);
+    },
+  );
+
+  it("keeps live text above a correction and the progress row below it until delivery", () => {
+    const runId = "active";
+    const original = nativeMessage("user", "Original", 1, {
+      idempotencyKey: `${runId}:user`,
+      seq: 1,
+    });
+    const correction = acceptedInput("Correction", 2);
+    correction.steerNow = { status: "blocked", tools: ["exec"] };
+    const props = createInput({
+      messages: [original],
+      runId,
+      runWorking: true,
+      stream: "Reviewing",
+      streamStartedAt: 1,
+      pendingInputs: [correction, acceptedInput("Next turn", 3)],
+    });
+    const order = () =>
+      buildCachedChatItems({ ...props }).flatMap((item) =>
+        item.kind === "group"
+          ? item.messages.map(({ message }) => extractTextCached(message))
+          : [item.kind],
+      );
+    expect(order()).toEqual(["Original", "stream", "Correction", "reading-indicator", "Next turn"]);
+    props.stream = null;
+    expect(order()).toEqual(["Original", "Correction", "reading-indicator", "Next turn"]);
+  });
 
   it("keeps an accepted steer before younger optimistic steers through confirmation", () => {
     const runId = "active-run";

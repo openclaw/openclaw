@@ -1,6 +1,7 @@
 import path from "node:path";
 import { resolveIdentityPathViaExistingAncestorSync } from "../../infra/path-existence.js";
 import { normalizeWindowsPathForComparison } from "../../infra/path-guards.js";
+import { assertNotOpenClawIdKey } from "../openclaw-id-key-path.js";
 import type { SandboxFsBridge } from "./fs-bridge.types.js";
 
 type SandboxFileIdentityParams = {
@@ -48,5 +49,7 @@ export async function resolveSandboxFileMutationQueueKey(params: {
   cwd?: string;
   signal?: AbortSignal;
 }): Promise<string> {
-  return `${params.root}\0${await resolveSandboxFileIdentity(params)}`;
+  const identity = await resolveSandboxFileIdentity(params);
+  assertNotOpenClawIdKey(identity);
+  return `${params.root}\0${identity}`;
 }

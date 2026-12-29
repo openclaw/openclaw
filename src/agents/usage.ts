@@ -71,7 +71,7 @@ export type UsageLike = UsageTokenFields & {
 export type NormalizedUsage = UsageTokenFields & {
   cost?: Pick<Usage["cost"], "total" | "totalOrigin"> &
     Partial<Pick<Usage["cost"], "input" | "output" | "cacheRead" | "cacheWrite">>;
-  costStatus?: "complete" | "unavailable";
+  costStatus?: Usage["cost"]["status"];
 };
 
 export type OpenAiChatCompletionsUsage = ReturnType<typeof toOpenAiChatCompletionsUsage>;
@@ -80,6 +80,14 @@ export type AssistantUsageSnapshot = Usage;
 
 export function makeZeroUsageSnapshot(): AssistantUsageSnapshot {
   return createZeroUsage();
+}
+
+export function resolveUsageTotalTokens(usage: UsageTokenFields): number {
+  const bucketTotal =
+    (usage.input ?? 0) + (usage.output ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
+  return typeof usage.total === "number" && Number.isFinite(usage.total)
+    ? Math.max(bucketTotal, usage.total)
+    : bucketTotal;
 }
 
 export function hasNonzeroUsage(usage?: NormalizedUsage | null): usage is NormalizedUsage {
@@ -122,6 +130,11 @@ export function hasRecordedUsageCost(value: unknown): boolean {
   );
 }
 
+/** Whether a reply used tokens or carries a charge, which a provider can report without tokens. */
+export function isBilledUsage(raw?: UsageLike | null): boolean {
+  return hasNonzeroUsage(normalizeUsage(raw)) || hasRecordedUsageCost(raw?.cost);
+}
+
 export function hasObservedModelUsage(usage?: NormalizedUsage | null): usage is NormalizedUsage {
   return (
     usage?.usageReport !== undefined || hasRecordedUsageCost(usage?.cost) || hasNonzeroUsage(usage)
@@ -145,6 +158,29 @@ export function normalizeContextUsage(value: unknown): ContextUsage | undefined 
   return promptTokens !== undefined && totalTokens !== undefined && totalTokens >= promptTokens
     ? { state: "available", promptTokens, totalTokens }
     : undefined;
+}
+
+// Only calls with prompt tokens can change the coverage of a nonempty
+// prompt. A reported zero or output-only call still owns its costs and usage.
+export function mergeCacheTelemetry(
+  current: UsageTokenFields,
+  call: UsageTokenFields,
+): UsageTokenFields["cacheTelemetry"] {
+  const priorPrompt = derivePromptTokens(current) !== undefined;
+  const nextPrompt = derivePromptTokens(call) !== undefined;
+  if (priorPrompt !== nextPrompt) {
+    return nextPrompt ? call.cacheTelemetry : current.cacheTelemetry;
+  }
+  if (
+    current.cacheTelemetry?.state === "unavailable" ||
+    call.cacheTelemetry?.state === "unavailable"
+  ) {
+    return { state: "unavailable" };
+  }
+  if (priorPrompt && (!current.cacheTelemetry || !call.cacheTelemetry)) {
+    return undefined;
+  }
+  return current.cacheTelemetry ?? call.cacheTelemetry;
 }
 
 // A missing read is different from a measured zero. A prior aggregate can
@@ -253,7 +289,8 @@ export function normalizeUsage(raw?: UsageLike | null): NormalizedUsage | undefi
       raw.output_tokens_details?.thinking_tokens,
   );
   const total = normalizeTokenCount(raw.total ?? raw.totalTokens ?? raw.total_tokens);
-  const costTotal = asFiniteNumber(raw.cost?.total);
+  const costStatus = raw.cost?.status;
+  const costTotal = costStatus === "unavailable" ? undefined : asFiniteNumber(raw.cost?.total);
   const cost: NormalizedUsage["cost"] =
     costTotal !== undefined && costTotal >= 0
       ? {
@@ -308,6 +345,7 @@ export function normalizeUsage(raw?: UsageLike | null): NormalizedUsage | undefi
       ? { cacheTelemetry: { state: raw.cacheTelemetry.state } }
       : {}),
     ...(cost ? { cost } : {}),
+    ...(costStatus === "partial" || costStatus === "unavailable" ? { costStatus } : {}),
     ...(contextUsage ? { contextUsage } : {}),
     ...(raw.usageReport?.state === "available"
       ? { usageReport: { state: "available" } as const }
@@ -350,7 +388,9 @@ export function toOpenAiChatCompletionsUsage(usage: NormalizedUsage | undefined)
     prompt_tokens: promptTokens,
     completion_tokens: completionTokens,
     total_tokens: totalTokens,
-    ...(cacheRead > 0 ? { prompt_tokens_details: { cached_tokens: cacheRead } } : {}),
+    ...(cacheRead > 0 || (usage?.cacheRead === 0 && usage.cacheTelemetry?.state === "available")
+      ? { prompt_tokens_details: { cached_tokens: cacheRead } }
+      : {}),
     ...(reasoningTokens !== undefined
       ? { completion_tokens_details: { reasoning_tokens: reasoningTokens } }
       : {}),

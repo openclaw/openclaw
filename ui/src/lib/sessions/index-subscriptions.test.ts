@@ -326,3 +326,36 @@ describe("createSessionCapability message subscriptions", () => {
     },
   );
 });
+
+it.each(["agent:main:main:thread:", "agent:main:matrix:direct:@alice:example.org:thread:"])(
+  "keeps simultaneous opaque subscriptions and histories separate for %s",
+  async (prefix) => {
+    const firstKey = `${prefix}$Ab`;
+    const secondKey = `${prefix}$ab`;
+    const request = observerRequest((params) => ({
+      key: params?.key,
+      initialHistory: { ok: true, payload: { messages: [{ id: params?.key }] } },
+    }));
+    const gateway = createGateway(request);
+    const first = createTestSessionCapability(gateway);
+    const second = createTestSessionCapability(gateway);
+    onTestFinished(() => {
+      first.dispose();
+      second.dispose();
+    });
+    const options = { initialHistory: { limit: 80 } };
+    const leases = await Promise.all([
+      first.subscribeMessages(firstKey, options),
+      second.subscribeMessages(secondKey, options),
+    ]);
+    const calls = request.mock.calls.filter(([method]) => method === "sessions.messages.subscribe");
+    expect(calls.map(([, params]) => params?.key)).toEqual([firstKey, secondKey]);
+    expect(new Set(calls.map(([, params]) => params?.subscriptionId)).size).toBe(2);
+    expect(leases.map((lease) => lease.key)).toEqual([firstKey, secondKey]);
+    expect(leases.map((lease) => lease.initialHistory)).toEqual(
+      [firstKey, secondKey].map((id) => ({ ok: true, payload: { messages: [{ id }] } })),
+    );
+    await first.unsubscribeMessages(leases[0]!);
+    await second.unsubscribeMessages(leases[1]!);
+  },
+);

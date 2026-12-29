@@ -8,6 +8,7 @@ import {
   withDeferredPluginConfigCompletion,
 } from "../../../infra/deferred-plugin-migrations.js";
 import { withPluginMetadataSnapshotScope } from "../../../plugins/current-plugin-metadata-snapshot.js";
+import { isConfiguredPluginPathDiagnosticCode } from "../../../plugins/discovery-availability.js";
 import { resolvePluginDoctorContractArtifact } from "../../../plugins/doctor-contract-artifact.js";
 import {
   collectDoctorConfigRepairPluginIds,
@@ -83,6 +84,20 @@ export async function preparePluginUpdateConfigMigration(params: {
           )
           .map((plugin) => [plugin.id, false]),
       );
+      if (
+        params.keepMigratedOnWarning &&
+        contracts.skippedForDiscovery &&
+        isConfiguredPluginPathDiagnosticCode(contracts.skippedForDiscovery.code)
+      ) {
+        return {
+          config: params.config,
+          selectedIds,
+          selectedPending,
+          inspected,
+          warnings: [],
+          skippedForDiscovery: contracts.skippedForDiscovery,
+        };
+      }
       const migrated = contracts.applyCompatibilityMigrations(params.config, {
         onInspectedPlugin: (pluginId, hasConfigRepair) => inspected.set(pluginId, hasConfigRepair),
       });
@@ -123,6 +138,7 @@ export async function preparePluginUpdateConfigMigration(params: {
     return {
       config,
       warnings,
+      skippedForDiscovery: prepared.skippedForDiscovery,
       deferredPluginMigrations: pending,
       changed: selectedPending.length > 0 || !isDeepStrictEqual(config, params.config),
       get activationWarning() {

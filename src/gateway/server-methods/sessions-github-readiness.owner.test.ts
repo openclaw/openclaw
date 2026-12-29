@@ -26,6 +26,7 @@ import {
   prepareSessionSharing,
 } from "../session-sharing-read.js";
 import { listProjectedSessions } from "../session-utils-list.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import { sessionKey, type ReadFixture } from "./sessions-github-read.test-support.js";
 import { bind, fixture, tool } from "./sessions-github-readiness.test-support.js";
 import type { GatewayClient } from "./types.js";
@@ -323,14 +324,10 @@ it("keeps sharing role, list and event authority aligned without widening sessio
           isWebchatConnect: () => false,
           respond,
         });
-        expect(respond).toHaveBeenCalledWith(
-          false,
-          undefined,
-          expect.objectContaining({
-            code: "FORBIDDEN",
-            message: "Session-scoped writes require your own session.",
-          }),
-        );
+        expectRpcError(respond, {
+          code: "FORBIDDEN",
+          message: "Session-scoped writes require your own session.",
+        });
         expect(
           (await resolveSessionSharingTargetAsync({ cfg, sessionKey }))?.entry.label,
         ).toBeUndefined();

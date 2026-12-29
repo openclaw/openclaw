@@ -6,6 +6,7 @@ import {
   isSessionNodePayloadSelect,
   trackSqliteStatementExecutions,
 } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { SQLITE_BYTE_PAGE_ROWS } from "../../infra/sqlite-byte-page.js";
 import { runSqliteDeferredTransactionSync } from "../../infra/sqlite-transaction.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
 import {
@@ -79,8 +80,15 @@ it("skips unused candidate reads and observes a later matching entry", () => {
   const planWithReadCounts = () => {
     const reads = trackSqliteStatementExecutions(
       requireNativeSqliteDatabase(database.db),
-      ["entryPayload", "foreignOwners"],
+      ["inventory", "entryPayload", "foreignOwners"],
       (sql) => {
+        if (
+          sql.startsWith(
+            'select "session_key", "current_session_id", "updated_at" from "session_nodes"',
+          )
+        ) {
+          return "inventory";
+        }
         if (isSessionNodePayloadSelect(sql)) {
           return "entryPayload";
         }
@@ -92,8 +100,15 @@ it("skips unused candidate reads and observes a later matching entry", () => {
       },
     );
     try {
+      const diagnostics = { nodeRows: 0 };
+      const plan = artifactPlanning.planSessionLifecycleArtifactCleanup(database, {
+        ...input,
+        diagnostics,
+      });
       return {
-        plan: artifactPlanning.planSessionLifecycleArtifactCleanup(database, input),
+        plan,
+        nodeRows: diagnostics.nodeRows,
+        inventoryRows: reads.rowCounts.inventory,
         reads: { ...reads.counts },
       };
     } finally {
@@ -103,7 +118,9 @@ it("skips unused candidate reads and observes a later matching entry", () => {
 
   expect(planWithReadCounts()).toEqual({
     plan: { entries: [], deletePlans: [] },
-    reads: { entryPayload: 0, foreignOwners: 0 },
+    nodeRows: 1,
+    inventoryRows: 0,
+    reads: { inventory: 0, entryPayload: 0, foreignOwners: 0 },
   });
 
   const candidateKey = "agent:main:idle-cleanup-candidate";
@@ -117,7 +134,28 @@ it("skips unused candidate reads and observes a later matching entry", () => {
   expect(next.plan.entries).toHaveLength(1);
   expect(next.plan.entries).toMatchObject([{ sessionKey: candidateKey, expectedEntry: candidate }]);
   expect(next.plan.deletePlans.map((plan) => plan.sessionId)).toEqual([candidate.sessionId]);
-  expect(next.reads).toEqual({ entryPayload: 1, foreignOwners: 1 });
+  expect(next.nodeRows).toBe(2);
+  expect(next.inventoryRows).toBe(1);
+  expect(next.reads).toEqual({ inventory: 1, entryPayload: 1, foreignOwners: 1 });
+});
+
+it("keeps every matching session when cleanup exceeds one page of keys", () => {
+  const keys = Array.from({ length: SQLITE_BYTE_PAGE_ROWS + 1 }, (_, i) => `agent:main:bulk-${i}`);
+  runOpenClawAgentWriteTransaction((transaction) => {
+    for (const [index, key] of keys.entries()) {
+      writeRow(transaction, key, { sessionId: `bulk-${index}`, updatedAt: 1 });
+    }
+  }, options);
+
+  const diagnostics = { nodeRows: 0 };
+  const plan = artifactPlanning.planSessionLifecycleArtifactCleanup(database, {
+    ...planInput(),
+    sessionKeySegmentPrefix: "bulk-",
+    nowMs: Date.now(),
+    diagnostics,
+  });
+  expect(diagnostics.nodeRows).toBe(keys.length + 1);
+  expect(plan.entries.map((item) => item.sessionKey).toSorted()).toEqual(keys.toSorted());
 });
 
 it("hydrates only old scoped candidates while protecting out-of-scope history references", () => {

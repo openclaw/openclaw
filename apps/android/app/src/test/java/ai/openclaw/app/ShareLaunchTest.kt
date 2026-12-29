@@ -3,12 +3,15 @@ package ai.openclaw.app
 import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -31,6 +34,25 @@ class ShareLaunchTest {
     requireNotNull(parsed)
     assertEquals("Article title\n\nhttps://example.com/article", parsed.text)
     assertEquals(emptyList<SharedAttachment>(), parsed.attachments)
+  }
+
+  @Test
+  fun genericProviderFileNameLookupPropagatesCancellation() {
+    val file = Uri.parse("content://share/document")
+    val intent = Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, file)
+    val cancelled = CancellationException("share cancelled")
+
+    val error =
+      assertThrows(CancellationException::class.java) {
+        parseShareLaunchIntent(intent, { "application/octet-stream" }) { throw cancelled }
+      }
+
+    assertSame(cancelled, error)
+    val typeError =
+      assertThrows(CancellationException::class.java) {
+        parseShareLaunchIntent(intent.setType("application/pdf")) { throw cancelled }
+      }
+    assertSame(cancelled, typeError)
   }
 
   @Test
@@ -154,6 +176,7 @@ class ShareLaunchTest {
     requireNotNull(parsed)
     assertEquals(images.take(8), parsed.attachments.map(SharedAttachment::uri))
     assertEquals(2, parsed.droppedAttachmentCount)
+    assertEquals(0, parsed.unsupportedAttachmentCount)
   }
 
   @Test
@@ -172,18 +195,15 @@ class ShareLaunchTest {
   }
 
   @Test
-  fun rejectsWildcardAudioWhenProviderMimeIsUnknown() {
-    val audio = Uri.parse("content://media/shared/unknown")
-    val parsed =
-      parseShare(
-        Intent(Intent.ACTION_SEND)
-          .setType("audio/*")
-          .putExtra(Intent.EXTRA_STREAM, audio),
-      )
-
-    requireNotNull(parsed)
-    assertEquals(emptyList<SharedAttachment>(), parsed.attachments)
-    assertEquals(1, parsed.droppedAttachmentCount)
+  fun onlyImageWildcardIsAdmittedWhenProviderMimeIsUnknown() {
+    val file = Uri.parse("content://media/shared/unknown")
+    for (type in listOf("image/*", "audio/*", "video/*")) {
+      val intent = Intent(Intent.ACTION_SEND).setType(type).putExtra(Intent.EXTRA_STREAM, file)
+      val parsed = requireNotNull(parseShareLaunchIntent(intent, { null }) { "report.csv" })
+      val expected = if (type == "image/*") listOf(SharedAttachment(file, SharedAttachmentKind.Image, type)) else emptyList()
+      assertEquals(expected, parsed.attachments)
+      assertEquals(if (type == "image/*") 0 else 1, parsed.droppedAttachmentCount)
+    }
   }
 
   @Test
@@ -222,16 +242,16 @@ class ShareLaunchTest {
   @Test
   fun acceptsCuratedDocumentShare() {
     val document = Uri.parse("content://docs/shared/report")
-    val parsed =
-      parseShare(
-        Intent(Intent.ACTION_SEND)
-          .setType("application/pdf")
-          .putExtra(Intent.EXTRA_STREAM, document),
-      )
-
-    requireNotNull(parsed)
-    assertEquals(listOf(SharedAttachmentKind.Document), parsed.attachments.map(SharedAttachment::kind))
-    assertEquals("application/pdf", parsed.attachments.single().mimeType)
+    val intent = Intent(Intent.ACTION_SEND).setType("application/pdf").putExtra(Intent.EXTRA_STREAM, document)
+    val resolvers = listOf<(Uri) -> String?>({ null }, { throw SecurityException("MIME lookup unavailable") })
+    for (resolveMimeType in resolvers) {
+      val parsed =
+        requireNotNull(
+          parseShareLaunchIntent(intent, resolveMimeType) { throw AssertionError("Concrete PDF should not require a name") },
+        )
+      assertEquals(listOf(SharedAttachment(document, SharedAttachmentKind.Document, "application/pdf")), parsed.attachments)
+      assertEquals(0, parsed.droppedAttachmentCount)
+    }
   }
 
   @Test
@@ -245,20 +265,80 @@ class ShareLaunchTest {
         audio to "audio/mpeg",
         document to "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
       )
-    val parsed =
-      parseShare(
-        intent =
-          Intent(Intent.ACTION_SEND_MULTIPLE)
-            .setType("*/*")
-            .putParcelableArrayListExtra(Intent.EXTRA_STREAM, arrayListOf(image, audio, document)),
-        mimeTypes = mimeTypes,
-      )
+    for (envelope in listOf("*/*", "image/png")) {
+      val parsed =
+        parseShare(
+          intent =
+            Intent(Intent.ACTION_SEND_MULTIPLE)
+              .setType(envelope)
+              .putParcelableArrayListExtra(Intent.EXTRA_STREAM, arrayListOf(image, audio, document)),
+          mimeTypes = mimeTypes,
+        )
 
-    requireNotNull(parsed)
-    assertEquals(
-      listOf(SharedAttachmentKind.Image, SharedAttachmentKind.Audio, SharedAttachmentKind.Document),
-      parsed.attachments.map(SharedAttachment::kind),
-    )
+      requireNotNull(parsed)
+      assertEquals(
+        listOf(SharedAttachmentKind.Image, SharedAttachmentKind.Audio, SharedAttachmentKind.Document),
+        parsed.attachments.map(SharedAttachment::kind),
+      )
+    }
+  }
+
+  @Test
+  fun acceptsCsvAliasesAndAllowlistedNamesFromGenericProviders() {
+    val file = Uri.parse("content://docs/shared/42")
+    for (type in listOf("text/comma-separated-values", "text/x-csv", "application/octet-stream", "*/*", null)) {
+      val intent = Intent(Intent.ACTION_SEND).setType("*/*").putExtra(Intent.EXTRA_STREAM, file)
+      val parsed =
+        requireNotNull(
+          parseShareLaunchIntent(intent, { type }) {
+            if (type == "text/x-csv" || type == "text/comma-separated-values") throw AssertionError("Unexpected display name lookup")
+            "Report.CSV"
+          },
+        )
+      assertEquals(listOf(SharedAttachment(file, SharedAttachmentKind.Document, "text/csv")), parsed.attachments)
+      assertEquals(0, parsed.droppedAttachmentCount)
+      assertEquals(0, parsed.unsupportedAttachmentCount)
+    }
+  }
+
+  @Test
+  fun rejectsJsonAndPlainTextWithoutOverridingSpecificMimeTypes() {
+    val file = Uri.parse("content://docs/shared/42")
+    val files =
+      listOf(
+        "application/json" to "report.csv",
+        "text/plain" to "report.md",
+        "application/octet-stream" to "data.json",
+        "application/octet-stream" to "note.txt",
+      )
+    for ((type, name) in files) {
+      val intent = Intent(Intent.ACTION_SEND).setType("application/pdf").putExtra(Intent.EXTRA_STREAM, file)
+      val parsed = requireNotNull(parseShareLaunchIntent(intent, { type }) { name })
+      assertTrue(parsed.attachments.isEmpty())
+      assertEquals(1, parsed.droppedAttachmentCount)
+      assertEquals(1, parsed.unsupportedAttachmentCount)
+    }
+    val explicitType = Intent(Intent.ACTION_SEND).setType("application/json").putExtra(Intent.EXTRA_STREAM, file)
+    for (provider in listOf(null, "*/*", "application/octet-stream")) {
+      val parsed = requireNotNull(parseShareLaunchIntent(explicitType, { provider }) { throw AssertionError("Unexpected display name lookup") })
+      assertTrue(parsed.attachments.isEmpty())
+      assertEquals(1, parsed.droppedAttachmentCount)
+      assertEquals(1, parsed.unsupportedAttachmentCount)
+    }
+  }
+
+  @Test
+  fun infersOnlyDocumentsMatchingBothWildcardFamilies() {
+    val file = Uri.parse("content://docs/shared/42")
+    val intent = Intent(Intent.ACTION_SEND).setType("text/*").putExtra(Intent.EXTRA_STREAM, file)
+    for ((name, expected) in listOf("report.csv" to "text/csv", "notes.md" to "text/markdown", "report.pdf" to null)) {
+      val parsed = requireNotNull(parseShareLaunchIntent(intent, { null }) { name })
+      assertEquals(listOfNotNull(expected), parsed.attachments.map(SharedAttachment::mimeType))
+      assertEquals(if (expected == null) 1 else 0, parsed.unsupportedAttachmentCount)
+    }
+    val conflicting = requireNotNull(parseShareLaunchIntent(intent, { "application/*" }) { "report.pdf" })
+    assertTrue(conflicting.attachments.isEmpty())
+    assertEquals(1, conflicting.unsupportedAttachmentCount)
   }
 
   @Test

@@ -62,6 +62,7 @@ type ElevenLabsTtsRequestParams = {
   latencyTier?: number;
   voiceSettings: typeof DEFAULT_ELEVENLABS_VOICE_SETTINGS;
   timeoutMs: number;
+  signal?: AbortSignal;
 };
 
 async function requestElevenLabsTts(params: ElevenLabsTtsRequestParams, stream: boolean) {
@@ -120,6 +121,7 @@ async function requestElevenLabsTts(params: ElevenLabsTtsRequestParams, stream: 
       body,
     },
     timeoutMs: params.timeoutMs,
+    signal: params.signal,
     policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(baseUrl),
     auditContext: stream ? "elevenlabs.tts.stream" : "elevenlabs.tts",
   });
@@ -247,7 +249,7 @@ function resolveElevenLabsApiKey(...candidates: Array<string | undefined>): stri
 
 type ElevenLabsSynthesisRequest = Pick<
   SpeechSynthesisRequest,
-  "providerConfig" | "providerOverrides" | "text" | "timeoutMs"
+  "providerConfig" | "providerOverrides" | "text" | "timeoutMs" | "signal"
 >;
 
 function resolveElevenLabsTtsRequest(
@@ -278,6 +280,7 @@ function resolveElevenLabsTtsRequest(
       ...normalizeVoiceSettings(asOptionalRecord(overrides.voiceSettings)),
     },
     timeoutMs: req.timeoutMs,
+    signal: req.signal,
   };
 }
 

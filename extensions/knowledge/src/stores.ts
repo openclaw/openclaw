@@ -17,17 +17,19 @@ import { createStorageWorker } from "./storage-client.js";
 import type { StorageOperations } from "./storage-host.js";
 import { scopeKey } from "./storage-types.js";
 import { bindingState, type RegistrySnapshot } from "./store-registry.js";
+import {
+  canonicalJson,
+  grantsRevision,
+  storesRevision,
+  type ConversationGrants,
+} from "./store-revisions.js";
 import { StoreRuntime } from "./store-runtime.js";
 import {
   agentIdPattern,
-  canonicalJson,
   effectiveBinding,
   coveringGrant,
   parseMembership,
-  grantsRevision,
   readStoresSection,
-  storesRevision,
-  type ConversationGrants,
   type Membership,
   type Policy,
 } from "./stores-config.js";
@@ -444,7 +446,7 @@ export class Stores {
           },
           ...input,
         ),
-      caller.signal,
+      { signal: caller.signal, finishInFlight: op === "memoryIndex" },
     );
   }
   private provision(binding: string): Promise<RegistrySnapshot> {
@@ -496,7 +498,6 @@ export class Stores {
     }
   }
   start() {
-    ++this.epoch;
     this.current = true;
   }
   stop(settled: Promise<unknown> = Promise.resolve()): Promise<void> {

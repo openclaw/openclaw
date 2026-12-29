@@ -1,5 +1,6 @@
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
+import { retryBusyWorkerBegin } from "../infra/sqlite-worker-admission-retry.js";
 import { createSqliteWorkerWriteAdmission } from "../infra/sqlite-worker-store.js";
 import type { RunExit } from "../process/supervisor/types.js";
 import { executeExistingOpenClawStateRead } from "../state/openclaw-state-db-readonly.js";
@@ -14,6 +15,7 @@ export type DurableProcessRecord = Pick<
   ProcessSession,
   | "id"
   | "title"
+  | "mcpTask"
   | "scopeKey"
   | "cwd"
   | "startedAt"
@@ -21,8 +23,10 @@ export type DurableProcessRecord = Pick<
   | "startedByTaskRunId"
   | "cleanupMs"
   | "maxOutputChars"
+  | "execDelivery"
   | "notifyOnExit"
   | "notifyOnExitEmptySuccess"
+  | "replyOnExit"
   | "cancellationRequested"
   | "operatorSource"
 > & {
@@ -33,6 +37,8 @@ export type DurableProcessRecord = Pick<
   unitName: string;
   command: string;
   logPath: string;
+  readOffset?: number;
+  readFlushed?: true;
   result?: Pick<RunExit, "reason" | "exitCode" | "exitSignal" | "durationMs">;
   endedAt?: number;
   notificationSettled?: boolean;
@@ -48,8 +54,10 @@ export const durableProcessOperations = {
     input: Mutation,
     context: WorkerWriteOperationContext,
   ): void {
-    ensureSchema({ ...context.stateOptions(), database: context.open() });
-    context.writeAdmitted(
+    const database = context.open();
+    ensureSchema({ ...context.stateOptions(), database });
+    retryBusyWorkerBegin(
+      database,
       ({ db }) => {
         const k = getNodeSqliteKysely<Pick<DB, "durable_background_processes">>(db);
         const row = { id: input.id, record_json: input.recordJson ?? "" };
@@ -63,7 +71,11 @@ export const durableProcessOperations = {
             : k.deleteFrom("durable_background_processes").where("id", "=", input.id),
         );
       },
-      { operationLabel: "durable-process.write" },
+      (operation, busyTimeoutMs) =>
+        context.writeAdmitted(operation, {
+          operationLabel: "durable-process.write",
+          busyTimeoutMs,
+        }),
     );
   },
 };

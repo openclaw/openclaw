@@ -100,6 +100,7 @@ export type BrokerExecaOptions = Omit<
   shell?: false;
   stdin?: "pipe" | "ignore" | "inherit";
   stdinFile?: CommandStdinFileSource;
+  stdinSocket?: string;
   stdout?: BrokerOutputOption;
   stderr?: BrokerOutputOption;
   stdio?:

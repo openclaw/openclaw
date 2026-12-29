@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { memoryPrincipal, pinPrincipal, type VaultAccess } from "./access.js";
 import { RECORD_MAX_BYTES } from "./limits.js";
 import type {
@@ -5,12 +6,48 @@ import type {
   MemoryProviderRuntime,
   MemoryReference,
   MemorySearchRequest,
+  MemoryStoreFieldRequirement,
+  MemoryStoreRequest,
+  MemoryStoreResult,
 } from "./memory-provider-types.js";
 import type { LoadedRecord } from "./model.js";
+import { REMEMBER_EXCERPT_MAX_BYTES } from "./remember-contract.js";
 import { withinBudget } from "./response-budget.js";
 import type { StoreRuntime } from "./store-runtime.js";
 import type { Stores } from "./stores.js";
 import { digest } from "./vault.js";
+
+const KNOWLEDGE_CLAIM_KINDS = [
+  "fact",
+  "preference",
+  "decision",
+  "commitment",
+  "event",
+  "belief",
+] as const;
+const KNOWLEDGE_STORE_FIELDS: readonly MemoryStoreFieldRequirement[] = [
+  {
+    field: "excerpt",
+    required: true,
+    description: "Verbatim quote from the user's message or source supporting this memory.",
+  },
+  {
+    field: "kind",
+    required: true,
+    description: "Knowledge claim kind.",
+    values: KNOWLEDGE_CLAIM_KINDS,
+  },
+  {
+    field: "subject",
+    required: false,
+    description: "Existing page title, alias, or ID this memory belongs to.",
+  },
+  {
+    field: "attribution",
+    required: false,
+    description: "Who stated or observed this memory.",
+  },
+];
 const revision = (r: Pick<LoadedRecord, "revision" | "hash">) => `${r.revision}:${r.hash}`;
 const reference = (
   r: Pick<LoadedRecord, "id" | "revision" | "hash">,
@@ -79,19 +116,37 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
           throw new Error("Knowledge memory lease is closed or retiring.");
         }
       };
+      const resolveWritePrincipal = memoryPrincipal(
+        context,
+        agentId,
+        stores.policy.operatorRead,
+        purpose,
+        stores.grantFor,
+        true,
+      );
+      const writePrincipal = () => {
+        if (!stores.policy.writesEnabled) {
+          throw new Error("Knowledge writes are disabled.");
+        }
+        const resolved = resolveWritePrincipal();
+        pinned.assertSame();
+        return resolved;
+      };
       const run = async <T>(
         provision: boolean,
         operation: (runtime: StoreRuntime, access: VaultAccess) => Promise<T>,
         whenEmpty?: () => NoInfer<T>,
         content = true,
         useLane = true,
+        write = false,
       ): Promise<T> => {
         lease();
         if (content) {
           assertContentAccess();
         }
+        const resolveActive = write ? writePrincipal : principal;
         const opened = await stores.open(
-          principal,
+          resolveActive,
           { provision: provision && context.authority.kind === "session" },
           incarnation,
         );
@@ -106,10 +161,14 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
           signal: context.signal,
           assertCurrent: () => {
             lease();
+            if (write) {
+              writePrincipal();
+            }
             opened.access.assertCurrent();
           },
         };
         const execute = async () => {
+          guarded.assertCurrent();
           const result = await operation(opened.runtime, guarded);
           guarded.assertCurrent();
           return result;
@@ -118,14 +177,122 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
           ? opened.runtime.enqueue(guarded.assertCurrent, execute, { signal: guarded.signal })
           : execute();
       };
+      const excerptResolver =
+        context.authority.kind === "session"
+          ? context.authority.resolveUserMessageExcerpt
+          : undefined;
+      let canStore = false;
+      if (
+        stores.policy.writesEnabled &&
+        !pinned.principal.healthOnly &&
+        typeof excerptResolver === "function"
+      ) {
+        try {
+          writePrincipal();
+          canStore = true;
+        } catch {
+          canStore = false;
+        }
+      }
+      const storeClaim = (request: MemoryStoreRequest): Promise<MemoryStoreResult> =>
+        run(
+          true,
+          async ({ client: storage, vaultId }, guarded) => {
+            const text = request.text.trim();
+            if (text.length > 500) {
+              return {
+                status: "rejected" as const,
+                reason: "Knowledge claims must be at most 500 characters.",
+              };
+            }
+            const excerpt = request.excerpt?.trim() ?? "";
+            if (!excerpt) {
+              return {
+                status: "rejected" as const,
+                reason: "Knowledge requires a verbatim source quote in excerpt to store a memory.",
+              };
+            }
+            if (Buffer.byteLength(excerpt) > REMEMBER_EXCERPT_MAX_BYTES) {
+              return {
+                status: "rejected" as const,
+                reason: "Knowledge excerpt exceeds 16 KiB.",
+              };
+            }
+            const rawKind = request.kind?.trim().toLowerCase() ?? "";
+            const kind = KNOWLEDGE_CLAIM_KINDS.find((candidate) => candidate === rawKind);
+            if (kind === undefined) {
+              return {
+                status: "rejected" as const,
+                reason: `Knowledge requires kind to be one of: ${KNOWLEDGE_CLAIM_KINDS.join(", ")}.`,
+              };
+            }
+            const subject = request.subject?.trim();
+            if (subject && subject.length > 200) {
+              return {
+                status: "rejected" as const,
+                reason: "Knowledge subject must be at most 200 characters.",
+              };
+            }
+            const authoredExcerpt = excerptResolver?.(excerpt) ?? null;
+            const who = request.attribution?.trim() || "user in session";
+            let outcome;
+            try {
+              outcome = await storage.call("remember", guarded, {
+                value: {
+                  requestId: randomUUID(),
+                  attribution: who,
+                  excerpt,
+                  expectedVaultId: vaultId,
+                  items: [
+                    {
+                      text,
+                      kind,
+                      ...(subject ? { subject } : {}),
+                    },
+                  ],
+                },
+                authoredExcerpt,
+              });
+            } catch (error) {
+              if (error instanceof Error && error.message.startsWith("Nothing was saved.")) {
+                return { status: "rejected" as const, reason: error.message };
+              }
+              throw error;
+            }
+            const item = outcome.items[0];
+            if ((item?.status === "inserted" || item?.status === "duplicate") && item.id) {
+              const receiptItem = outcome.receipt?.items?.find((entry) => entry.id === item.id);
+              return {
+                status: "stored" as const,
+                reference:
+                  receiptItem?.hash !== undefined
+                    ? reference(
+                        { id: item.id, revision: receiptItem.revision, hash: receiptItem.hash },
+                        vaultId,
+                      )
+                    : { providerId: "knowledge", id: item.id },
+              };
+            }
+            return {
+              status: "rejected" as const,
+              reason: outcome.message || "Knowledge did not store the claim.",
+            };
+          },
+          undefined,
+          true,
+          true,
+          true,
+        );
       return {
         provider: {
           capabilities: {
             sources: ["memory"],
             pagination: true,
-            candidates: ["trigger", "project"],
+            candidates: ["trigger"],
             projectFilter: false,
+            ...(canStore ? { store: true, storeFields: KNOWLEDGE_STORE_FIELDS } : {}),
           },
+          ...(canStore ? { store: storeClaim } : {}),
           search: (request: MemorySearchRequest) =>
             run(true, async ({ client: storage, vaultId }, guarded) => {
               if (request.sources && !request.sources.includes("memory")) {
@@ -299,8 +466,8 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                     "Automatic recall requires an owner-private memory audience or an owner read grant.",
                   );
                 }
-                if (request.kind !== "trigger" && request.kind !== "project") {
-                  throw new Error("Knowledge candidates kind must be trigger or project.");
+                if (request.kind !== "trigger") {
+                  throw new Error("Knowledge candidates kind must be trigger.");
                 }
                 if (request.activeProjectKeys?.length) {
                   throw new Error("Knowledge relies on the host to apply project-key filtering.");
@@ -310,10 +477,7 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                   runtime.vaultId,
                   "memoryCandidates",
                   guarded,
-                  {
-                    kind: request.kind,
-                    limit,
-                  },
+                  { limit },
                 );
                 const result = {
                   hits: candidates.records.map((record) => ({
@@ -374,8 +538,6 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                   }
                   return {
                     status,
-                    message:
-                      "Scoped vault validation; keyword index readiness is checked on search.",
                     details: {
                       records: facts.records,
                       issues: facts.issues,
@@ -390,7 +552,6 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                     ? { status: "ready" as const, message: "Knowledge vault readiness check." }
                     : {
                         status: "ready" as const,
-                        message: "This agent's store is created on first authorized use.",
                         details: {
                           records: 0,
                           issues: 0,

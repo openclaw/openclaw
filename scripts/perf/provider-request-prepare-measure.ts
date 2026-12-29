@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { serializeModelRequestBody } from "../../packages/ai/src/transports/model-request-body.ts";
 import { prepareProviderPrompt } from "../../src/agents/embedded-agent-runner/provider-prompt-serialization.ts";
-import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { startConnectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -175,11 +175,7 @@ globalThis.gc();
 const session = new Session();
 session.connect();
 try {
-  await session.post("HeapProfiler.startSampling", {
-    samplingInterval: 32768,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startConnectedHeapSampling(session, 32768);
   const started = performance.now();
   for (let index = 0; index < iterations; index++) {
     run(payload);

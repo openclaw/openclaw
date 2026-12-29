@@ -33,7 +33,12 @@ function schedule(): void {
   }
 }
 
-function createPoster(src: string, width: number, height: number): PosterEntry {
+function createPoster(
+  src: string,
+  width: number,
+  height: number,
+  quickTimeSize?: number,
+): PosterEntry {
   const controller = new AbortController();
   const { signal } = controller;
   const promise = new Promise<Blob | null>((resolve) => {
@@ -52,20 +57,32 @@ function createPoster(src: string, width: number, height: number): PosterEntry {
     listen(signal, "abort", abort, { once: true });
     const start = () => {
       active += 1;
-      const video = document.createElement("video");
-      const canvas = document.createElement("canvas");
-      let frameCallback: number | undefined;
       const timeout = setTimeout(abort, 2000);
       cleanup = () => {
         clearTimeout(timeout);
+        active -= 1;
+        schedule();
+      };
+      if (quickTimeSize !== undefined) {
+        void import("./quicktime-poster.ts")
+          .then(({ readQuickTimePoster }) =>
+            readQuickTimePoster(src, quickTimeSize, width, height, signal),
+          )
+          .then(finish, abort);
+        return;
+      }
+      const video = document.createElement("video");
+      const canvas = document.createElement("canvas");
+      let frameCallback: number | undefined;
+      const release = cleanup;
+      cleanup = () => {
+        release();
         if (frameCallback !== undefined) {
           video.cancelVideoFrameCallback(frameCallback);
         }
         video.removeAttribute("src");
         video.load();
         canvas.width = canvas.height = 0;
-        active -= 1;
-        schedule();
       };
       const options = { once: true, signal };
       const waitForFrame = (event: "loadedmetadata" | "seeked", next: () => void) => {
@@ -129,6 +146,7 @@ function createPoster(src: string, width: number, height: number): PosterEntry {
 
 export function requestVideoPoster(params: {
   key: object | string;
+  quickTimeSize?: number;
   src: string;
   width: number;
   height: number;
@@ -141,7 +159,7 @@ export function requestVideoPoster(params: {
   ) {
     return Promise.resolve(null);
   }
-  const owned = posters.get(key) ?? createPoster(src, width, height);
+  const owned = posters.get(key) ?? createPoster(src, width, height, params.quickTimeSize);
   posters.set(key, owned);
   if (!owned.owners.has(signal)) {
     owned.owners.add(signal);

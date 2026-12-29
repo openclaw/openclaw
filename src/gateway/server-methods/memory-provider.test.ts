@@ -1,10 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type * as OperatorRunAuthority from "../operator-run-authority.js";
-import {
-  createMemoryOperatorClient as operatorClient,
-  createMemoryProvider,
-} from "./memory-provider.test-support.js";
+import { createMemoryOperatorClient as operatorClient } from "./memory-provider.test-support.js";
 import { expectRpcError } from "./rpc-response.test-support.js";
 import type { GatewayRequestContext, GatewayRequestHandlerOptions } from "./types.js";
 
@@ -56,8 +53,6 @@ async function invoke(
   return respond;
 }
 
-let provider: ReturnType<typeof createMemoryProvider>;
-
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.resolveBackend.mockReturnValue({ backend: "builtin" });
@@ -65,8 +60,6 @@ beforeEach(() => {
     authority: { scopes: ["operator.read"], assertCurrent: vi.fn() },
     release: vi.fn(),
   });
-  provider = createMemoryProvider(reference);
-  mocks.acquire.mockResolvedValue({ provider, providerId: "records", adapter: "native" });
 });
 
 it.each([

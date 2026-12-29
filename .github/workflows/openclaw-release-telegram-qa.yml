@@ -56,7 +56,7 @@ on:
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
   GH_TRANSIENT_SERVER_OR_NETWORK_PATTERN: "HTTP 5[0-9][0-9]|Server Error|invalid character .* looking for beginning of value|error connecting to|context deadline exceeded|connection reset by peer|connection refused|TLS handshake timeout|i/o timeout|network is unreachable|ETIMEDOUT|ECONNRESET|EAI_AGAIN"
-  NODE_VERSION: "24.22.1"
+  NODE_VERSION: "24.24.0"
   OPENCLAW_BUILD_PRIVATE_QA: "1"
   OPENCLAW_ENABLE_PRIVATE_QA_CLI: "1"
 
@@ -1585,6 +1585,14 @@ jobs:
           chown -R "$RUNNER_UID:$SUT_GID" "$workspace"
           chmod -R u=rwX,g=rwX,o= "$workspace"
           find "$workspace" -type d -exec chmod g+s {} +
+          # Auth bootstrap already writes logs. Later launcher calls must keep
+          # those files owned by the SUT so its logger can restore private modes.
+          sut_log_dir="$workspace/logs"
+          if [[ -e "$sut_log_dir" || -L "$sut_log_dir" ]]; then
+            [[ -d "$sut_log_dir" && ! -L "$sut_log_dir" ]]
+            [[ "$(realpath -e "$sut_log_dir")" == "$sut_log_dir" ]]
+            chown -R "$SUT_UID:$SUT_GID" "$sut_log_dir"
+          fi
           for path in \
             "${OPENCLAW_HOME:?}" \
             "${OPENCLAW_STATE_DIR:?}" \

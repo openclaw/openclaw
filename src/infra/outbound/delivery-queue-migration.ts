@@ -312,6 +312,7 @@ async function finalizePreparedMigration(params: {
     };
     const staged = await stageQueuePayloadMedia({
       payloads: acceptedPayloads,
+      forceDocument: params.entry.forceDocument,
       mediaAccess: resolveOutboundMediaAccessForSend(
         mediaParams,
         collectPayloadMediaSources(acceptedPayloads),

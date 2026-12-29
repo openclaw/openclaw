@@ -66,6 +66,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
 import { runExec } from "../process/exec.js";
+import { closeAgentAndStateDatabasesForTest } from "../state/openclaw-agent-db-lifecycle.test-support.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import * as workerTranscriptRuntime from "./embedded-agent-transcript.runtime.js";
 import { parseWorkerLaunchDescriptor, type WorkerLaunchDescriptor } from "./launch-descriptor.js";
@@ -901,8 +902,34 @@ afterEach(async () => {
   for (const gateway of gateways.splice(0)) {
     await gateway.stop();
   }
+  await closeAgentAndStateDatabasesForTest();
   for (const tempDir of tempDirs.splice(0)) {
     await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+it.each([32_000, 200_000])("bounds a worker read for a %i-token context", async (tokens) => {
+  const { gateway, workspaceDir, launch } = await setup({
+    inferencePlans: [toolCall("read", "read-notes", { path: "notes.txt" }), "text"],
+  });
+  const data = "sample text\n".repeat(1_666).trimEnd();
+  await writeFile(path.join(workspaceDir, "notes.txt"), data);
+  const surface = gateway.toolSurface();
+  surface.policy.modelContextWindowTokens = tokens;
+  gateway.toolSurface = () => surface;
+  const result = await runWorkerDescriptor(parseWorkerLaunchDescriptor(launch));
+  expect(result.status).toBe("completed");
+  const reply = gateway.inferenceRequests[1]?.context.messages.find((m) => m.role === "toolResult");
+  expect(reply).toMatchObject({ role: "toolResult", toolName: "read", isError: false });
+  const part = reply?.content[0];
+  if (part?.type !== "text") {
+    throw new Error("Expected text from read");
+  }
+  if (tokens === 200_000) {
+    expect(part.text).toBe(data);
+  } else {
+    expect(part.text).toContain("sample text");
+    expect(part.text.length).toBeLessThanOrEqual(16_000);
   }
 });
 

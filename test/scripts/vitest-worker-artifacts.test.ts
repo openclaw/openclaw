@@ -37,6 +37,7 @@ import {
   workerBorrowingProbe,
   workerProbe,
   writeFixture,
+  writeWorkerProbe,
 } from "./vitest-worker-artifacts.test-support.js";
 
 const root = process.cwd();
@@ -1001,11 +1002,40 @@ describe.concurrent("fresh compiled subprocess invocation", () => {
   }) =>
     workerArtifacts.fixtureLifetime.run(async () => {
       const { node } = workerArtifacts.createFixtureCommands();
+      const launches = [
+        { configForm: "separate", thp: undefined },
+        { configForm: "equals", thp: "1" },
+      ];
       const observed = await Promise.all(
-        ["separate", "equals"].map((configForm) =>
+        launches.map(({ configForm, thp }) =>
           workerArtifacts.fixtureLifetime.run(async () => {
             const directory = workerArtifacts.fixtureDirectory();
-            const { config } = workerBorrowingProbe(directory, undefined, true);
+            const { config } = writeWorkerProbe(
+              directory,
+              `
+import fs from 'node:fs';
+import {Worker} from 'node:worker_threads';
+import {it,expect,vi} from 'vitest';
+import {createPublicSessionCardRenderer} from ${JSON.stringify(pathToFileURL(path.join(root, "src/gateway/control-ui-public-session-card.ts")).href)};
+vi.mock('node:worker_threads',async(importOriginal)=>{
+  const actual=await importOriginal();
+  return {...actual,Worker:vi.fn(function(...args){return new actual.Worker(...args);})};
+});
+it('renders through the compiled worker before exporting dependencies',async()=>{
+  const renderer=createPublicSessionCardRenderer();
+  try {
+    const png=await renderer.render({title:'Compiler dependency proof',messageCount:1,host:'example.invalid'});
+    expect(png.length).toBeGreaterThan(100);
+    expect(png.subarray(0,8).toString('hex')).toBe('89504e470d0a1a0a');
+    const workerUrl=vi.mocked(Worker).mock.calls.map(([url])=>String(url)).find(url=>url.endsWith('/dist/gateway/control-ui-public-session-card.worker.js'));
+    expect(workerUrl).toBeDefined();
+    fs.appendFileSync(${JSON.stringify(path.join(directory, "generations.jsonl"))},JSON.stringify(workerUrl)+'\\n');
+  } finally { await renderer.dispose(); }
+});
+`,
+              "",
+              true,
+            );
             const observationDirectory = path.join(directory, "observations");
             fs.mkdirSync(observationDirectory);
             const launcher = writeFixture(
@@ -1016,10 +1046,10 @@ import {resolveSharedVitestCompilerEnv} from ${JSON.stringify(pathToFileURL(path
 import {runVitestShutdownCommand} from ${JSON.stringify(pathToFileURL(path.join(root, "test/helpers/vitest-shutdown-command.ts")).href)};
 const ownerEnv = resolveSharedVitestCompilerEnv([process.env]);
 delete ownerEnv.OPENCLAW_VITEST_OBSERVATION_DIR;
-const owner = createVitestWorkerRun(ownerEnv);
+const owner = createVitestWorkerRun(Object.freeze(ownerEnv));
 try {
   const result = await runVitestShutdownCommand({
-    workerRun: owner, env: process.env,
+    workerRun: owner, env: { ...process.env, NODE_OPTIONS: ${JSON.stringify(process.env.NODE_OPTIONS)} },
     args: [${JSON.stringify(path.join(root, "scripts/run-vitest.mjs"))}, ...process.argv.slice(2)],
   });
   process.stdout.write(result.stdout);
@@ -1033,7 +1063,9 @@ try {
               "compiler-budget.mjs",
               `import fs from "node:fs";
 if (process.argv[1]?.endsWith("vitest-worker-compiler.mts")) {
-  fs.writeFileSync(${JSON.stringify(budgetReceipt)}, JSON.stringify([process.env.RAYON_NUM_THREADS, process.env.TOKIO_WORKER_THREADS]));
+  fs.writeFileSync(${JSON.stringify(budgetReceipt)}, JSON.stringify([
+    process.env.RAYON_NUM_THREADS, process.env.TOKIO_WORKER_THREADS, process.env.MIMALLOC_ALLOW_THP,
+  ]));
 }`,
             );
             const result = await node(
@@ -1054,13 +1086,18 @@ if (process.argv[1]?.endsWith("vitest-worker-compiler.mts")) {
                 ...testRunnerFixtureEnv(),
                 OPENCLAW_VITEST_MAX_WORKERS: "2",
                 OPENCLAW_VITEST_OBSERVATION_DIR: observationDirectory,
+                MIMALLOC_ALLOW_THP: thp,
                 RAYON_NUM_THREADS: "",
                 TOKIO_WORKER_THREADS: "",
                 NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import ${pathToFileURL(preload).href}`,
               },
             );
             expect(result.code, result.stderr + result.stdout).toBe(0);
-            expect(JSON.parse(fs.readFileSync(budgetReceipt, "utf8"))).toEqual(["2", "2"]);
+            expect(JSON.parse(fs.readFileSync(budgetReceipt, "utf8"))).toEqual([
+              "2",
+              "2",
+              thp ?? (process.platform === "linux" ? "0" : null),
+            ]);
             expect(result.stderr.match(/\[vitest-workers\] prepared/g)).toHaveLength(1);
             const generations = fs
               .readFileSync(path.join(directory, "generations.jsonl"), "utf8")
@@ -1076,17 +1113,24 @@ if (process.argv[1]?.endsWith("vitest-worker-compiler.mts")) {
             const captured = decodeTestObservations(exported.observations);
             const sourceInputs = expect.arrayContaining([
               "src/infra/runtime-process-entrypoints.ts",
-              "src/infra/sqlite-readonly-location.worker.ts",
+              "src/gateway/control-ui-public-session-card.worker.ts",
+              "src/gateway/control-ui-public-session-card-render.ts",
+              "src/gateway/assets/session-card/Lato-Regular.ttf",
+              "src/gateway/assets/session-card/Lato-Bold.ttf",
+              "src/gateway/assets/session-card/InstrumentSerif-Regular.ttf",
+              "src/gateway/assets/session-card/IBMPlexMono-Regular.ttf",
             ]);
             expect(captured.invocations.flatMap((invocation) => invocation.files)).toEqual([
               expect.objectContaining({
                 complete: true,
                 outcome: "passed",
+                cases: { passed: 1, failed: 0, skipped: 0, pending: 0 },
                 dependencies: sourceInputs,
               }),
               expect.objectContaining({
                 complete: true,
                 outcome: "passed",
+                cases: { passed: 1, failed: 0, skipped: 0, pending: 0 },
                 dependencies: sourceInputs,
               }),
             ]);

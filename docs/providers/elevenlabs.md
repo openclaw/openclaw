@@ -7,9 +7,9 @@ read_when:
 title: "ElevenLabs"
 ---
 
-OpenClaw uses ElevenLabs for text-to-speech, batch speech-to-text with Scribe
-v2, and streaming STT with Scribe v2 Realtime. The plugin is bundled and
-enabled by default; no `plugins install` step is needed.
+OpenClaw uses ElevenLabs for text-to-speech, speech-to-text with Scribe
+v2, and live transcription with Scribe v2 Realtime. The plugin is bundled and
+enabled by default.
 
 | Capability               | OpenClaw surface                                                     | Default                  |
 | ------------------------ | -------------------------------------------------------------------- | ------------------------ |
@@ -19,8 +19,7 @@ enabled by default; no `plugins install` step is needed.
 
 ## Authentication
 
-Set `ELEVENLABS_API_KEY` in the environment. `XI_API_KEY` is also accepted for
-compatibility with existing ElevenLabs tooling.
+Set `ELEVENLABS_API_KEY` in the environment. `XI_API_KEY` also works.
 
 ```bash
 export ELEVENLABS_API_KEY="..."
@@ -42,21 +41,13 @@ export ELEVENLABS_API_KEY="..."
 }
 ```
 
-Set `modelId` to `eleven_v3` to use ElevenLabs v3 TTS. OpenClaw keeps
-`eleven_multilingual_v2` as the default for existing installs.
+Set `modelId` to `eleven_v3` to use ElevenLabs v3 TTS.
 
-OpenClaw no longer advertises `eleven_monolingual_v1`. Saved selections, including
-`agents.defaults.voiceModel.primary` and `fallbacks`, use `eleven_multilingual_v2`
-at runtime without rewriting your configuration files. ElevenLabs announced v1
-removal on July 9, 2026 ([upstream notice](https://elevenlabs.io/docs/changelog/2026/6/8),
-checked December 8, 2026).
+If you selected `eleven_monolingual_v1`, OpenClaw uses `eleven_multilingual_v2` instead;
+[ElevenLabs announced v1's removal](https://elevenlabs.io/docs/changelog/2026/6/8).
 
-Discord voice channels use ElevenLabs' streaming TTS endpoint when ElevenLabs
-is the selected `voice.tts`/`tts` provider: playback starts from the
-returned audio stream instead of waiting for OpenClaw to download the whole
-audio file first. `latencyTier` maps to ElevenLabs' `optimize_streaming_latency`
-query parameter for models that accept it; OpenClaw omits that parameter for
-`eleven_v3`, which rejects it.
+Discord voice channels start playback as the audio streams in. `latencyTier` sets
+ElevenLabs' `optimize_streaming_latency`; it has no effect on `eleven_v3`.
 
 ## Speech-to-text
 
@@ -75,18 +66,11 @@ Use Scribe v2 for inbound audio attachments and short recorded voice segments:
 }
 ```
 
-OpenClaw sends multipart audio to ElevenLabs `/v1/speech-to-text` with
-`model_id: "scribe_v2"`. Language hints map to `language_code` when present.
-
 ### Provider options
 
 Set `providerOptions.elevenlabs` on `tools.media.audio` or a
-`tools.media.models[]` audio entry to forward `no_verbatim`, `tag_audio_events`,
-and `diarize` to `POST /v1/speech-to-text`. Other keys are ignored.
-
-`no_verbatim` is only supported by `scribe_v2`; other models may ignore it.
-`diarize` is forwarded, but OpenClaw currently uses only the transcript text,
-so speaker labels are not shown in chat.
+`tools.media.models[]` audio entry. It accepts `no_verbatim` (`scribe_v2` only), `tag_audio_events`,
+and `diarize`. OpenClaw uses only the transcript text, so speaker labels are not shown.
 
 ```json5
 {
@@ -109,8 +93,7 @@ so speaker labels are not shown in chat.
 
 ## Streaming STT
 
-The bundled `elevenlabs` plugin registers Scribe v2 Realtime for Voice Call and
-Google Meet agent-mode streaming transcription.
+Scribe v2 Realtime works with Voice Call and Google Meet agent mode.
 
 | Setting         | Config path                                                               | Default                                                                                   |
 | --------------- | ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
@@ -121,15 +104,12 @@ Google Meet agent-mode streaming transcription.
 | Commit strategy | `...elevenlabs.commitStrategy`                                            | `vad`                                                                                     |
 | Language        | `...elevenlabs.languageCode`                                              | (unset)                                                                                   |
 
-With `vad` (the default), Scribe decides when a transcript segment is final. With
+With `vad`, Scribe decides when a transcript segment is final. With
 [`manual`](https://elevenlabs.io/docs/eleven-api/guides/how-to/speech-to-text/realtime/transcripts-and-commit-strategies#manual-commit),
-OpenClaw streams audio without splitting at packet boundaries. It commits after
-speech is followed by 800 ms of quiet audio. Closing the stream still flushes the
-last segment, even if the speaker was quiet.
+OpenClaw ends a segment after 800 ms of quiet audio.
 
-The saved auth profile is used only when ElevenLabs is the named provider, for example
-`streaming.provider: "elevenlabs"`. Automatic selection counts only the config and
-environment keys.
+The saved auth profile is used only when you set
+`streaming.provider: "elevenlabs"`.
 
 ```json5
 {
@@ -155,12 +135,6 @@ environment keys.
   },
 }
 ```
-
-<Note>
-Voice Call receives Twilio media as 8 kHz G.711 u-law. The ElevenLabs realtime
-provider defaults to `ulaw_8000`, so telephony frames can be forwarded without
-transcoding.
-</Note>
 
 For Google Meet agent mode, set
 `plugins.entries.google-meet.config.realtime.transcriptionProvider` to

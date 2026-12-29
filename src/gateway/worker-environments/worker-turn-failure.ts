@@ -1,4 +1,5 @@
 import { logWarn } from "../../logger.js";
+import { isGatewayRestartDraining } from "../../process/gateway-work-admission.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { WORKER_ADMISSION_DEADLINE_MS } from "../../worker/worker-connection-contract.js";
 import { WorkerNodeLostError } from "../../worker/worker-node-loss.js";
@@ -10,7 +11,12 @@ import type {
 } from "./placement-store.js";
 import { matchesWorkerPlacementTarget } from "./placement-target.js";
 import { findPendingWorkerWorkspaceResult } from "./placement-workspace-result.js";
+import type { WorkerWorkspacePendingResult } from "./placement-workspace-result.types.js";
 import type { WorkerEnvironmentService } from "./service.js";
+import {
+  hasUnfinishedWorkspaceSave,
+  holdsUnsavedDeviceWorkspace,
+} from "./unsaved-device-workspace.js";
 import { boundedWorkerError } from "./worker-error.js";
 import { releaseClaimIfOwned, type WorkerTurnAdmissionOptions } from "./worker-turn-admission.js";
 import { AcceptedWorkspacePublicationIndeterminateError } from "./workspace-accepted-publication.js";
@@ -49,6 +55,29 @@ export class WorkerWorkspaceReconciliationError extends Error {
 
 const TERMINAL_WORKER_CLEANUP_GRACE_MS = 30_000;
 
+async function releaseFailedWorkspaceSave(
+  options: Pick<WorkerTurnAdmissionOptions, "placements"> & {
+    environments: Pick<WorkerTurnEnvironmentService, "get">;
+  },
+  placement: ActiveWorkerPlacement,
+  claim: WorkerSessionTurnClaim,
+  pending: WorkerWorkspacePendingResult,
+  error: unknown,
+): Promise<void> {
+  if (
+    holdsUnsavedDeviceWorkspace(
+      options.environments.get(placement.environmentId),
+      placement,
+      pending,
+    ) &&
+    !(await hasUnfinishedWorkspaceSave(options.placements, pending))
+  ) {
+    await options.placements.cancelWorkspaceResultAndReleaseTurn(claim, { reason: "save-failed" });
+  } else {
+    await options.placements.failWorkspaceResultAndReleaseTurn(pending, error);
+  }
+}
+
 export async function prepareWorkerTurnFailure(
   options: WorkerTurnAdmissionOptions & { environments: WorkerTurnEnvironmentService },
   placement: ActiveWorkerPlacement,
@@ -73,8 +102,8 @@ export async function prepareWorkerTurnFailure(
   }
   const pendingWorkspaceResult = await findPendingWorkerWorkspaceResult(placements, claim);
   if (pendingWorkspaceResult) {
-    if (claim.owner.kind === "local") {
-      await placements.failWorkspaceResultAndReleaseTurn(pendingWorkspaceResult, error);
+    if (claim.owner.kind === "local" && !isGatewayRestartDraining()) {
+      await releaseFailedWorkspaceSave(options, placement, claim, pendingWorkspaceResult, error);
     } else {
       await placements.handoffWorkspaceResultRecovery(claim);
     }

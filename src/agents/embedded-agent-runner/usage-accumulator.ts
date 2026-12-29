@@ -3,6 +3,7 @@ import {
   cacheCoverageFields,
   hasBillableUsage,
   hasRecordedUsageCost,
+  mergeCacheTelemetry,
   unmeasuredCacheInput,
   USAGE_COST_COMPONENTS,
 } from "../usage.js";
@@ -14,7 +15,7 @@ export type UsageAccumulator = {
   output: number;
   cacheRead: number;
   cacheWrite: number;
-  cacheTelemetry?: NormalizedUsage["cacheTelemetry"] | null;
+  cacheTelemetry?: NormalizedUsage["cacheTelemetry"];
   cacheReadReported?: true;
   cacheUnmeasuredInput?: number;
   cacheWriteReported?: true;
@@ -25,6 +26,8 @@ export type UsageAccumulator = {
   usageReport?: NormalizedUsage["usageReport"];
   cost: NormalizedUsage["cost"] | "unavailable";
   costStatus?: NormalizedUsage["costStatus"];
+  /** At least one call has no known price, so `cost` is only a subtotal. */
+  costMissing?: true;
   assistantTurns: number;
   bridgeCalls?: EmbeddedAgentMeta["bridgeCalls"];
   toolSummary?: { calls: number; tools: string[]; failures: number };
@@ -45,11 +48,10 @@ export const mergeUsageIntoAccumulator = (
   target: UsageAccumulator,
   usage: NormalizedUsage | undefined,
 ) => {
-  if (usage?.costStatus) {
+  if (usage?.costStatus === "unavailable") {
+    target.costMissing = true;
+  } else if (usage?.costStatus && target.costStatus !== "partial") {
     target.costStatus = usage.costStatus;
-    if (usage.costStatus === "unavailable") {
-      target.cost = "unavailable";
-    }
   }
   if (usage?.usageReport?.state === "unavailable") {
     target.usageReport = usage.usageReport;
@@ -60,13 +62,7 @@ export const mergeUsageIntoAccumulator = (
     return;
   }
   target.usageReport ??= usage.usageReport;
-  // An omitted read count can be normalized to zero. Keep an explicit gap across
-  // retries, and only confirm availability when every call did (null means unspecified).
-  if (usage.cacheTelemetry?.state === "unavailable" || target.cacheTelemetry === undefined) {
-    target.cacheTelemetry = usage.cacheTelemetry ?? null;
-  } else if (!usage.cacheTelemetry && target.cacheTelemetry?.state === "available") {
-    target.cacheTelemetry = null;
-  }
+  target.cacheTelemetry = mergeCacheTelemetry(target, usage);
   target.cacheUnmeasuredInput = (target.cacheUnmeasuredInput ?? 0) + unmeasuredCacheInput(usage);
   const callTotal =
     usage.total ??
@@ -86,6 +82,9 @@ export const mergeUsageIntoAccumulator = (
   }
   target.reasoningTokens += usage.reasoningTokens ?? 0;
   target.total += callTotal;
+  if (usage.costStatus === "unavailable") {
+    return;
+  }
   if (target.cost === "unavailable" || !usage.cost) {
     target.cost = "unavailable";
     return;
@@ -168,7 +167,17 @@ export const toNormalizedUsage = (usage: UsageAccumulator): NormalizedUsage | un
     USAGE_COST_COMPONENTS.some((key) => usage[key] > 0) ||
     usage.reasoningTokens > 0 ||
     usage.total > 0;
-  const cost = usage.cost === "unavailable" ? undefined : usage.cost;
+  // A subtotal of zero says nothing about what the run cost.
+  const cost =
+    usage.cost === "unavailable" || (usage.costMissing && !usage.cost?.total)
+      ? undefined
+      : usage.cost;
+  const costStatus =
+    usage.costMissing || (usage.costStatus && !cost)
+      ? cost
+        ? "partial"
+        : "unavailable"
+      : usage.costStatus;
   if (!usage.usageReport && !hasUsage && !cost) {
     return undefined;
   }
@@ -186,8 +195,6 @@ export const toNormalizedUsage = (usage: UsageAccumulator): NormalizedUsage | un
     ...(usage.reasoningTokens > 0 ? { reasoningTokens: usage.reasoningTokens } : {}),
     total: usage.usageReport ? usage.total : usage.total || derivedTotal || undefined,
     ...(cost ? { cost: { ...cost } } : {}),
-    ...(usage.costStatus
-      ? { costStatus: usage.cost === "unavailable" ? "unavailable" : "complete" }
-      : {}),
+    ...(costStatus ? { costStatus } : {}),
   };
 };

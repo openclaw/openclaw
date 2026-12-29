@@ -1,4 +1,7 @@
-import { requiresReasoningContentReplay } from "@openclaw/ai/internal/openai-completions-compat";
+import {
+  observesStreamedReasoning,
+  requiresReasoningContentReplay,
+} from "@openclaw/ai/internal/openai-completions-compat";
 import { isOpenAIResponsesApi } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
@@ -72,7 +75,9 @@ function buildUnownedProviderTransportReplayFallback(
         }
       : undefined,
     dropReasoningFromHistory: isStrictOpenAiCompatible
-      ? params.model?.reasoning !== true && !requiresReasoningContentReplay(params.modelId)
+      ? params.model?.reasoning !== true &&
+        !observesStreamedReasoning(params.model) &&
+        !requiresReasoningContentReplay(params.modelId)
       : undefined,
     applyAssistantFirstOrderingFix: isGoogle || isStrictOpenAiCompatible ? true : undefined,
     validateGeminiTurns: isGoogle || isStrictOpenAiCompatible ? true : undefined,

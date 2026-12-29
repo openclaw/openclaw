@@ -65,6 +65,10 @@ export function createGatewayContext() {
         timeoutMs: options?.timeoutMs,
         signal: options?.signal,
         assertDispatchCurrent: options?.assertCurrent,
+        onDispatch: options?.onDispatch,
+        ...(options?.expectedSessionMutationTarget
+          ? { expectedSessionMutationTarget: options.expectedSessionMutationTarget }
+          : {}),
       }),
     sendNotice: async () => {
       throw new Error("Unexpected lifecycle notice");

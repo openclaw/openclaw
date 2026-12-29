@@ -19,6 +19,7 @@ import {
 } from "../plugins/overview.tsx";
 import { TemplateArtwork } from "./template-artwork.tsx";
 import { createTemplateAutomationDialog } from "./template-automation-dialog.tsx";
+import { createTemplatePluginDialog } from "./template-plugin-dialog.tsx";
 import { TemplatePluginIcon, TemplatePluginName } from "./template-plugin-icon.tsx";
 import type { TemplateCatalogDetail, TemplateCatalogEntry } from "./templates-catalog-client.ts";
 import "../../styles/sidebar-markdown.css";
@@ -200,6 +201,7 @@ function TemplatePersonality(props: {
 function TemplateContents(props: { view: TemplatesCatalogViewProps }) {
   const contents = createMemo(() => props.view.readDetail()!.contents);
   const automation = createTemplateAutomationDialog();
+  const plugin = createTemplatePluginDialog(() => props.view);
   const soul = createMemo(() =>
     contents().instructions.find((file) => file.name === "SOUL.md" && file.excerpt),
   );
@@ -278,12 +280,16 @@ function TemplateContents(props: { view: TemplatesCatalogViewProps }) {
                 </span>
               </Show>
             ) : undefined,
-          details: (
-            <p>
-              {item.kind === "plugin" ? t("tabs.plugin") : t("tabs.mcp")}
-              {item.kind === "plugin" && item.source === "clawhub" ? ` · ${item.version}` : ""}
-            </p>
-          ),
+          onOpen:
+            item.kind === "plugin" && item.source === "clawhub"
+              ? () => plugin.open(item)
+              : undefined,
+          details:
+            item.kind === "mcpServer" ? (
+              <p>{t("tabs.mcp")}</p>
+            ) : item.source === "bundled" ? (
+              <p>{t("tabs.plugin")}</p>
+            ) : undefined,
         })),
         () => (
           <Icon name="plug" />
@@ -300,6 +306,7 @@ function TemplateContents(props: { view: TemplatesCatalogViewProps }) {
           <Icon name="clock" />
         ),
       )}
+      <plugin.Dialog />
       <automation.Dialog />
     </>
   );
@@ -440,35 +447,24 @@ declare module "@solidjs/web" {
 }
 
 export function TemplateAddFeedback(props: { view: TemplatesCatalogViewProps }) {
-  const failure = () =>
-    props.view.addFailure?.entry.packageName === props.view.selected?.packageName
-      ? props.view.addFailure?.message
-      : undefined;
   return (
-    <>
-      <Show when={failure()}>
-        <InlineAlert tone="danger" role="alert">
-          {failure()}
-        </InlineAlert>
-      </Show>
-      <Show when={props.view.consentWarning}>
-        <section class="templates-add-consent stack" aria-label={t("templatesCatalog.trustReview")}>
-          {renderTemplateTrustWarning(props.view.consentWarning!)}
-          <div class="template-actions templates-add-consent__actions">
-            <button type="button" class="btn" onClick={() => props.view.onCancelConsent()}>
-              {t("common.cancel")}
-            </button>
-            <button
-              type="button"
-              class="btn primary"
-              disabled={props.view.applying}
-              onClick={() => void props.view.onConfirmConsent()}
-            >
-              {t("templatesCatalog.addAnyway")}
-            </button>
-          </div>
-        </section>
-      </Show>
-    </>
+    <Show when={props.view.consentWarning}>
+      <section class="templates-add-consent stack" aria-label={t("templatesCatalog.trustReview")}>
+        {renderTemplateTrustWarning(props.view.consentWarning!)}
+        <div class="template-actions templates-add-consent__actions">
+          <button type="button" class="btn" onClick={() => props.view.onCancelConsent()}>
+            {t("common.cancel")}
+          </button>
+          <button
+            type="button"
+            class="btn primary"
+            disabled={props.view.applying}
+            onClick={() => void props.view.onConfirmConsent()}
+          >
+            {t("templatesCatalog.addAnyway")}
+          </button>
+        </div>
+      </section>
+    </Show>
   );
 }
