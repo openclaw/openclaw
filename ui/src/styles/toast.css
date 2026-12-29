@@ -265,13 +265,19 @@
     --update-connection-space: 44px;
   }
 
-  .chat-pane-primary-column,
-  .sidebar-region > .chat[data-region="main"] {
+  .sidebar-region > .chat[data-region="main"] > .chat-main__conversation-frame {
+    margin-top: calc(var(--update-strip-space) + var(--update-connection-space, 0px));
+  }
+
+  .chat-pane-primary-column {
     padding-top: calc(var(--update-strip-space) + var(--update-connection-space, 0px));
   }
 
   .chat-mobile-host {
-    max-height: calc(100% - 54px - var(--update-strip-space) - var(--update-connection-space, 0px));
+    --update-strip-space: initial;
+    max-height: calc(
+      100% - 54px - var(--update-strip-height) - var(--update-connection-space, 0px)
+    );
   }
 
   .chat-mobile-host .chat-pane-primary-column {
@@ -341,6 +347,13 @@ openclaw-app:has(.shell--mobile-nav[data-update-strip]) openclaw-toast-host {
 openclaw-app:has(.shell--mobile-nav[data-update-strip]) .cmd-palette-overlay {
   > .oc-modal-dialog {
     --cmd-palette-top: max(min(20dvh, 160px), var(--safe-area-top) + var(--update-strip-height));
+  }
+
+  .cmd-palette__creation-error {
+    position: static;
+    width: 100%;
+    max-height: 30dvh;
+    translate: none;
   }
 
   .app-toast-lanes {
