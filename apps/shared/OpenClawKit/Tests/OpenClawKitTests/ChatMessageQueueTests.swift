@@ -116,6 +116,8 @@ struct ChatMessageQueueViewModelTests {
         #expect(model.messageQueue.held.map(\.id) == (waits ? [message.id] : []))
         #expect(model.hasBlockingRunActivity == !waits)
         #expect(model.hasAbortableRun == !waits)
+        model.input = "And then?"
+        #expect(model.sendModeChoices.isEmpty)
 
         model.pendingRuns = ["q", "steered"]
         #expect(model.hasBlockingRunActivity)

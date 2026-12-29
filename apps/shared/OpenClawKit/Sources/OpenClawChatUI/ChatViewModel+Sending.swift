@@ -43,7 +43,7 @@ extension OpenClawChatViewModel {
     }
 
     var canChooseSendMode: Bool {
-        !self.usesSuggestionComposer && (self.hasBlockingRunActivity || self.awaitsPromisedResult) && self.canSend &&
+        !self.usesSuggestionComposer && self.sendsFollowUp && self.canSend &&
             !Self.isSlashCommandDraft(self.input.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
@@ -60,6 +60,10 @@ extension OpenClawChatViewModel {
     public var hasDraftToSend: Bool {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         return !trimmed.isEmpty || !self.composerAttachments.isEmpty
+    }
+
+    var sendsFollowUp: Bool {
+        self.hasBlockingRunActivity || self.outbox != nil && self.awaitsPromisedResult
     }
 
     var hasBlockingRunActivity: Bool {
@@ -169,7 +173,7 @@ extension OpenClawChatViewModel {
             trimmed: text.trimmingCharacters(in: .whitespacesAndNewlines),
             session: session,
             replyTarget: nil,
-            queueMode: self.hasBlockingRunActivity ? self.defaultFollowUpMode : nil,
+            queueMode: self.sendsFollowUp ? self.defaultFollowUpMode : nil,
             composerSessionKey: self.visibleComposerKey,
             composerRevision: self.composerRevision(for: session.key),
             optimisticMessageID: nil,
@@ -660,7 +664,7 @@ extension OpenClawChatViewModel {
             session: currentSessionSnapshot(),
             replyTarget: Self.isSlashCommandDraft(trimmed) ? nil : replyTarget,
             queueMode: queueMode ?? (
-                self.hasBlockingRunActivity && self.canSendDuringRun && !Self.isSlashCommandDraft(trimmed)
+                self.sendsFollowUp && self.canSendDuringRun && !Self.isSlashCommandDraft(trimmed)
                     ? defaultFollowUpMode : nil),
             composerSessionKey: visibleComposerKey,
             composerRevision: composerRevision(for: sessionKey),
@@ -753,7 +757,7 @@ extension OpenClawChatViewModel {
         // session-scoped: other sessions are separate conversations with no
         // ordering contract.
         if outbox != nil,
-           draft.queueMode != nil || self.hasBlockingRunActivity || self.awaitsPromisedResult ||
+           draft.queueMode != nil || self.sendsFollowUp ||
            self.unappliedNewChatDraft(for: draft.session)?.settings ?? .init() != .init() ||
            shouldPersistAttachmentDraft || mustPreserveOutboxOrder
         {
