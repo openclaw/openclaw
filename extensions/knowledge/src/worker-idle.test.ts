@@ -158,7 +158,7 @@ it("cancels an abandoned project scan and rechecks edits for subsequent recalls"
     });
   };
   afterTest(() => admission.mockRestore());
-  const request = { kind: "project" as const, limit: 48 };
+  const request = { limit: 48 };
   const recall = (access = current) =>
     stores.recallRead(runtime.vaultId, "memoryCandidates", access, request);
   expireAfterDispatch();
