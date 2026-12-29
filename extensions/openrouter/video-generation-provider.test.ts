@@ -287,6 +287,22 @@ describe("openrouter video generation provider", () => {
     ]);
   });
 
+  it.each([
+    { input: "image", enabled: true },
+    { input: "text", enabled: false },
+  ])("maps zero-frame $input models from input modalities", async ({ input, enabled }) => {
+    mockCatalog([
+      { id: "test/zero-frames", supported_frame_images: [], input_modalities: [{ type: input }] },
+    ]);
+
+    const rows = await listOpenRouterVideoModelCatalog(catalogContext(customConfig()));
+    expect(rows?.[0]?.capabilities?.imageToVideo).toEqual({
+      enabled,
+      maxVideos: 1,
+      supportedImageRoles: ["reference_image"],
+    });
+  });
+
   it("keeps reference images out of the frame budget", async () => {
     const model = "test/one-frame";
     mockCatalog([{ id: model, supported_frame_images: ["first_frame"] }]);
