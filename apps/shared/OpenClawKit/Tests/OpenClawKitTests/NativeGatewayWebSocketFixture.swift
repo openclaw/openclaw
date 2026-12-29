@@ -40,6 +40,7 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
         var status = 200
         var headers: [String: String] = [:]
         var body = Data()
+        var interim = ""
         var holdBody = false
         var holdHeaders = false
     }
@@ -468,7 +469,7 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
         let head = (["HTTP/1.1 \(response.status) Fixture"] +
             headers.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)" } + ["", ""])
             .joined(separator: "\r\n")
-        var data = Data(head.utf8)
+        var data = Data((response.interim + head).utf8)
         if request.method != "HEAD", !response.holdBody { data.append(response.body) }
         client.connection.send(content: data, completion: .contentProcessed { [weak self] error in
             if error != nil || !response.holdBody { self?.close(index) }

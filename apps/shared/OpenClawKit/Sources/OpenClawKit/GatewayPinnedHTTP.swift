@@ -107,17 +107,26 @@ struct GatewayPinnedHTTP: Sendable {
     }
 
     private func read(url: URL, maximumBytes: Int?, allowsRedirects: Bool = false) async throws -> Result {
-        let message = CFHTTPMessageCreateEmpty(nil, false).takeRetainedValue()
+        var message = CFHTTPMessageCreateEmpty(nil, false).takeRetainedValue()
         var received = 0
         var ended = false
         repeat {
-            let (bytes, complete) = try await self.receive()
+            var bytes: Data
+            (bytes, ended) = try await self.receive()
             received += bytes.count
-            ended = complete
-            guard received <= Self.headerLimit, bytes.withUnsafeBytes({ buffer in
-                guard let base = buffer.bindMemory(to: UInt8.self).baseAddress else { return false }
-                return CFHTTPMessageAppendBytes(message, base, bytes.count)
-            }) else { throw URLError(.cannotParseResponse) }
+            guard received <= Self.headerLimit else { throw URLError(.cannotParseResponse) }
+            repeat {
+                guard bytes.withUnsafeBytes({ buffer in
+                    guard let base = buffer.bindMemory(to: UInt8.self).baseAddress else { return false }
+                    return CFHTTPMessageAppendBytes(message, base, bytes.count)
+                }) else { throw URLError(.cannotParseResponse) }
+                guard self.isBoundedGET, CFHTTPMessageIsHeaderComplete(message) else { break }
+                let status = CFHTTPMessageGetResponseStatusCode(message)
+                guard status != 101 else { throw URLError(.badServerResponse) }
+                guard (100..<200).contains(status) else { break }
+                bytes = CFHTTPMessageCopyBody(message)?.takeRetainedValue() as Data? ?? Data()
+                message = CFHTTPMessageCreateEmpty(nil, false).takeRetainedValue()
+            } while !bytes.isEmpty
         } while !ended && !CFHTTPMessageIsHeaderComplete(message)
 
         guard let response = Self.response(message, url: url) else {

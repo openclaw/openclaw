@@ -161,7 +161,7 @@ struct GatewayTLSRequestTests {
             if request.target == "/start" {
                 return .init(status: 302, headers: ["Location": "/image"], body: Data(count: 20), holdBody: true)
             }
-            return .init(body: Data([1, 2, 3]))
+            return .init(body: Data([1, 2, 3]), interim: "HTTP/1.1 103 Early Hints\r\n\r\n")
         }
         let session = GatewayTLSPinningSession(params: .init(
             required: true, expectedFingerprint: server.fingerprint, allowTOFU: false, storeKey: nil))
@@ -169,6 +169,7 @@ struct GatewayTLSRequestTests {
         let url = try #require(URL(string: "https://127.0.0.1:\(server.port)/start"))
         let (data, response) = try await session.data(for: URLRequest(url: url, timeoutInterval: 3), maximumBytes: 3)
         #expect(response.url?.path == "/image")
+        #expect((response as? HTTPURLResponse)?.statusCode == 200)
         #expect(data == Data([1, 2, 3]))
     }
 
