@@ -153,6 +153,7 @@ function wrapMiMoStream({
       ["high", "max"],
       thinkingLevel,
       extraParams,
+      options,
     );
     const overrideOff = override === "none" || override === "off";
     const configuredType = isRecord(configuredThinking) ? configuredThinking.type : undefined;

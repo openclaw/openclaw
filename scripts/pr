@@ -93,7 +93,7 @@ pr_subcommand_classification() {
     ls | workspace | ci-dispatch)
       printf 'advisory\n'
       ;;
-    gc | lock-recover | dependency-cache-recover | dependency-hold-release | tooling-recover | review-transition-recover | worktree-recovery-plan | worktree-recover | review-init | review-checkout-main | review-checkout-pr | review-claim | review-guard | review-artifacts-init | review-validate-artifacts | review-tests | prepare-init | prepare-correction-init | prepare-correction-continue | prepare-correction-review-init | prepare-workflow-successor | prepare-publish-for-proof | prepare-baseline-refresh | prepare-baseline-successor | prepare-baseline-signing-request | prepare-baseline-signing-continue | prepare-validate-commit | prepare-gates | prepare-push | prepare-sync-head | prepare-run | merge-verify | merge-run | merge-recover | merge-complete)
+    gc | lock-recover | dependency-cache-recover | dependency-hold-release | tooling-recover | review-transition-recover | worktree-recovery-plan | worktree-recover | review-init | review-setup | review-checkout-main | review-checkout-pr | review-claim | review-guard | review-artifacts-init | review-validate-artifacts | review-tests | prepare-init | prepare-correction-init | prepare-correction-continue | prepare-correction-review-init | prepare-workflow-successor | prepare-publish-for-proof | prepare-baseline-refresh | prepare-baseline-successor | prepare-baseline-signing-request | prepare-baseline-signing-continue | prepare-validate-commit | prepare-gates | prepare-push | prepare-sync-head | prepare-run | merge-verify | merge-run | merge-recover | merge-complete)
       printf 'landing\n'
       ;;
     *) return 1 ;;
@@ -125,6 +125,13 @@ if [ "${1-}" = "--dev-wrapper" ]; then
   shift
 fi
 requested_subcommand="${1-}"
+# PR_REVIEW_SETUP_EXISTING_ONLY_V1
+# This command can decline a missing checkout and therefore never needs the provisioner.
+pr_existing_review_only=0
+if [ "$#" -eq 3 ] && [ "$requested_subcommand" = review-setup ] &&
+  [[ "$2" =~ ^[1-9][0-9]*$ ]] && [ "$3" = --existing-only ]; then
+  pr_existing_review_only=1
+fi
 case "$requested_subcommand" in
   worktree-recovery-plan | worktree-recover)
     if ! pr_run_bounded "$GIT_EXEC" --no-lazy-fetch --version >/dev/null 2>&1; then
@@ -826,7 +833,8 @@ try {
       const [head, anchor] = rows.slice(index * 2, index * 2 + 2);
       return !oid.test(head) || !oid.test(anchor) || head !== anchor;
     }).join("\n"));
-  } else if (operation === "verify" || operation === "bootstrap-verify" || operation === "handoff-verify") {
+  } else if (operation === "verify" || operation === "bootstrap-verify" ||
+             operation === "handoff-verify" || operation === "handoff-verify-existing-review") {
     const [directory, ...components] = paths;
     const listing = git(repository, ["ls-tree", "-r", "-z", "--full-tree", revision, "--", ...components]);
     const text = listing.toString("utf8");
@@ -883,9 +891,15 @@ try {
     ) + '"').join("\n") + "\n";
     const actual = git(repository, ["hash-object", "--no-filters", "--stdin-paths"], input);
     if (!actual.equals(Buffer.from([...names.values()].join("\n") + "\n"))) throw new Error("Anchor bytes differ");
-    if (operation === "handoff-verify") {
+    if (operation.startsWith("handoff-verify")) {
       const helper = "scripts/pr-lib/cache-lifetime.mjs";
       if (!names.has("scripts/pr") || !components.includes("scripts/pr-lib")) throw new Error("Incomplete handoff inventory");
+      if (operation === "handoff-verify-existing-review") {
+        const wrapper = git(repository, ["cat-file", "blob", names.get("scripts/pr")]).toString("utf8");
+        if (!wrapper.split("\n").includes("# PR_REVIEW_SETUP_EXISTING_ONLY_V1")) {
+          throw new Error("The selected PR workflow does not support review-setup --existing-only. Use its established review commands.");
+        }
+      }
       if (!names.has(helper) && lstatSync(join(directory, helper), { throwIfNoEntry: false })) {
         throw new Error("Unexpected cache lifetime helper in selected workflow");
       }
@@ -903,7 +917,7 @@ try {
     throw new Error("Unknown wrapper Git operation");
   }
 } catch (error) {
-  if (operation.startsWith("workflow-") || operation.startsWith("bootstrap-") || operation === "handoff-verify") console.error(error.message);
+  if (operation.startsWith("workflow-") || operation.startsWith("bootstrap-") || operation.startsWith("handoff-verify")) console.error(error.message);
   process.exitCode = 1;
 }
 EOF_WRAPPER_GIT
@@ -1184,6 +1198,7 @@ pr_retire_created_anchor() {
 # Keep dependency sourcing independent of wrapper selection. In particular, an
 # older anchor still supplies its own package/version policy to this bootstrap.
 pr_start_dependency_lifetime() {
+  [ "${pr_existing_review_only:-0}" != 1 ] || return 0
   case "$requested_subcommand" in workspace | dependency-cache-recover | dependency-hold-release) return 0 ;; esac
   if [ -n "${OPENCLAW_PR_LIFETIME_FILE:-}" ]; then return; fi
   local cleanup=""
@@ -1202,6 +1217,7 @@ pr_start_dependency_lifetime() {
 }
 
 pr_collect_dependencies() {
+  [ "${pr_existing_review_only:-0}" != 1 ] || return 0
   local mode="${2:-collect}" policy status=0
   if [ "${OPENCLAW_PR_DEFER_CACHE_COLLECTION+x}" = x ]; then
     case "$OPENCLAW_PR_DEFER_CACHE_COLLECTION" in
@@ -1254,6 +1270,15 @@ pr_collect_dependencies() {
   fi
 }
 
+pr_verify_dependency_handoff() {
+  if [ "$pr_existing_review_only" = 1 ]; then
+    # The capability comes from the verified selected Git blob, never from caller state.
+    pr_batch_wrapper_git handoff-verify-existing-review "$@"
+  else
+    pr_batch_wrapper_git handoff-verify "$@"
+  fi
+}
+
 pr_prepare_dependency_handoff() {
   local pr_handoff_policy=current
   pr_collect_dependencies "$1" handoff "$2" "$3" || return $?
@@ -1267,6 +1292,7 @@ pr_prepare_dependency_handoff() {
 }
 
 pr_materialize_dependencies() {
+  [ "${pr_existing_review_only:-0}" != 1 ] || return 0
   # Discovery and cache recovery use built-ins only. Recovery still authenticates
   # the complete official-main source closure before it can open the ledger.
   case "$requested_subcommand" in workspace | dependency-cache-recover | dependency-hold-release) return 0 ;; esac
@@ -1597,8 +1623,14 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
     pr_batch_wrapper_git bootstrap-cache-recovery-source "$canonical_repo_root" "" >/dev/null || exit 1
   fi
   canonical_self="$canonical_repo_root/scripts/$(basename "${BASH_SOURCE[0]}")"
+  existing_review_needs_handoff=0
+  if [ "$pr_existing_review_only" = 1 ] && [ "$script_self" != "$canonical_self" ]; then
+    existing_review_needs_handoff=1
+  fi
   pr_read_workflow_binding "$@"
-  if [ "$PR_WORKFLOW_BOOTSTRAP" != 1 ] && [ -x "$canonical_self" ] && { [ "$script_self" != "$canonical_self" ] || [ -n "$PR_WORKFLOW_PR" ]; }; then
+  if [ "$PR_WORKFLOW_BOOTSTRAP" != 1 ] &&
+    { [ -x "$canonical_self" ] || [ "$existing_review_needs_handoff" = 1 ]; } &&
+    { [ "$script_self" != "$canonical_self" ] || [ -n "$PR_WORKFLOW_PR" ]; }; then
     linked_inventory=$(pr_git -C "$script_parent_dir" show HEAD:scripts/pr-lib/wrapper-components.txt)
     pr_load_anchor_components "$linked_inventory"
     pr_wrapper_components=("${anchor_components[@]}")
@@ -1612,7 +1644,7 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
       [ -n "$linked_commit" ] &&
         pr_batch_wrapper_git revisions "$script_parent_dir" "$linked_commit" "${pr_wrapper_components[@]}" 2>/dev/null
     ) || linked_wrapper_revision=""
-    if [ "$script_self" != "$canonical_self" ] && [ -z "$PR_WORKFLOW_PR" ] && [ -n "$linked_wrapper_revision" ] &&
+    if [ -x "$canonical_self" ] && [ "$script_self" != "$canonical_self" ] && [ -z "$PR_WORKFLOW_PR" ] && [ -n "$linked_wrapper_revision" ] &&
       canonical_wrapper_revision=$(
         pr_batch_wrapper_git revisions "$canonical_repo_root" HEAD "${pr_wrapper_components[@]}" 2>/dev/null || true
       ) &&
@@ -1655,13 +1687,18 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
       [ "$linked_wrapper_revision" = "$anchor_wrapper_revision" ]; then
       linked_matches_anchor=1
     fi
-    # Node resolves helper imports from their source directory, not the Git owner.
-    # Reuse the verified materializer for code-only linked PR operations.
-    if [ "$linked_matches_anchor" != "1" ] ||
-      { is_locked_pr_command "$requested_subcommand" && [ ! -d "$script_parent_dir/../node_modules" ]; }; then
+    # Existing-only setup can change the linked checkout's source. Keep the
+    # verified launcher and its helpers outside that checkout throughout setup.
+    if [ "$linked_matches_anchor" != "1" ] || [ "$existing_review_needs_handoff" = 1 ] ||
+      { [ "$pr_existing_review_only" = 0 ] && is_locked_pr_command "$requested_subcommand" &&
+        [ ! -d "$script_parent_dir/../node_modules" ]; }; then
       wrapper_route_reason="differs from $anchor_description"
       if [ "$linked_matches_anchor" = "1" ]; then
-        wrapper_route_reason="matches $anchor_description but has no node_modules directory"
+        if [ "$existing_review_needs_handoff" = 1 ]; then
+          wrapper_route_reason="matches $anchor_description but needs a launcher outside the linked checkout"
+        else
+          wrapper_route_reason="matches $anchor_description but has no node_modules directory"
+        fi
       fi
       requested_classification=$(pr_subcommand_classification "$requested_subcommand" 2>/dev/null || true)
       if [ "$linked_matches_anchor" != "1" ] && [ "$dev_wrapper_opt_in" = "1" ] && [ "$requested_classification" = "advisory" ]; then
@@ -1680,13 +1717,13 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
         # changes relative to main. When the canonical checkout is byte-identical
         # to the fetched origin/main anchor, exec-ing it runs exactly the trusted
         # anchor code; announce the substitution so it is never silent.
-        if [ "$script_self" != "$canonical_self" ] && [ -n "$anchor_wrapper_revision" ] &&
+        if [ -x "$canonical_self" ] && [ "$script_self" != "$canonical_self" ] && [ -n "$anchor_wrapper_revision" ] &&
           canonical_wrapper_revision=$(
             pr_batch_wrapper_git revisions "$canonical_repo_root" HEAD "${anchor_components[@]}" 2>/dev/null || true
           ) &&
           [ "$canonical_wrapper_revision" = "$anchor_wrapper_revision" ] &&
           pr_git -C "$canonical_repo_root" -c core.preloadIndex=false diff --quiet HEAD -- "${anchor_components[@]/#/:(top)}"; then
-          anchor_helper=$(pr_batch_wrapper_git handoff-verify "$canonical_repo_root" "$anchor_commit" "$canonical_repo_root" scripts/pr scripts/pr-lib) || exit 1
+          anchor_helper=$(pr_verify_dependency_handoff "$canonical_repo_root" "$anchor_commit" "$canonical_repo_root" scripts/pr scripts/pr-lib) || exit 1
           if [ "$anchor_helper" != bootstrap ]; then
             hold_pr_workflow_selection "$anchor_commit" "$canonical_repo_root" || exit 1
             pr_prepare_dependency_handoff "$canonical_repo_root/scripts/pr-lib/cache-lifetime.mjs" "$anchor_commit" "$anchor_helper" || exit $?
@@ -1733,9 +1770,11 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
             # export fault can never smuggle different code past the
             # trust boundary. The temp dir is 0700 and exec'd immediately —
             # the same TOCTOU class as the canonical-substitution exec above.
-            if anchor_helper=$(pr_batch_wrapper_git handoff-verify "$anchor_git_root" "$anchor_commit" \
+            if anchor_helper=$(pr_verify_dependency_handoff "$anchor_git_root" "$anchor_commit" \
               "$anchor_exec_dir" "${anchor_components[@]}"); then
               anchor_extraction_valid=1
+            elif [ "$pr_existing_review_only" = 1 ]; then
+              exit 1
             fi
           fi
           # A selected export must not replace the separately authenticated
@@ -1774,6 +1813,10 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
           pr_retire_created_anchor "$anchor_exec_dir"
           trap - EXIT HUP INT QUIT PIPE TERM
           exec 9<&-
+        fi
+        if [ "$existing_review_needs_handoff" = 1 ]; then
+          echo "Existing-only review setup could not verify a launcher outside the linked checkout. Run scripts/pr from the canonical checkout." >&2
+          exit 1
         fi
         # HEAD blobs are authoritative here: the uncommitted-wrapper guard above
         # already exited for any staged or unstaged edit to these paths, so
@@ -1937,6 +1980,7 @@ Usage:
     Preserve selected unknown file bytes and restore its journaled source; no transition completion or rebind.
     Requires current official-main tooling and the retained checkout. Exclude other writers until reconciliation.
   scripts/pr review-init <PR>
+  scripts/pr review-setup <PR> [--existing-only]
   scripts/pr review-checkout-main <PR>
   scripts/pr review-checkout-pr <PR>
   scripts/pr review-claim <PR>
@@ -2096,6 +2140,8 @@ main() {
   local cmd="${1-}"
   # Publication purpose is selected by a native entry, never inherited from a shell.
   local PREP_PUBLICATION_PURPOSE=qualified
+  # Only a locked native entry can fill this snapshot; caller environment is not authority.
+  local PR_EXISTING_REVIEW_WORKTREE_STATE=""
   shift || true
 
   if [ "$cmd" = "lock-recover" ]; then
@@ -2325,6 +2371,9 @@ main() {
     ci-dispatch)
       [ "$#" -eq 1 ] || { [ "$#" -eq 3 ] && [ "$2" = --backend ] && [ "$3" = crabbox ]; } || { usage; exit 2; }
       ;;
+    review-setup)
+      [ "$#" -eq 1 ] || [ "$pr_existing_review_only" = 1 ] || { usage; exit 2; }
+      ;;
     review-init | review-checkout-main | review-checkout-pr | review-claim | review-guard | review-artifacts-init | review-validate-artifacts | prepare-init | prepare-correction-init | prepare-correction-continue | prepare-correction-review-init | prepare-baseline-refresh | prepare-baseline-successor | prepare-baseline-signing-request | prepare-baseline-signing-continue | prepare-validate-commit | prepare-gates | prepare-sync-head | prepare-run | merge-verify)
       [ "$#" -ge 1 ] || { usage; exit 2; }
       ;;
@@ -2369,6 +2418,13 @@ main() {
       return 1
     fi
     [ -z "$PR_WORKFLOW_PR" ] || ensure_gh_api_auth
+    if [ "$pr_existing_review_only" = 1 ]; then
+      if [ "$PR_WORKFLOW_BOOTSTRAP" = 1 ]; then
+        echo "Existing-only review setup requires an authenticated main tracking revision." >&2
+        return 1
+      fi
+      enter_worktree "$locked_pr" false review || return 1
+    fi
     admit_pr_workflow_binding "$locked_pr"
     trap 'exit 129' HUP
     trap 'exit 130' INT
@@ -2408,6 +2464,9 @@ main() {
       local pr="${1-}"
       [ -n "$pr" ] || { usage; exit 2; }
       review_init "$pr"
+      ;;
+    review-setup)
+      review_init "$1" pr
       ;;
     review-checkout-main)
       local pr="${1-}"

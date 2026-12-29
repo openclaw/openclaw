@@ -1377,6 +1377,31 @@ describe("runAcpHarnessAttempt agent_end dispatch", () => {
     );
   });
 
+  it.each([
+    ["end_turn", "stop"],
+    ["max_tokens", "length"],
+  ])("records the completion type for ACP stop reason %s", async (stopReason, expected) => {
+    streamMock.consume.mockImplementationOnce(actualStream.consumeAcpTurnStream);
+    const runtime = makeRuntime();
+    runtime.startTurn = ({ requestId }) => ({
+      requestId,
+      promptStarted: Promise.resolve(),
+      events: (async function* (): AsyncGenerator<AcpRuntimeEvent> {
+        yield { type: "text_delta", stream: "output", text: "Partial answer" };
+      })(),
+      result: Promise.resolve({ status: "completed", stopReason }),
+      cancel: async () => {},
+      closeStream: async () => {},
+    });
+
+    const result = await runAttempt(makeInput(), runtime);
+
+    expect(result.currentAttemptAssistant).toMatchObject({
+      stopReason: expected,
+      content: [{ type: "text", text: "Partial answer" }],
+    });
+  });
+
   it("fires agent_end exactly once on cancellation", async () => {
     const agentEnd = installAgentEndHook();
     streamMock.consume.mockResolvedValue({ sawOutput: false, terminalStatus: "cancelled" });
@@ -1906,6 +1931,50 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       visible: "Started.\n\nAll done.",
     },
     {
+      name: "anonymous reply chunks interleaved with usage and thinking updates",
+      agent: "antigravity",
+      advertisesAntigravity: true,
+      events: [
+        chunk("Fir"),
+        usage,
+        chunk("st"),
+        thought,
+        chunk(" "),
+        usage,
+        chunk("line."),
+        usage,
+        chunk("\n"),
+        usage,
+        chunk("Second line."),
+      ],
+      text: "First line.\nSecond line.",
+      visible: "First line.\nSecond line.",
+    },
+    {
+      name: "an anonymous reply after a tool, a whitespace chunk, and a usage update",
+      agent: "antigravity",
+      advertisesAntigravity: true,
+      events: [chunk("Checking."), tool, chunk(" "), usage, chunk("Done.")],
+      text: "Done.",
+      visible: "Done.",
+    },
+    {
+      name: "a standalone control comment split across reply chunks",
+      agent: "antigravity",
+      advertisesAntigravity: true,
+      events: [chunk("Done."), chunk("\n\n<!"), chunk("-- GOAL_"), chunk("COMPLETE -->")],
+      text: "Done.",
+      visible: "Done.",
+    },
+    {
+      name: "a literal control comment in a code example",
+      agent: "antigravity",
+      advertisesAntigravity: true,
+      events: [chunk("Example:\n\n```html\n<!-- GOAL_COMPLETE -->\n```")],
+      text: "Example:\n\n```html\n<!-- GOAL_COMPLETE -->\n```",
+      visible: "Example:\n\n```html\n<!-- GOAL_COMPLETE -->\n```",
+    },
+    {
       name: "a usage update inside another agent's anonymous message",
       events: [chunk("Fir"), usage, chunk("st.")],
       text: "First.",
@@ -1938,9 +2007,13 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     );
     const onAgentEvent = vi.fn();
     const onPartialReply = vi.fn();
+    const runtime = makeRuntime();
+    if ("advertisesAntigravity" in scenario && scenario.advertisesAntigravity) {
+      vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    }
     const result = await runAttempt(
       makeInput({ onAgentEvent, onPartialReply }),
-      makeRuntime(),
+      runtime,
       ["fixture"],
       "agent" in scenario ? scenario.agent : "fixture",
     );
