@@ -145,6 +145,7 @@ import {
 } from "./thread-lifecycle.test-fixtures.js";
 import { buildDeveloperInstructions } from "./thread-prompt.js";
 import { buildTurnStartParams } from "./turn-params.js";
+import { getCodexAppServerTurnRouter } from "./turn-router.js";
 import { readMirrorIdentity } from "./upstream-prompt-provenance.js";
 import * as userInputBridge from "./user-input-bridge.js";
 
@@ -2836,43 +2837,74 @@ describe("runCodexAppServerAttempt", () => {
     );
     expect((await readCodexAppServerBinding(sessionFile))?.threadId).toBe("thread-existing");
   });
-  it("retries turn/start after a native compact turn finishes", async () => {
+  it("does not retry other turn kinds or untyped compact errors", async () => {
+    const { isCodexActiveCompactTurnError } = await import("./run-attempt-state.js");
+    const message = "ActiveTurnNotSteerable { turn_kind: Review }";
+    expect(
+      isCodexActiveCompactTurnError(new CodexAppServerRpcError({ message }, "turn/start")),
+    ).toBe(false);
+    expect(
+      isCodexActiveCompactTurnError(new Error("ActiveTurnNotSteerable { turn_kind: Compact }")),
+    ).toBe(false);
+  });
+  it.each([
+    {
+      refused: "while it runs",
+      refusal: {
+        code: -32603,
+        message: "failed to submit turn input: ActiveTurnNotSteerable { turn_kind: Compact }",
+      },
+    },
+    {
+      refused: "just after it ended",
+      refusal: {
+        message: "cannot steer a compact turn",
+        data: {
+          message: "cannot steer a compact turn",
+          codexErrorInfo: { activeTurnNotSteerable: { turnKind: "compact" } },
+          additionalDetails: null,
+        },
+      },
+    },
+  ])("retries a turn/start refused for a native compact turn $refused", async (testCase) => {
     const { sessionFile, workspaceDir } = createRunPaths();
     await writeExistingBinding(sessionFile, workspaceDir, { dynamicToolsFingerprint: "[]" });
+    const running = testCase.refused === "while it runs";
+    const compactTurn = (status: "inProgress" | "completed") => ({
+      threadId: "thread-existing",
+      turnId: "compact-turn",
+      turn: { id: "compact-turn", status, items: [] },
+    });
     let turnStartCalls = 0;
     const harnessRef: { current?: ReturnType<typeof createAppServerHarness> } = {};
     const harness = createResumeHarness("thread-existing", async (method) => {
       if (method === "turn/start") {
         turnStartCalls += 1;
         if (turnStartCalls === 1) {
-          queueMicrotask(() => {
-            assert(harnessRef.current);
-            void emit(harnessRef.current, "turn/completed", {
-              threadId: "thread-existing",
-              turnId: "compact-turn",
-              turn: { id: "compact-turn", status: "completed", items: [] },
-            });
-          });
-          throw new CodexAppServerRpcError(
-            {
-              message: "cannot steer a compact turn",
-              data: {
-                message: "cannot steer a compact turn",
-                codexErrorInfo: {
-                  activeTurnNotSteerable: { turnKind: "compact" },
-                },
-                additionalDetails: null,
-              },
-            },
-            "turn/start",
-          );
+          assert(harnessRef.current);
+          await (running
+            ? emit(harnessRef.current, "turn/started", compactTurn("inProgress"))
+            : emit(harnessRef.current, "turn/completed", compactTurn("completed")));
+          throw new CodexAppServerRpcError(testCase.refusal, "turn/start");
         }
         return turnStartResult("turn-1");
       }
       return undefined;
     });
     harnessRef.current = harness;
+    const watch = vi.spyOn(
+      getCodexAppServerTurnRouter(harness.client),
+      "watchNativeTurnCompletion",
+    );
     const run = runCodexAppServerAttempt(createParams(sessionFile, workspaceDir));
+    if (running) {
+      await vi.waitFor(
+        () => expect(watch.mock.results.at(-1)?.value).toMatchObject({ state: "pending" }),
+        fastWait,
+      );
+      expect(requestsFor(harness.requests, "turn/start")).toHaveLength(1);
+      await emit(harness, "turn/completed", compactTurn("completed"));
+    }
     await vi.waitFor(
       () => expect(requestsFor(harness.requests, "turn/start")).toHaveLength(2),
       fastWait,

@@ -109,6 +109,9 @@ export function isCodexActiveCompactTurnError(error: unknown): boolean {
   if (!(error instanceof CodexAppServerRpcError)) {
     return false;
   }
+  if (error.message.includes("ActiveTurnNotSteerable { turn_kind: Compact }")) {
+    return true;
+  }
   const data = isJsonObject(error.data) ? error.data : undefined;
   const codexErrorInfo = isJsonObject(data?.codexErrorInfo) ? data.codexErrorInfo : undefined;
   const activeTurn = isJsonObject(codexErrorInfo?.activeTurnNotSteerable)
