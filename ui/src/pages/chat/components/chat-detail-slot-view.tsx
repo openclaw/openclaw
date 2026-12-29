@@ -72,6 +72,9 @@ function revealSessionWorkspaceFile(state: SessionWorkspaceHost, path: string) {
   if (!workspace.tree!.expandedPaths.includes(workspace.browserPath)) {
     workspace.tree!.expandedPaths.push(workspace.browserPath);
   }
+  if (workspace.mobileNavigation) {
+    workspace.mobileNavigation.expandedGroups.workspace = true;
+  }
   workspace.catalogNavigation = captureSessionWorkspaceNavigation(workspace);
   workspace.activeId = `file:${normalizedPath}`;
   workspace.pendingReveal = normalizedPath;

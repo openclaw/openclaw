@@ -317,6 +317,27 @@ export function restoreSessionWorkspaceNavigation(
   sessionWorkspaceForHost(state).publish();
 }
 
+async function confirmWorkspaceFile(
+  state: SessionWorkspaceHost,
+  { sessionKey, agentId }: SessionWorkspaceState,
+  root: string | undefined,
+  relativePath: string,
+) {
+  if (!root) {
+    const result = await state.sessions
+      .getFile(sessionKey, relativePath, { agentId })
+      .catch(() => null);
+    const file = result?.file;
+    return file && !file.missing && (file.workspacePath ?? file.path) === relativePath;
+  }
+  const path = workspaceBrowserFilePath(root, relativePath);
+  const result = await state.sessions
+    .statFiles(sessionKey, [{ path }], { agentId })
+    .catch(() => null);
+  const file = result?.files[0];
+  return file?.path === path && file.status === "file";
+}
+
 export function loadSessionWorkspace(
   state: SessionWorkspaceHost,
   workspace: SessionWorkspaceState,
@@ -333,7 +354,6 @@ export function loadSessionWorkspace(
   setSessionWorkspaceError(workspace, null);
   workspace.pendingReload = false;
   const { sessionKey, browserPath, browserSearch, pendingReveal } = workspace;
-  workspace.pendingReveal = undefined;
   if (force) {
     workspace.list = null;
     workspace.directories = Object.create(null);
@@ -366,29 +386,23 @@ export function loadSessionWorkspace(
           : undefined;
       if (
         revealPath &&
-        files?.root &&
         browser?.truncated &&
         !browser.entries.some((entry) => entry.path === revealPath)
       ) {
-        const path = workspaceBrowserFilePath(files.root, revealPath);
-        const result = await state.sessions
-          .statFiles(sessionKey, [{ path }], { agentId: workspace.agentId })
-          .catch(() => null);
+        const confirmed = await confirmWorkspaceFile(state, workspace, files?.root, revealPath);
         if (!isCurrentListing()) {
           return;
         }
-        const file = result?.files[0];
-        if (
-          workspace.activeId === `file:${revealPath}` &&
-          file?.path === path &&
-          file.status === "file"
-        ) {
+        if (confirmed && workspace.activeId === `file:${revealPath}`) {
           const name = revealPath.slice(revealPath.lastIndexOf("/") + 1);
           browser = {
             ...browser,
             entries: [...browser.entries, { path: revealPath, name, kind: "file" }],
           };
         }
+      }
+      if (!workspace.pendingReload && workspace.pendingReveal === pendingReveal) {
+        workspace.pendingReveal = undefined;
       }
       if (workspace.list && workspace.list.root !== files?.root) {
         workspace.directories = Object.create(null);

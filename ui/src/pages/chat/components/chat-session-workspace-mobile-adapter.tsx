@@ -24,7 +24,10 @@ import { createScrollPosition } from "../../../lib/reactive/scroll-state.ts";
 import { sessionWorkspaceFileKey } from "../../../lib/sessions/workspace.ts";
 import { WorkspaceTranscriptAttachments } from "./chat-session-workspace-attachments.tsx";
 import { workspaceFolderTrail } from "./chat-session-workspace-catalog.ts";
-import { createSessionWorkspaceRead } from "./chat-session-workspace-read.ts";
+import {
+  createSessionWorkspaceRead,
+  createWorkspaceReveal,
+} from "./chat-session-workspace-read.ts";
 import type { SessionWorkspaceProps } from "./chat-sidebar-view-types.ts";
 import { hasTranscriptAttachments, representedArtifactIds } from "./chat-transcript-attachments.ts";
 import "./chat-session-workspace-mobile.css";
@@ -111,7 +114,10 @@ function MobileFileName(props: { name: string; directory?: boolean }) {
   );
 }
 
+type MobileReveal = ReturnType<typeof createWorkspaceReveal<HTMLButtonElement>>;
+
 function MobileFileRow(props: {
+  reveal?: MobileReveal;
   name: string;
   path: string;
   directory?: boolean;
@@ -121,11 +127,15 @@ function MobileFileRow(props: {
   icon: IconName;
   onOpen: () => void;
 }) {
+  let row: HTMLButtonElement;
+  onSettled(() => props.reveal?.register(props.path, row));
   return (
     <li class="chat-workspace-mobile__item">
       <button
         type="button"
+        ref={(button) => (row = button)}
         class="chat-workspace-mobile__row"
+        aria-current={props.reveal?.path() === props.path ? "true" : undefined}
         aria-label={props.path || props.name}
         onClick={() => props.onOpen()}
       >
@@ -209,6 +219,7 @@ function MobileFolderHeader(props: {
 }
 
 function MobileGroupRows(props: {
+  reveal: MobileReveal;
   group: SessionWorkspaceMobileGroup;
   folder: boolean;
   search: string;
@@ -257,6 +268,7 @@ function MobileGroupRows(props: {
         <For each={workspace()?.entries} keyed={(entry) => entry.path}>
           {(entry) => (
             <MobileFileRow
+              reveal={props.reveal}
               name={entry().name}
               path={entry().path}
               directory={entry().kind === "directory"}
@@ -470,6 +482,7 @@ export function MobileWorkspaceContents(props: {
     };
   });
   const [scrollElement, onScrollElement] = createSignal<HTMLDivElement | null>(null);
+  const reveal = createWorkspaceReveal<HTMLButtonElement>(() => props.workspace, scrollElement);
   const destination = createMemo(() => JSON.stringify([sessionKey(), path(), query()]));
   createScrollPosition(() => {
     const element = scrollElement();
@@ -640,6 +653,7 @@ export function MobileWorkspaceContents(props: {
                     </Show>
                     <Show when={folder() || group().expanded}>
                       <MobileGroupRows
+                        reveal={reveal}
                         group={group()}
                         folder={folder()}
                         search={query()}

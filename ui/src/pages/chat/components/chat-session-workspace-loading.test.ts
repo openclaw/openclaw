@@ -130,30 +130,44 @@ it.each([
   });
 });
 
-it.each(["file", "missing"] as const)(
+it.each(["file", "missing", "repository"] as const)(
   "reveals only an existing off-page file (%s)",
   async (status) => {
-    const { state, resolve, props, settled, reload, listFiles } = await fixture();
+    const { state, resolve, props, settled, reload, listFiles, listing } = await fixture();
     const workspace = getSessionWorkspace(state);
+    const target = "reports/last.md";
     workspace.browserPath = "reports";
-    workspace.pendingReveal = "reports/last.md";
-    workspace.activeId = "file:reports/last.md";
-    const path = "/workspace/reports/last.md";
-    const statFiles = vi
-      .fn()
-      .mockResolvedValue({ sessionKey: state.sessionKey, files: [{ path, status }] });
-    state.sessions = createSessionCapabilityFixture({ listFiles, statFiles });
-    reload();
-    resolve({
-      ...catalogListing([]),
-      sessionKey: state.sessionKey,
+    workspace.pendingReveal = target;
+    workspace.activeId = `file:${target}`;
+    const page: SessionWorkspaceListResult = {
+      ...listing,
+      root: status === "repository" ? undefined : "/workspace",
       browser: { path: "reports", entries: [], truncated: true },
-    });
+    };
+    const path = `/workspace/${target}`;
+    const statFiles = vi.fn().mockResolvedValue({ files: [{ path, status }] });
+    const getFile = vi.fn().mockResolvedValue({ file: textFile(target, "last") });
+    state.sessions = createSessionCapabilityFixture({ listFiles, statFiles, getFile });
+    if (status === "file") {
+      statFiles.mockImplementationOnce(async () => {
+        refreshSessionWorkspaceState(state, true);
+        return { files: [{ path, status: "missing" }] };
+      });
+      listFiles.mockResolvedValue(page);
+    }
+    reload();
+    resolve(page);
+    await workspace.readResult;
+    createSessionWorkspaceProps(state, { expanded: true });
     await settled();
     expect(props().list?.browser?.entries.map((entry) => entry.path)).toEqual(
-      status === "file" ? ["reports/last.md"] : [],
+      status === "missing" ? [] : [target],
     );
-    expect(statFiles).toHaveBeenCalledWith(state.sessionKey, [{ path }], { agentId: "main" });
+    if (status === "repository") {
+      expect(getFile).toHaveBeenCalledWith(state.sessionKey, target, { agentId: "main" });
+    } else {
+      expect(statFiles).toHaveBeenCalledWith(state.sessionKey, [{ path }], { agentId: "main" });
+    }
   },
 );
 
