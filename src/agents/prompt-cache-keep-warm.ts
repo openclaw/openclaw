@@ -497,11 +497,13 @@ async function readPlan(
     nextRequestView({
       messages: (await project(messages)).windowed,
       route: `${route.provider}/${route.model}`,
-      maxBytes: resolveHandoffMaxBytes({
-        contextTokens: contextWindow,
-        config: cfg,
-        maxActiveTranscriptBytes,
-      }),
+      maxBytes: (bytesPerToken) =>
+        resolveHandoffMaxBytes({
+          contextTokens: contextWindow,
+          config: cfg,
+          maxActiveTranscriptBytes,
+          bytesPerToken,
+        }),
       recorded: messages,
       now: Date.now(),
       cacheLifetimeMs: (history) =>

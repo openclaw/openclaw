@@ -320,24 +320,9 @@ export async function readChatHistoryRecoveryContext(params: {
   const lastRuns = new Set<string>();
   let firstTurn = params.hasOlder;
   for (const message of params.messages) {
-    const newTurn = isNewHistoryTurn(message);
-    if (newTurn) {
+    if (isNewHistoryTurn(message)) {
       firstTurn = false;
       lastRuns.clear();
-    }
-    // The run that answers this input may end on a newer page or, if joined, start on an older one.
-    const sentRunId = readSessionSendInputRunId(
-      message,
-      params.readers.subagentCoordination?.isSubagentSession,
-    );
-    if (sentRunId) {
-      if (firstTurn) {
-        firstRuns.add(sentRunId);
-      }
-      lastRuns.add(sentRunId);
-      turns.restart(sentRunId);
-    }
-    if (newTurn) {
       continue;
     }
     const runId = chatTurnRunId(message);
@@ -584,10 +569,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
     if (
       newestPageSeq === undefined ||
       (offset === 0 &&
-        !result.projected.some((row) => {
-          const meta = asOptionalRecord(row["__openclaw"]);
-          return meta?.silentTurnActivity || meta?.silentTurnInput;
-        }))
+        !result.projected.some((row) => asOptionalRecord(row["__openclaw"])?.silentTurnActivity))
     ) {
       return result;
     }

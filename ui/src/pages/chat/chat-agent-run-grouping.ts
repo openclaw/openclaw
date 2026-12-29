@@ -222,12 +222,6 @@ export function coalesceAgentRunFrames(
       opts.session?.abortedLastRun === true &&
       opts.session.lastRunId === runId;
     const actionOwner = active || failed ? null : completedFrameActionOwner(parts);
-    if (!openedBoundaryId && !active && !actionOwner && !interrupted) {
-      result.push(...parts);
-      parts = [];
-      runId = undefined;
-      return;
-    }
     const frameBoundaryId = openedBoundaryId ?? `send:${frameRunId}`;
     const frameSegmentId =
       segmentId ??
@@ -306,28 +300,24 @@ export function coalesceAgentRunFrames(
       }
       boundaryId = nextBoundaryId;
     }
-    const candidateBoundaryId = item.kind === "stream-run" ? item.boundaryId : undefined;
     const candidateRunId = itemRunId(item);
     if (
       resuming &&
       !candidateRunId &&
-      ((item.kind === "stream-run" && !candidateBoundaryId) ||
-        (item.kind === "group" && item.role === "assistant"))
+      (item.kind === "stream-run" || (item.kind === "group" && item.role === "assistant"))
     ) {
       addPart(item);
       continue;
     }
     if (resuming && candidateRunId && candidateRunId !== runId) {
-      boundaryId = candidateBoundaryId;
+      boundaryId = undefined;
       runId = candidateRunId;
       resuming = false;
     }
-    if (candidateBoundaryId) {
-      const effectiveBoundaryId = boundaryId ?? (runId ? `send:${runId}` : undefined);
-      if (candidateBoundaryId !== effectiveBoundaryId) {
-        flush();
-      }
-      boundaryId = candidateBoundaryId;
+    if (runId && candidateRunId && runId !== candidateRunId) {
+      flush();
+      boundaryId = undefined;
+      segmentId = undefined;
     }
     if (!candidateRunId) {
       flush();
@@ -354,9 +344,6 @@ export function coalesceAgentRunFrames(
     const failed =
       !(item.kind === "work-group" && item.replyRunId) &&
       chatItemGroups(item).some(groupEndsRunInFailure);
-    if (runId && runId !== candidateRunId) {
-      flush();
-    }
     runId = candidateRunId;
     addPart(item);
     if (failed) {
