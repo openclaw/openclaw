@@ -428,8 +428,9 @@ it.each(["a request", "the service"])(
       expect(await send(live.provider, "claude-opus-5-5")).not.toHaveProperty("speed");
       expect(modelList(live.provider, models)).toEqual([false, true]);
     }
-    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.advanceTimersByTimeAsync(reader === "a request" ? 1 : 30_000);
     expect(atLastJob).toEqual([false, true]);
+    await vi.advanceTimersByTimeAsync(30_000);
     expect(live.nextWakeAtMs()).toBeNull();
     await live.stopServices();
   },

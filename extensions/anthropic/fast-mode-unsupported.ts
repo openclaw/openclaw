@@ -24,7 +24,7 @@ export function createFastModeUnsupportedModels(params: {
   openStore: () => FastModeUnsupportedStore;
   warn: (message: string) => void;
   stopped?: () => boolean;
-  onRefusal?: () => void;
+  onChange?: () => void;
 }) {
   const { known, unsaved, saving } = params.answers;
   let store: FastModeUnsupportedStore | undefined;
@@ -60,8 +60,12 @@ export function createFastModeUnsupportedModels(params: {
             known.add(row.key);
             unsaved.delete(row.key);
           }
+          const recovered = readFailed;
           readFailed = false;
           params.answers.settled = true;
+          if (recovered) {
+            params.onChange?.();
+          }
           return true;
         },
         (error: unknown) => {
@@ -92,7 +96,7 @@ export function createFastModeUnsupportedModels(params: {
       known.add(modelId);
       unsaved.add(modelId);
       save(modelId, warn);
-      params.onRefusal?.();
+      params.onChange?.();
     },
   };
 }

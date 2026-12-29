@@ -547,6 +547,7 @@ it("publishes a settled Fast answer from an already prepared catalog", async () 
   const provider = "example-router";
   const ids = ["synthetic-supported-model", "synthetic-refused-model"];
   const answers = new Map<string, boolean>();
+  const resolveFastModeSupport = ({ modelId }: { modelId: string }) => answers.get(modelId);
   const pluginRegistry = createEmptyPluginRegistry();
   pluginRegistry.providers.push({
     pluginId: provider,
@@ -555,7 +556,7 @@ it("publishes a settled Fast answer from an already prepared catalog", async () 
       id: provider,
       label: "Example router",
       auth: [],
-      resolveFastModeSupport: ({ modelId }) => answers.get(modelId),
+      resolveFastModeSupport,
     },
   });
   const result = await preparePublic(
@@ -578,9 +579,9 @@ it("publishes a settled Fast answer from an already prepared catalog", async () 
 
   expect(support()).toEqual([undefined, undefined]);
   answers.set(ids[0]!, true).set(ids[1]!, true);
-  publishChangedFastModeSupport(provider);
+  publishChangedFastModeSupport(provider, resolveFastModeSupport);
   expect(support()).toEqual([true, true]);
   answers.set(ids[1]!, false);
-  publishChangedFastModeSupport(provider);
+  publishChangedFastModeSupport(provider, resolveFastModeSupport);
   expect(support()).toEqual([true, false]);
 });

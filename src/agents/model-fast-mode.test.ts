@@ -273,9 +273,9 @@ describe("speed policy context preparation", () => {
     expect(extra).toHaveBeenCalledTimes(4);
     expect(capabilities).toHaveBeenCalledTimes(4);
     expect(kind === "fast" ? fast : tiers).toHaveBeenCalledTimes(4);
-    publishChangedFastModeSupport("other");
+    publishChangedFastModeSupport("other", fast);
     expect(fast).toHaveBeenCalledTimes(kind === "fast" ? 4 : 0);
-    publishChangedFastModeSupport("fixture");
+    publishChangedFastModeSupport("fixture", fast);
     fast.mockClear();
     read("api_key", "openclaw");
     expect(fast).not.toHaveBeenCalled();

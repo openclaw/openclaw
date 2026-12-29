@@ -24,6 +24,7 @@ import {
 } from "./plugin-instance-scope.js";
 import { withPluginRetentionOwner } from "./plugin-retention-diagnostics.js";
 import { resolvePluginReturnPromise } from "./plugin-return-value.js";
+import { matchesProviderPluginRef } from "./provider-registry-shared.js";
 import { getPluginRecordRegistry } from "./registry-lifecycle.js";
 import { getPluginRegistryRuntime } from "./registry-runtime-binding.js";
 import type { PluginServiceRegistration } from "./registry-types.js";
@@ -487,17 +488,24 @@ async function startPreparedPluginServices({
         instance,
         lease,
       });
-      const answersFastModeSupport = registry.providers.some(
-        ({ pluginId, provider }) => pluginId === entry.pluginId && provider.resolveFastModeSupport,
-      );
+      const fastModeProviders = registry.providers
+        .filter(
+          ({ pluginId, provider }) =>
+            pluginId === entry.pluginId && provider.resolveFastModeSupport,
+        )
+        .map(({ provider }) => provider);
       return createPluginServiceScheduler(scheduler, (work) =>
         runScheduled(async () => {
           instance?.markServiceSchedulerCall();
           try {
             return await work();
           } finally {
-            if (answersFastModeSupport && lease.isActive()) {
-              publishChangedFastModeSupport(entry.pluginId);
+            if (fastModeProviders.length > 0 && lease.isActive()) {
+              publishChangedFastModeSupport(entry.pluginId, (context) =>
+                fastModeProviders
+                  .find((provider) => matchesProviderPluginRef(provider, context.provider))
+                  ?.resolveFastModeSupport?.(context),
+              );
             }
           }
         }),

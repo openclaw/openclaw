@@ -1,50 +1,70 @@
-import { LruCache } from "../infra/lru-cache.js";
 import type { ProviderFastModePolicyContext } from "../plugin-sdk/provider-model-types.js";
 import { notifyPreparedModelRuntimePublication } from "./prepared-model-runtime.publication-events.js";
 
-type FastModeSupportQuestion = {
-  key: string;
-  pluginIds: readonly string[];
-  resolve: (context: ProviderFastModePolicyContext) => boolean | undefined;
-  context: ProviderFastModePolicyContext;
+type ResolveFastModeSupport = (context: ProviderFastModePolicyContext) => boolean | undefined;
+type PluginAnswers = {
+  given: Map<string, { context: ProviderFastModePolicyContext; support: boolean | undefined }>;
+  incomplete: boolean;
+  changed: boolean;
+  revision: number;
 };
 
-const given = new LruCache<FastModeSupportQuestion & { support: boolean | undefined }>(1_024);
-const changed = new Set<string>();
-const revisions = new Map<string, number>();
+const MAX_ANSWERS_PER_PLUGIN = 1_024;
+const plugins = new Map<string, PluginAnswers>();
 
 export const getFastModeSupportRevision = (pluginIds: readonly string[]) =>
-  pluginIds.reduce((sum, pluginId) => sum + (revisions.get(pluginId) ?? 0), 0);
+  pluginIds.reduce((sum, pluginId) => sum + (plugins.get(pluginId)?.revision ?? 0), 0);
 
-export function answerFastModeSupport(question: FastModeSupportQuestion): boolean | undefined {
-  const support = question.resolve(question.context);
-  const previous = given.peek(question.key);
-  if (previous && previous.support !== support) {
-    question.pluginIds.forEach((pluginId) => changed.add(pluginId));
+export function answerFastModeSupport(question: {
+  key: string;
+  pluginIds: readonly string[];
+  resolve: ResolveFastModeSupport;
+  context: ProviderFastModePolicyContext;
+}): boolean | undefined {
+  const { key, context } = question;
+  const support = question.resolve(context);
+  for (const pluginId of question.pluginIds) {
+    const answers = plugins.get(pluginId) ?? {
+      given: new Map(),
+      incomplete: false,
+      changed: false,
+      revision: 0,
+    };
+    plugins.set(pluginId, answers);
+    const previous = answers.given.get(key);
+    answers.changed ||= previous !== undefined && previous.support !== support;
+    if (previous || answers.given.size < MAX_ANSWERS_PER_PLUGIN) {
+      answers.given.set(key, { context, support });
+    } else {
+      answers.incomplete = true;
+    }
   }
-  given.set(question.key, { ...question, support });
   return support;
 }
 
-export function publishChangedFastModeSupport(pluginId: string): void {
-  for (const key of given.keys()) {
-    const question = given.peek(key);
-    if (!question?.pluginIds.includes(pluginId)) {
-      continue;
-    }
+export function publishChangedFastModeSupport(
+  pluginId: string,
+  resolve: ResolveFastModeSupport,
+): void {
+  const answers = plugins.get(pluginId);
+  if (!answers) {
+    return;
+  }
+  for (const [key, { context, support }] of answers.given) {
     try {
-      const support = question.resolve(question.context);
-      if (support !== question.support) {
-        given.replaceExisting(key, { ...question, support });
-        changed.add(pluginId);
+      const current = resolve(context);
+      if (current !== support) {
+        answers.given.set(key, { context, support: current });
+        answers.changed = true;
       }
     } catch {
-      given.delete(key);
-      changed.add(pluginId);
+      answers.given.delete(key);
+      answers.changed = true;
     }
   }
-  if (changed.delete(pluginId)) {
-    revisions.set(pluginId, (revisions.get(pluginId) ?? 0) + 1);
+  if (answers.changed || answers.incomplete) {
+    answers.changed = false;
+    answers.revision++;
     notifyPreparedModelRuntimePublication({
       phase: "catalog-observation",
       modelFactsChanged: false,

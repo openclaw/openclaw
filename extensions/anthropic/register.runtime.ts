@@ -595,10 +595,10 @@ export function registerAnthropicPlugin(api: OpenClawPluginApi): void {
       api.runtime.state.openKeyedStoreV2({ namespace: "fast-mode-unsupported", maxEntries: 256 }),
     warn: (message) => api.logger.warn?.(message),
     stopped: () => scheduler?.signal.aborted === true,
-    onRefusal: () => {
+    onChange: () => {
       if (scheduler && !scheduler.signal.aborted) {
         scheduler.schedule({
-          id: "refusal",
+          id: "changed",
           delayMs: 0,
           run: () => fastModeUnsupported.saveUnsaved(),
         });
