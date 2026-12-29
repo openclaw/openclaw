@@ -67,6 +67,7 @@ import {
   historicalId,
   maintenanceConfig,
 } from "./session-cold-storage.test-support.js";
+import type { SessionBranchSummarySnapshot } from "./session-history-read.types.js";
 import * as transcriptIndex from "./session-transcript-index.js";
 import type { TranscriptProjectionRebuildOperations } from "./session-transcript-projection-publication.worker.js";
 import {
@@ -647,7 +648,7 @@ describe("SQLite session branches", () => {
   it.each([
     ["scan", { scan: [new Uint8Array(1)] }],
     ["append", { scan: undefined }],
-  ])("keeps newer %s progress when an older complete list settles", async (_, kept) => {
+  ])("keeps newer %s progress when a complete list is older or too large", async (_, kept) => {
     const { scope } = await createSession();
     const databasePath = openOpenClawAgentDatabase(scope).path;
     const writeToken = readSqliteDatabaseWriteTokenForPath(databasePath);
@@ -665,10 +666,27 @@ describe("SQLite session branches", () => {
       return readCachedSessionBranchSummaries(databasePath, scope.sessionKey)?.maxSeq;
     };
     expect(cachedSeq(80_000)).toBe(85_000);
-    if (kept.scan) {
-      expect(cachedSeq(90_000, "x".repeat(9 * 1024 * 1024))).toBe(85_000);
-    }
+    expect(cachedSeq(90_000, "x".repeat(9 * 1024 * 1024))).toBe(85_000);
     expect(cachedSeq(90_000)).toBe(90_000);
+  });
+
+  it("goes on with a scan whose progress is too large to keep", async () => {
+    const { scope } = await createSession();
+    const databasePath = openOpenClawAgentDatabase(scope).path;
+    const writeToken = readSqliteDatabaseWriteTokenForPath(databasePath);
+    const chat = {
+      generation: "generation",
+      source: { sessionId: scope.sessionId, databaseIdentity: "database" },
+      branches: [],
+    };
+    const listed = { ...chat, maxSeq: 80_000 };
+    cacheSessionBranchSummaries(databasePath, scope.sessionKey, writeToken, listed);
+    const scan = [new Uint8Array(9 * 1024 * 1024)];
+    const advance = (previous: SessionBranchSummarySnapshot, maxSeq: number) =>
+      advanceSessionBranchScan(databasePath, scope.sessionKey, previous, { ...chat, scan, maxSeq });
+    const first = advance(listed, 4_999);
+    expect(first).toMatchObject({ scan, maxSeq: 4_999 });
+    expect(advance(first, 9_999)).toMatchObject({ scan, maxSeq: 9_999 });
   });
 
   it("refreshes a long listed chat in parts after a side branch was added", async () => {

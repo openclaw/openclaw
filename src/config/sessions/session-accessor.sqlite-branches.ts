@@ -206,7 +206,8 @@ export function cacheSessionBranchSummaries(
     branchSize.approximateBytes,
   );
   if (branchSize.truncated || entry.approximateBytes > SESSION_BRANCH_CACHE_MAX_BYTES) {
-    if (!current?.scan || !isSameTranscript(current, snapshot)) {
+    const isPosition = current?.scan || (current && current.writeToken === undefined);
+    if (!isPosition || !isSameTranscript(current, snapshot)) {
       sessionBranchCache.delete(cacheKey);
       trackRetainedPrefixes();
     }
@@ -255,6 +256,9 @@ export function advanceSessionBranchScan(
   const entry = chargedEntry(key, { ...progress, writeToken: undefined }, bytes);
   if (entry.approximateBytes <= SESSION_BRANCH_CACHE_MAX_BYTES) {
     retainBranches(key, entry);
+  } else if (progress.scan && !current?.scan) {
+    sessionBranchCache.delete(key);
+    trackRetainedPrefixes();
   }
   return progress;
 }
