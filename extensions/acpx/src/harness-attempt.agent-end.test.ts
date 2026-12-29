@@ -2630,58 +2630,6 @@ describe("runAcpHarnessAttempt native permission requests", () => {
     expect(result.assistantTexts).toEqual([]);
     expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
   });
-
-  it.each([
-    { name: "stops after the denied tool", before: "Checking.", after: [], noted: true },
-    { name: "stops with no tool event", before: "Checking.", after: [], noTool: true, noted: true },
-    { name: "answers after the denial", before: "Checking.", after: ["Done."], noted: false },
-    { name: "answers and calls a tool", before: "Checking.", after: ["Done.", ""], noted: false },
-    { name: "stays silent", before: "Checking.", after: ["NO_REPLY"], noted: false },
-    { name: "replies by message tool", before: "Checking.", after: [], sent: true, noted: false },
-    { name: "only uses the message tool", before: "", after: [], sent: true, noted: false },
-  ])("settles a denied request when the agent $name", async (row) => {
-    const delivered = new AbortController();
-    if (row.sent) {
-      toolsMock.open.mockResolvedValue({ ...loopback(), finalSourceReplySignal: delivered.signal });
-      toolsMock.close.mockResolvedValue({ didDeliverSourceReplyViaMessageTool: true });
-    }
-    streamMock.consume.mockImplementation(
-      async (params: {
-        turn: { onPermissionRequest: (request: unknown, context: unknown) => Promise<unknown> };
-        onOutputEvent: (event: AcpRuntimeEvent) => Promise<void>;
-      }) => {
-        const say = (text: string) =>
-          params.onOutputEvent({ type: "text_delta", stream: "output", text });
-        const tool = (toolCallId: string) =>
-          params.onOutputEvent({
-            type: "tool_call",
-            toolCallId,
-            title: "MCP Tool read",
-            status: "completed",
-            text: "read",
-          });
-        if (row.before) {
-          await say(row.before);
-        }
-        if (!row.noTool) {
-          await tool("call-1");
-        }
-        await params.turn.onPermissionRequest(permissionRequest, {
-          signal: new AbortController().signal,
-        });
-        if (row.sent) {
-          delivered.abort();
-        }
-        for (const text of row.after) {
-          await (text ? say(text) : tool("call-2"));
-        }
-        return { sawOutput: true, terminalStatus: "completed" };
-      },
-    );
-    const result = row.sent ? await runToolsTurn() : await runAttempt(makeInput());
-    expect(result.terminal).toEqual({ kind: "ok" });
-    expect(result.assistantTexts.join("").includes("was not given permission")).toBe(row.noted);
-  });
 });
 
 describe("runAcpHarnessAttempt native elicitation", () => {
