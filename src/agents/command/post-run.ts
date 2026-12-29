@@ -342,7 +342,6 @@ export async function finalizeEmbeddedAgentCommand(params: {
       !fallbackExhausted &&
       terminal.outcome.status === "ok" &&
       !resultErrorPayload &&
-      !result.meta.yielded &&
       !result.meta.aborted &&
       (compactionFact?.count ?? 0) === 0 &&
       !params.preserveUserFacingSessionModelState &&
@@ -373,6 +372,7 @@ export async function finalizeEmbeddedAgentCommand(params: {
             lifecycleRevision: sessionEntry.lifecycleRevision,
             lifecycleGeneration,
             startedAt: params.attempt.startedAt,
+            earlySummaryOnly: result.meta.yielded,
             oneShotCliRun: params.opts.oneShotCliRun,
           })
         : undefined;
