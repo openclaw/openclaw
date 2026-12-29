@@ -415,6 +415,12 @@ export async function describeImagesWithModelPayloadTransformCore(
         });
       }
 
+      const requestEndpoint =
+        model.api === "ollama"
+          ? ((await params.resolveRequestEndpoint?.()) ?? params.requestEndpoint)
+          : undefined;
+      params.signal?.throwIfAborted();
+      assertResourcesOpen?.();
       const requestModel = unwrapModelHeaderSentinelsForProviderEgress(
         model,
         "image description provider request",
@@ -471,8 +477,7 @@ export async function describeImagesWithModelPayloadTransformCore(
           : onPayload;
         const timeoutMs = configuredTimeoutMs;
         const streamOptions = {
-          ...(model.api === "ollama" &&
-            params.requestEndpoint && { requestEndpoint: params.requestEndpoint }),
+          ...(requestEndpoint && { requestEndpoint }),
           apiKey,
           maxTokens,
           signal: requestSignal,

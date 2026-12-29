@@ -175,27 +175,46 @@ export async function runImagePrompt(params: {
             normalizeMediaExecutionProviderId(entry.provider ?? "") === providerId &&
             matchesImageEntryCapability({ entry, providerRegistry }),
         );
-        const endpointEntry =
+        const transportEntry =
           exact?.baseUrl?.trim() ||
           (media?.image?.baseUrl?.trim() &&
             (exact?.headers ||
               exact?.request?.headers ||
-              exact?.request?.auth?.mode === "authorization-bearer" ||
-              exact?.request?.auth?.mode === "header"))
+              exact?.request?.auth?.mode === "authorization-bearer"))
             ? exact
             : providerEntry;
+        const endpointEntry =
+          exact?.request?.auth?.mode === "header" && transportEntry !== exact
+            ? {
+                ...transportEntry,
+                request: { ...transportEntry?.request, auth: exact.request.auth },
+              }
+            : transportEntry;
         const timeoutMs = resolveTimeoutMs(
           exact?.timeoutSeconds ?? providerEntry?.timeoutSeconds ?? media?.image?.timeoutSeconds,
           MEDIA_CAPABILITY_DEFAULTS.image.timeoutSeconds,
         );
         const imageProvider = getMediaUnderstandingProvider(provider, providerRegistry);
+        const useMultipleImages =
+          params.images.length > 1 &&
+          Boolean(imageProvider?.describeImages || !imageProvider?.describeImage);
+        const providerMethod = useMultipleImages
+          ? imageProvider?.describeImages
+          : imageProvider?.describeImage;
+        let endpointPromise: ReturnType<typeof resolveImageRequestEndpoint> | undefined;
         const request = {
           provider,
           model: modelId,
           prompt: params.prompt,
           maxTokens: 4096,
           timeoutMs,
-          requestEndpoint: await resolveImageRequestEndpoint(media?.image, endpointEntry),
+          requestEndpoint: providerMethod
+            ? await resolveImageRequestEndpoint(media?.image, transportEntry, undefined, false)
+            : undefined,
+          resolveRequestEndpoint: () => {
+            assertCurrent();
+            return (endpointPromise ??= resolveImageRequestEndpoint(media?.image, endpointEntry));
+          },
           profile: selected?.entry.profile,
           preferredProfile: selected?.entry.preferredProfile,
           ...(signal ? { signal } : {}),
@@ -208,10 +227,7 @@ export async function runImagePrompt(params: {
             ? { preparedModelRuntime: params.preparedModelRuntime }
             : {}),
         };
-        if (
-          params.images.length > 1 &&
-          (imageProvider?.describeImages || !imageProvider?.describeImage)
-        ) {
+        if (useMultipleImages) {
           const describeImages = imageProvider?.describeImages ?? describeImagesWithModel;
           assertCurrent();
           const described = await describeImages({

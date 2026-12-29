@@ -39,6 +39,7 @@ export type ImageDescriptionRequest = ImagesDescriptionInput &
 
 export type ImagesDescriptionRequest = {
   requestEndpoint?: { baseUrl: string; headers?: Record<string, string> };
+  resolveRequestEndpoint?: () => Promise<ImagesDescriptionRequest["requestEndpoint"]>;
   images: ImagesDescriptionInput[];
   model: string;
   provider: string;
@@ -63,7 +64,13 @@ export type ImagesDescriptionRequest = {
 
 export type StructuredExtractionRequest = Omit<
   ImagesDescriptionRequest,
-  "images" | "prompt" | "maxTokens" | "agentId" | "workspaceDir" | "preparedModelRuntime"
+  | "images"
+  | "prompt"
+  | "maxTokens"
+  | "agentId"
+  | "workspaceDir"
+  | "preparedModelRuntime"
+  | "resolveRequestEndpoint"
 > & {
   input: StructuredExtractionInput[];
   instructions: string;

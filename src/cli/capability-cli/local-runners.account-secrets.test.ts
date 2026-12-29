@@ -131,16 +131,24 @@ it.each(["model", "image", "header", "separate", "key", "image-key"])(
       const named = scope.endsWith("key");
       const imageDefault = scope === "image" || scope === "image-key";
       vi.mocked(media.describeImageFile).mockRestore();
-      const describe = vi
-        .spyOn(imageRuntime, "describeImageWithModel")
-        .mockResolvedValue({ text: "image received", model: "vision" });
+      const requests: Parameters<typeof imageRuntime.describeImageWithModel>[0][] = [];
+      vi.spyOn(imageRuntime, "describeImageWithModel").mockImplementation(async (request) => {
+        requests.push({
+          ...request,
+          requestEndpoint: (await request.resolveRequestEndpoint?.()) ?? request.requestEndpoint,
+        });
+        return { text: "image received", model: "vision" };
+      });
       const model = (id: string, secretId: string) => ({
         provider: "ollama",
         model: id,
         capabilities: ["image" as const],
         baseUrl: "http://127.0.0.1:11434",
         request: {
-          headers: { "X-Vision": { source: "env" as const, provider: "default", id: secretId } },
+          headers: {
+            "X-Vision": { source: "env" as const, provider: "default", id: secretId },
+            ...(named ? { Authorization: "Bearer vision-front-proxy" } : {}),
+          },
           auth: named
             ? {
                 mode: "header" as const,
@@ -174,7 +182,11 @@ it.each(["model", "image", "header", "separate", "key", "image-key"])(
                 ? request
                 : {
                     headers: {
-                      Authorization: { source: "env", provider: "default", id: "UNSET_VISION" },
+                      [named ? "x-api-key" : "Authorization"]: {
+                        source: "env",
+                        provider: "default",
+                        id: "UNSET_VISION",
+                      },
                       "x-vision": { source: "env", provider: "default", id: "UNSET_VISION" },
                     },
                     auth: {
@@ -196,19 +208,83 @@ it.each(["model", "image", "header", "separate", "key", "image-key"])(
       for (const requested of [undefined, "vision", "vision:latest"]) {
         const override = requested ? ["--model", `ollama/${requested}`] : [];
         await runLocalCapability(["image", "describe", "--file", file, ...override]);
-        expect(describe).toHaveBeenLastCalledWith(
-          expect.objectContaining({
-            model: requested ?? "vision",
-            requestEndpoint: {
-              baseUrl: "http://127.0.0.1:11434",
-              headers: {
-                ...(named ? { "X-API-Key": apiKey } : { Authorization: `Bearer ${apiKey}` }),
-                "X-Vision": apiKey,
+        expect(requests.at(-1)).toMatchObject({
+          model: requested ?? "vision",
+          requestEndpoint: {
+            baseUrl: "http://127.0.0.1:11434",
+            headers: {
+              ...(named
+                ? { "X-API-Key": apiKey, Authorization: "Bearer vision-front-proxy" }
+                : { Authorization: `Bearer ${apiKey}` }),
+              "X-Vision": apiKey,
+            },
+          },
+        });
+      }
+    }),
+);
+
+it.each(["openai", "image-proxy"])(
+  "does not resolve unused named image auth for %s",
+  async (providerId) =>
+    withOpenClawTestState({ env: { UNSET_VISION: undefined } }, async (state) => {
+      const cfg: OpenClawConfig = {
+        agents: { entries: { ops: { agentDir: state.agentDir("ops") } } },
+        models: {
+          providers: {
+            [providerId]: {
+              api: "openai-completions",
+              baseUrl: "https://provider.example.test/v1",
+              apiKey: "provider-key",
+              models: [
+                {
+                  id: "vision",
+                  name: "vision",
+                  reasoning: false,
+                  input: ["text", "image"],
+                  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                  contextWindow: 8192,
+                  maxTokens: 1024,
+                },
+              ],
+            },
+          },
+        },
+        tools: {
+          media: {
+            image: {
+              baseUrl: "https://unused-vision.example.test",
+              request: {
+                auth: {
+                  mode: "header",
+                  headerName: "X-API-Key",
+                  value: { source: "env", provider: "default", id: "UNSET_VISION" },
+                },
               },
             },
-          }),
-        );
-      }
+            models: [{ provider: providerId, model: "vision", capabilities: ["image"] }],
+          },
+        },
+      };
+      setRuntimeConfigSnapshot(structuredClone(cfg), structuredClone(cfg));
+      vi.spyOn(imageRuntime, "describeImageWithModel").mockResolvedValue({
+        text: "provider image received",
+        model: "vision",
+      });
+      const file = path.join(state.workspaceDir, "input.png");
+      await writeFile(file, createSolidPngBuffer(2, 2, { r: 10, g: 20, b: 30 }));
+      await runLocalCapability([
+        "image",
+        "describe",
+        "--file",
+        file,
+        "--model",
+        `${providerId}/vision`,
+      ]);
+      expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject({
+        ok: true,
+        outputs: [{ text: "provider image received" }],
+      });
     }),
 );
 

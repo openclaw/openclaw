@@ -13,6 +13,7 @@ import { normalizeMediaExecutionProviderId } from "../../packages/media-understa
 import {
   mergeProviderRequestHeaders,
   normalizeBaseUrl,
+  resolveProviderRequestAuthHeaders,
   sanitizeConfiguredProviderRequest,
 } from "../agents/provider-request-config.js";
 import type { MsgContext } from "../auto-reply/templating.js";
@@ -113,6 +114,7 @@ export async function resolveImageRequestEndpoint(
   config: MediaUnderstandingConfig | undefined,
   entry: MediaUnderstandingModelConfig | undefined,
   resolveModelRequest?: ResolveImageModelRequest,
+  allowHeaderAuth = true,
 ) {
   const imageBaseUrl = normalizeBaseUrl(config?.baseUrl);
   const baseUrl = normalizeBaseUrl(entry?.baseUrl, imageBaseUrl);
@@ -129,8 +131,8 @@ export async function resolveImageRequestEndpoint(
       return owner?.request;
     }
     const useBearer = inheritAuth && owner.request.auth?.mode === "authorization-bearer";
-    const useHeader = inheritAuth && owner.request.auth?.mode === "header";
-    if (useBearer || useHeader) {
+    const useHeader = allowHeaderAuth && inheritAuth && owner.request.auth?.mode === "header";
+    if (useBearer) {
       overriddenHeaders.add("authorization");
     }
     if (useHeader && owner.request.auth?.mode === "header") {
@@ -147,36 +149,23 @@ export async function resolveImageRequestEndpoint(
     overriddenHeaders.add(name.toLowerCase());
   }
   const imageAuthHeader =
-    image?.request?.auth?.mode === "header"
+    allowHeaderAuth && image?.request?.auth?.mode === "header"
       ? image.request.auth.headerName.trim().toLowerCase()
       : "authorization";
-  const inheritAuth =
-    !request?.auth &&
-    !overriddenHeaders.has("authorization") &&
-    !overriddenHeaders.has(imageAuthHeader);
+  const inheritAuth = !request?.auth && !overriddenHeaders.has(imageAuthHeader);
   const imageRequest = await resolveRequest(image, inheritAuth);
+  const selectedAuth = inheritAuth ? imageRequest?.auth : request?.auth;
   const auth = sanitizeConfiguredProviderRequest({
-    auth: inheritAuth ? imageRequest?.auth : request?.auth,
+    auth: selectedAuth?.mode === "header" && !allowHeaderAuth ? undefined : selectedAuth,
   })?.auth;
   const selected = mergeProviderRequestHeaders(
     image?.headers,
     imageRequest?.headers,
     modelHeaders,
-    auth?.mode === "authorization-bearer"
-      ? { Authorization: `Bearer ${auth.token}` }
-      : auth?.mode === "header"
-        ? { [auth.headerName]: `${auth.prefix ?? ""}${auth.value}` }
-        : undefined,
+    resolveProviderRequestAuthHeaders(auth),
   );
   const headers: Record<string, string> = {};
   for (const [name, value] of Object.entries(selected ?? {})) {
-    if (
-      auth?.mode === "header" &&
-      auth.headerName.toLowerCase() !== "authorization" &&
-      name.toLowerCase() === "authorization"
-    ) {
-      continue;
-    }
     if (typeof value === "string") {
       headers[name] = value;
     } else {

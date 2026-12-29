@@ -854,6 +854,12 @@ describe("image tool implicit imageModel config", () => {
     timeoutSeconds: 90,
   };
   const modelEntry = { provider: "ollama", model: visionModel, timeoutSeconds: 300 };
+  const namedAuth = {
+    mode: "header" as const,
+    headerName: "X-API-Key",
+    value: "vision-token",
+    prefix: "Key-",
+  };
   it.each([
     {
       name: "image defaults",
@@ -890,20 +896,30 @@ describe("image tool implicit imageModel config", () => {
         {
           ...modelEntry,
           request: {
-            auth: {
-              mode: "header" as const,
-              headerName: "X-API-Key",
-              value: "vision-token",
-              prefix: "Key-",
-            },
+            headers: { Authorization: "Bearer vision-front-proxy" },
+            auth: namedAuth,
           },
         },
       ],
       imageUrl: "https://vision.example",
       timeoutMs: 300_000,
       baseUrl: "https://vision.example",
-      headers: { "X-API-Key": "Key-vision-token" },
+      headers: {
+        Authorization: "Bearer vision-front-proxy",
+        "X-API-Key": "Key-vision-token",
+      },
     },
+    ...[
+      { name: "provider URL before image defaults", imageUrl: "https://vision.example" },
+      { name: "provider URL without image defaults", imageUrl: undefined },
+    ].map(({ name, imageUrl }) => ({
+      name: `${name} with model named-header auth`,
+      models: [providerEntry, { ...modelEntry, request: { auth: namedAuth } }],
+      imageUrl,
+      timeoutMs: 300_000,
+      baseUrl: "https://provider.example",
+      headers: { "X-API-Key": "Key-vision-token" },
+    })),
     {
       name: "model URL after a provider URL",
       models: [providerEntry, { ...modelEntry, baseUrl: "https://model.example" }],
@@ -940,7 +956,14 @@ describe("image tool implicit imageModel config", () => {
     const primary = scenario.primary ?? `ollama/${visionModel}`;
     await withTempWorkspacePng(async ({ workspaceDir, imagePath }) => {
       await withTempAgentDir(async (agentDir) => {
-        const describeImage = vi.fn(replyImageOk);
+        const requests: ReturnType<typeof firstImageRequest>[] = [];
+        const describeImage = vi.fn(async (request: ReturnType<typeof firstImageRequest>) => {
+          requests.push({
+            ...request,
+            requestEndpoint: (await request.resolveRequestEndpoint?.()) ?? request.requestEndpoint,
+          });
+          return replyImageOk(request);
+        });
         installFastLocalImageProviderStubs({
           id: scenario.provider ?? "ollama",
           capabilities: ["image"],
@@ -957,7 +980,7 @@ describe("image tool implicit imageModel config", () => {
         };
         const tool = createRequiredImageTool({ config: cfg, agentDir, workspaceDir });
         await expectImageToolExecOk(tool, imagePath);
-        expect(firstImageRequest(describeImage)).toMatchObject({
+        expect(requests[0]).toMatchObject({
           timeoutMs,
           requestEndpoint: { baseUrl, ...(headers ? { headers } : {}) },
         });

@@ -147,6 +147,45 @@ describe("describeImageWithModelCore", () => {
   });
 
   it.each([
+    { api: "ollama", deferred: true },
+    { api: "openai-responses", deferred: true },
+    { api: "ollama", deferred: false },
+  ] as const)(
+    "uses only the $api endpoint consumer (deferred=$deferred)",
+    async ({ api, deferred }) => {
+      mockImageModel({ provider: acme.provider, id: acme.model, api });
+      completeMock.mockResolvedValue(
+        imageCompletion(api, acme.provider, acme.model, "image received"),
+      );
+      const endpoint = {
+        baseUrl: "https://vision.example.test",
+        headers: { "X-API-Key": "vision-key" },
+      };
+      const resolveRequestEndpoint = vi.fn(async () => {
+        if (api !== "ollama") {
+          throw new Error("Unused vision credential is unavailable");
+        }
+        return endpoint;
+      });
+      await expect(
+        describeImageWithModelCore(
+          request(acme, {
+            requestEndpoint: deferred ? undefined : endpoint,
+            resolveRequestEndpoint: deferred ? resolveRequestEndpoint : undefined,
+          }),
+        ),
+      ).resolves.toEqual({ text: "image received", model: acme.model });
+      const options = expectDefined(completeMock.mock.calls[0], "image endpoint completion")[2];
+      if (api === "ollama") {
+        expect(options).toHaveProperty("requestEndpoint", endpoint);
+      } else {
+        expect(options).not.toHaveProperty("requestEndpoint");
+      }
+      expect(resolveRequestEndpoint).toHaveBeenCalledTimes(api === "ollama" && deferred ? 1 : 0);
+    },
+  );
+
+  it.each([
     ["reasoning_content", "reasoning_content", true, 0],
     ["Responses JSON", JSON.stringify({ id: "rs_123", type: "reasoning" }), true, 0],
     ["Responses object", { id: "rs_456", type: "reasoning.encrypted" }, true, 0],

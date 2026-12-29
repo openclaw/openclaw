@@ -298,11 +298,22 @@ export async function runProviderEntry(params: {
     }
     const provider = getMediaUnderstandingProvider(requestProviderId, params.providerRegistry);
     const imageInput = {
-      requestEndpoint: await resolveImageRequestEndpoint(
-        params.config,
-        entry,
-        params.request?.resolveModelRequest,
-      ),
+      requestEndpoint: provider?.describeImage
+        ? await resolveImageRequestEndpoint(
+            params.config,
+            entry,
+            params.request?.resolveModelRequest,
+            false,
+          )
+        : undefined,
+      resolveRequestEndpoint: () => {
+        assertMediaExecutionCurrent(params.execution);
+        return resolveImageRequestEndpoint(
+          params.config,
+          entry,
+          params.request?.resolveModelRequest,
+        );
+      },
       buffer: optimizedMedia.buffer,
       fileName: optimizedMedia.fileName ?? media.fileName,
       mime: optimizedMedia.mime,

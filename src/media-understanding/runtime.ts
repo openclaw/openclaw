@@ -351,14 +351,25 @@ export async function describePreparedImageWithModel(
       workspaceDir: params.workspaceDir,
     }),
   });
-  const requestEndpoint = await resolveImageRequestEndpoint(
-    params.cfg.tools?.media?.image,
-    entry,
-    params.resolveModelRequest,
-  );
+  const requestEndpoint = provider?.describeImage
+    ? await resolveImageRequestEndpoint(
+        params.cfg.tools?.media?.image,
+        entry,
+        params.resolveModelRequest,
+        false,
+      )
+    : undefined;
   assertMediaExecutionCurrent(execution);
   const result = await describeImage({
     requestEndpoint,
+    resolveRequestEndpoint: () => {
+      assertMediaExecutionCurrent(execution);
+      return resolveImageRequestEndpoint(
+        params.cfg.tools?.media?.image,
+        entry,
+        params.resolveModelRequest,
+      );
+    },
     profile: entry?.profile,
     preferredProfile: entry?.preferredProfile,
     buffer: image.buffer,
