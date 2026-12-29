@@ -1434,7 +1434,6 @@
     "native.android.b6a850f75a8ff0d7": "共有Gatewayトークンまたはオペレーターが発行したトークンを貼り付けてください。",
     "native.android.b6b59c587196816e": "変更前",
     "native.android.b6cbb8ccb07243d6": "${thousands}k",
-    "native.android.b6d478bc81620948": "返信の冒頭を読み上げます。%1$s",
     "native.android.b6d4a2bc10e2a8e9": "チャットを更新",
     "native.android.b6fe88c88e3b6e43": "Gatewayは有効な${issue.target.title}プロバイダーを特定しませんでした",
     "native.android.b703bcf5f901c629": "動画を撮影",
