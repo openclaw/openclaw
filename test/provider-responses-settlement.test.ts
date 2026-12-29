@@ -4535,6 +4535,93 @@ it.each([
   });
 });
 
+it.each(
+  [false, true].flatMap((tracked) =>
+    ["head", "middle", "tail"].flatMap((owner) =>
+      ["intact", "remove before", "remove after", "deferred", "pending error"].map((mode) => ({
+        tracked,
+        owner,
+        mode,
+      })),
+    ),
+  ),
+)(
+  "replay owns only retained snapshots: $mode / $owner / tracked=$tracked",
+  async ({ mode, owner, tracked }) => {
+    const start = 1_800_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const model = makeCompletionsModel();
+    const source = createAssistantMessageEventStream();
+    const queue = createAssistantMessageEventStream();
+    const pending = mode === "pending error";
+    const deferred = mode === "deferred";
+    const rewrite = { from: deferred ? /^pref?$/u : /^headertag/u, to: "" };
+    const projecting = (stream: typeof source) =>
+      wrapStreamFnTextTransforms({ streamFn: () => stream, output: [rewrite] });
+    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+      mode === "remove after" ? projecting(queue) : () => queue,
+      {
+        runId: "replay",
+        provider: model.provider,
+        model: model.id,
+        api: model.api,
+        trace: createDiagnosticTraceContext(),
+        nextCallId: () => "replay",
+      },
+    )(model, { messages: [] });
+    const chunks = deferred ? ["pre", "f", "ix"] : ["header", "tag", "answer"];
+    for (const [index, delta] of chunks.entries()) {
+      const stamp = 20 + index * 20;
+      clock.mockReturnValue(start + stamp);
+      const event = { type: "text_delta" as const, contentIndex: 0, delta };
+      const selected = ["head", "middle", "tail"][index] === owner;
+      recordAssistantEventSnapshot(
+        event,
+        pending ? undefined : selected ? start + stamp - 5 : undefined,
+        pending,
+        pending ? "text" : undefined,
+        undefined,
+        tracked,
+      );
+      source.push(event);
+    }
+    const inner =
+      mode === "intact" || mode === "remove after"
+        ? source
+        : await projecting(source)(model, { messages: [] });
+    const chunk = await inner[Symbol.asyncIterator]().next();
+    if (chunk.done || chunk.value.type !== "text_delta") {
+      throw new Error("missing combined event");
+    }
+    const copy = { ...chunk.value };
+    copyAssistantEventTimes(chunk.value, copy, !pending);
+    queue.push(copy);
+    clock.mockReturnValue(start + 100);
+    const message = createAssistantOutput(model);
+    const expected = deferred ? "prefix" : mode === "intact" ? "headertaganswer" : "answer";
+    message.content = [{ type: "text", text: expected }];
+    if (pending) {
+      failTransportStream({ stream: queue, output: message, error: new Error("interrupted") });
+    } else {
+      finalizeTransportStream({ stream: queue, output: message, terminalAt: start + 100 });
+    }
+    const seen = [];
+    for await (const event of stream) {
+      if (event.type === "text_delta") {
+        seen.push([event.delta, Boolean(event.buffered)]);
+      }
+    }
+    expect(seen).toEqual([[expected, !pending]]);
+    const result = await stream.result();
+    expect(result.stopReason).toBe(pending ? "error" : "stop");
+    expect(result.content).toMatchObject([{ type: "text", text: expected }]);
+    const retained =
+      mode === "intact" || (owner === "tail" && (mode === "remove after" || (tracked && !pending)));
+    const bound = retained ? (owner === "head" ? 15 : owner === "middle" ? 35 : 55) : 60;
+    expect(await exportedTiming()).toEqual({ first: undefined, bound, generation: undefined });
+  },
+);
+
 it.each(["first snapshot", "tail snapshot", "live tail", "buffered tail"] as const)(
   "queued transform preserves only surviving evidence: %s",
   async (mode) => {
