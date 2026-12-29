@@ -78,7 +78,10 @@ export function resolveNodeExecTimeouts(
 }
 
 export function createExecToolExecutionTimeoutResolver(
-  defaults?: Pick<ExecToolDefaults, "host" | "timeoutSec">,
+  defaults?: Pick<
+    ExecToolDefaults,
+    "host" | "timeoutSec" | "allowBackground" | "processToolAvailabilityRef"
+  >,
 ): (args: unknown) => number | undefined {
   const defaultTimeoutSec = resolveExecDefaultTimeoutSec(defaults?.timeoutSec);
   const defaultHost = defaults?.host;
@@ -87,7 +90,14 @@ export function createExecToolExecutionTimeoutResolver(
     const requestedHost = resolveRequestedExecTarget(params);
     const host = requestedHost && requestedHost !== "auto" ? requestedHost : defaultHost;
     if (host !== "node") {
-      return undefined;
+      if (params.background === true || params.timeoutSeconds != null || params.timeoutMs != null) {
+        return undefined;
+      }
+      const mustWait =
+        params.awaitResults === true ||
+        defaults?.allowBackground === false ||
+        defaults?.processToolAvailabilityRef?.value === false;
+      return mustWait ? defaultTimeoutSec * 1_000 : undefined;
     }
     return resolveNodeExecTimeouts(
       typeof params.timeoutSeconds === "number" ? params.timeoutSeconds : undefined,

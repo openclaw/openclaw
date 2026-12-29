@@ -296,7 +296,7 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
     const command = createRequiredExecRuntimeContract();
     const { harness, run } = await startTool(
       { ...command.tool, name: "sandbox_exec" },
-      { clock: true },
+      { clock: true, timeoutMs: 120_000 },
     );
     let response: ReturnType<typeof callTool> | undefined;
     try {
@@ -311,7 +311,7 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
         return value;
       });
       await command.started;
-      await vi.advanceTimersByTimeAsync(20);
+      await vi.advanceTimersByTimeAsync(91_000);
       expect(collected).toBe(false);
       expect(command.spawn).toHaveBeenCalledOnce();
       expect(harness.requests.filter(({ method }) => method === "turn/start")).toHaveLength(1);

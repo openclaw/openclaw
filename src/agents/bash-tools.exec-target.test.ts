@@ -189,6 +189,17 @@ describe("named node host policy", () => {
   });
 });
 
+it("uses the exec default for foreground calls that cannot return a process handle", () => {
+  const processToolAvailabilityRef = { value: true };
+  const tool = createLazyExecTool({ host: "gateway", timeoutSec: 300, processToolAvailabilityRef });
+  const args = { command: "echo ready" };
+  expect(tool.getExecutionTimeoutMs?.(args)).toBeUndefined();
+  expect(tool.getExecutionTimeoutMs?.({ ...args, awaitResults: true })).toBe(300_000);
+  processToolAvailabilityRef.value = false;
+  expect(tool.getExecutionTimeoutMs?.(args)).toBe(300_000);
+  expect(tool.getExecutionTimeoutMs?.({ ...args, timeoutSeconds: 25 })).toBeUndefined();
+});
+
 describe("foreground node exec wait budgets", () => {
   it.each([
     { timeoutSec: undefined, timeoutSeconds: undefined, expectedMs: 1_830_000 },
