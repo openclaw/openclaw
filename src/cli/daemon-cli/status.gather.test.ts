@@ -1487,39 +1487,55 @@ describe("gatherDaemonStatus", () => {
     );
   });
 
-  it("surfaces stale gateway listener pids from restart health inspection when probe fails", async () => {
-    serviceReadRuntime.mockResolvedValueOnce({ status: "running", pid: 8000 });
-    callGatewayStatusProbe.mockResolvedValueOnce({
-      ok: false,
-      url: "ws://127.0.0.1:19001",
-      error: "timeout",
-    });
-    inspectGatewayRestart.mockResolvedValueOnce({
-      runtime: { status: "running", pid: 8000 },
-      portUsage: {
-        port: 19001,
-        status: "busy",
-        listeners: [{ pid: 9000, ppid: 8999, commandLine: "openclaw-gateway" }],
-        hints: [],
-      },
-      healthy: false,
-      staleGatewayPids: [9000],
-    });
+  it.each([undefined, "750", "10000"])(
+    "keeps the stale listener inspection within the requested timeout (%s)",
+    async (timeout) => {
+      serviceReadRuntime.mockResolvedValueOnce({ status: "running", pid: 8000 });
+      callGatewayStatusProbe.mockResolvedValueOnce({
+        ok: false,
+        url: "ws://127.0.0.1:19001",
+        error: "timeout",
+      });
+      inspectGatewayRestart.mockResolvedValueOnce({
+        runtime: { status: "running", pid: 8000 },
+        portUsage: {
+          port: 19001,
+          status: "busy",
+          listeners: [{ pid: 9000, ppid: 8999, commandLine: "openclaw-gateway" }],
+          hints: [],
+        },
+        healthy: false,
+        staleGatewayPids: [9000],
+      });
 
-    const status = await gatherStatus();
+      const status = await gatherStatus({ rpc: { timeout } });
 
-    expect((callArg(inspectGatewayRestart) as { port?: number }).port).toBe(19001);
-    expect(status.health).toEqual({
-      healthy: false,
-      staleGatewayPids: [9000],
-    });
-    const output = capturePrintedDaemonStatus(status, { json: false });
-    expect(output.errors).toContain("Gateway runtime PID does not own the listening port");
-    expect(output.errors).toContain("openclaw gateway restart");
-    expect(output.logs).toContain("Readiness is not confirmed");
-    expect(output.logs).not.toContain("Warm-up:");
-    expect(output.logs).not.toContain("Gateway process is running and owns the gateway port");
-  });
+      const inspection = callArg(inspectGatewayRestart);
+      expect(inspection).toMatchObject({ port: 19001 });
+      if (timeout === undefined) {
+        expect(inspection).not.toHaveProperty("deadline");
+        expect(inspection).not.toHaveProperty("probeTimeoutMs");
+      } else {
+        expect(inspection).toMatchObject({
+          deadline: expect.objectContaining({
+            read: expect.any(Function),
+            signal: expect.any(AbortSignal),
+          }),
+          probeTimeoutMs: 3000,
+        });
+      }
+      expect(status.health).toEqual({
+        healthy: false,
+        staleGatewayPids: [9000],
+      });
+      const output = capturePrintedDaemonStatus(status, { json: false });
+      expect(output.errors).toContain("Gateway runtime PID does not own the listening port");
+      expect(output.errors).toContain("openclaw gateway restart");
+      expect(output.logs).toContain("Readiness is not confirmed");
+      expect(output.logs).not.toContain("Warm-up:");
+      expect(output.logs).not.toContain("Gateway process is running and owns the gateway port");
+    },
+  );
 
   it.each(["running", "stopped"] as const)(
     "includes the last gateway error for a %s service",
