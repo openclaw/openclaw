@@ -325,7 +325,7 @@ export const zh_TW = {
     guided: {
       laneQuestion: "你想如何開始？",
       laneSecurityLine:
-        "OpenClaw 執行的 AI 代理程式擁有這台機器的實際存取權限。安全指南：https://docs.openclaw.ai/gateway/security",
+        "OpenClaw 執行的 AI 代理程式擁有這台機器的實際存取權限。安全指南：https://docs.openclaw.ai/gateway/security。OpenClaw 以 MIT 授權開源。預設情況下，OpenClaw 每天檢查更新，並以不帶識別碼的方式統計安裝次數；功能統計預設關閉，除非你選擇開啟。查看傳送內容：openclaw telemetry show（https://docs.openclaw.ai/gateway/telemetry）",
       laneQuickLabel: "快速開始（建議）",
       laneQuickHint: "尋找 AI 存取方式，由你選擇要驗證的連線，然後開啟網頁儀表板。",
       laneCustomLabel: "自訂設定",

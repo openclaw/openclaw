@@ -332,7 +332,7 @@ export const en = {
     guided: {
       laneQuestion: "How would you like to start?",
       laneSecurityLine:
-        "OpenClaw runs an AI agent with real access to this machine. Security guide: https://docs.openclaw.ai/gateway/security",
+        "OpenClaw runs an AI agent with real access to this machine. Security guide: https://docs.openclaw.ai/gateway/security. Open source under the MIT license. By default OpenClaw checks for updates daily and counts installations without an identifier; feature statistics stay off unless you opt in. See what is sent: openclaw telemetry show (https://docs.openclaw.ai/gateway/telemetry)",
       laneQuickLabel: "Quick start (recommended)",
       laneQuickHint: "Find AI access, choose a connection to verify, then open the web dashboard.",
       laneCustomLabel: "Custom setup",

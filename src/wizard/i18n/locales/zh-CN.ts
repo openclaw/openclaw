@@ -323,7 +323,7 @@ export const zh_CN = {
     guided: {
       laneQuestion: "你想如何开始？",
       laneSecurityLine:
-        "OpenClaw 运行的 AI 智能体拥有这台机器的实际访问权限。安全指南：https://docs.openclaw.ai/gateway/security",
+        "OpenClaw 运行的 AI 智能体拥有这台机器的实际访问权限。安全指南：https://docs.openclaw.ai/gateway/security。OpenClaw 以 MIT 许可证开源。默认情况下，OpenClaw 每天检查更新，并以不带标识符的方式统计安装次数；功能统计默认关闭，除非你选择开启。查看发送内容：openclaw telemetry show（https://docs.openclaw.ai/gateway/telemetry）",
       laneQuickLabel: "快速开始（推荐）",
       laneQuickHint: "查找 AI 访问方式，由你选择要验证的连接，然后打开网页仪表板。",
       laneCustomLabel: "自定义设置",
