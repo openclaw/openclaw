@@ -63,6 +63,50 @@ import {
 type SessionEventSubscribers = Pick<SessionEventSubscriberRegistry, "getAll">;
 type SessionMessageSubscribers = Pick<SessionMessageSubscriberRegistry, "get">;
 
+type TranscriptPublication = {
+  identity?: string;
+  projection: SessionRowProjection | undefined;
+  update: InternalSessionTranscriptUpdate;
+  markerCaptured: ReturnType<SessionRowProjection["capture"]>;
+  coalesced?: { activity: ReturnType<typeof sessionMessageActivity> };
+};
+
+function updateActivity(update: InternalSessionTranscriptUpdate) {
+  return sessionMessageActivity(update.message, update.runId);
+}
+
+function isCurrentPublication(
+  { update, projection, markerCaptured }: TranscriptPublication,
+  currentProjection: SessionRowProjection | undefined,
+): boolean {
+  if (
+    currentProjection !== projection ||
+    (markerCaptured && !projection?.isCurrent(markerCaptured))
+  ) {
+    return false;
+  }
+  const lifecycleRevision = normalizeOptionalString(update.lifecycleRevision);
+  if (!lifecycleRevision) {
+    return true;
+  }
+  const current = readTranscriptUpdateLifecycleOwner(update, projection);
+  return Boolean(
+    current && (!current.lifecycleRevision || current.lifecycleRevision === lifecycleRevision),
+  );
+}
+
+function rejectedPublicationActivity(
+  publication: TranscriptPublication,
+  getProjection?: () => SessionRowProjection | undefined,
+) {
+  try {
+    const activity = publication.coalesced?.activity ?? updateActivity(publication.update);
+    return activity && isCurrentPublication(publication, getProjection?.()) ? activity : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function hasCompleteTranscriptTarget(update: InternalSessionTranscriptUpdate): boolean {
   return Boolean(
     normalizeOptionalString(update.target?.agentId) &&
@@ -89,12 +133,7 @@ export function createTranscriptUpdateBroadcastHandler(params: {
       keyReady: Promise<string | undefined>;
       settled: Promise<void>;
       task: Promise<false | void>;
-      pending?: {
-        identity?: string;
-        coalesced: boolean;
-        projection: SessionRowProjection | undefined;
-        update: InternalSessionTranscriptUpdate;
-      };
+      pending?: TranscriptPublication;
     }
   >();
   const unresolvedQueueKeys = new Set<string>();
@@ -161,17 +200,26 @@ export function createTranscriptUpdateBroadcastHandler(params: {
       tail?.pending?.identity === identity &&
       tail.pending.projection === projection
     ) {
-      tail.pending.coalesced = true;
-      const pending = tail.pending.update;
-      tail.pending.update = {
-        target: pending.target,
-        sessionKey: pending.sessionKey,
-        agentId: pending.agentId,
-        lifecycleRevision: pending.lifecycleRevision,
-      };
+      const pending = tail.pending;
+      if (!pending.coalesced) {
+        const first = pending.update;
+        pending.coalesced = { activity: updateActivity(first) };
+        pending.update = {
+          target: first.target,
+          sessionKey: first.sessionKey,
+          agentId: first.agentId,
+          lifecycleRevision: first.lifecycleRevision,
+        };
+      }
+      pending.coalesced.activity ??= updateActivity(queuedUpdate);
       return tail.task;
     }
-    const pending = { identity, projection, update: queuedUpdate, coalesced: false };
+    const pending: TranscriptPublication = {
+      identity,
+      projection,
+      markerCaptured,
+      update: queuedUpdate,
+    };
     const queueAgentId =
       agentScope?.[1] ??
       (legacyMarker
@@ -242,10 +290,8 @@ export function createTranscriptUpdateBroadcastHandler(params: {
         }
         const published = await handleTranscriptUpdateBroadcast(
           params,
-          pending.update,
+          pending,
           agentScope,
-          projection,
-          markerCaptured,
           sessionKey ? undefined : joinQueue,
         );
         return pending.coalesced ? false : published;
@@ -264,6 +310,7 @@ export function createTranscriptUpdateBroadcastHandler(params: {
                 ...(agentScope[0] ? { agentId: agentScope[0] } : {}),
                 phase: "message",
                 ts: Date.now(),
+                ...rejectedPublicationActivity(pending, params.getSessionRowProjection),
               },
               connIds,
               {
@@ -344,12 +391,11 @@ async function handleTranscriptUpdateBroadcast(
     getSessionRowProjection?: () => SessionRowProjection | undefined;
     resolveGatewayContext?: GatewayContextResolver;
   },
-  update: InternalSessionTranscriptUpdate,
+  publication: TranscriptPublication,
   capturedAgentScope: SessionEventAgentScope | undefined,
-  projection: SessionRowProjection | undefined,
-  markerCaptured: ReturnType<SessionRowProjection["capture"]>,
   joinQueue?: (key: string) => Promise<void>,
 ): Promise<false | void> {
+  const { update, projection, markerCaptured, coalesced } = publication;
   const legacyMarker = parseSqliteSessionFileMarker(update.sessionFile);
   const targetAgentId = normalizeOptionalString(update.target?.agentId);
   const targetSessionId = normalizeOptionalString(update.target?.sessionId);
@@ -437,18 +483,8 @@ async function handleTranscriptUpdateBroadcast(
       return;
     }
   }
-  const lifecycleRevision = normalizeOptionalString(update.lifecycleRevision);
-  const lifecycleIsCurrent = () => {
-    if (!lifecycleRevision) {
-      return true;
-    }
-    const current = readTranscriptUpdateLifecycleOwner(update, projection);
-    return Boolean(
-      current && (!current.lifecycleRevision || current.lifecycleRevision === lifecycleRevision),
-    );
-  };
   if (!eventAgentId && !compatibilityOwnerAgentId && !parseAgentSessionKey(sessionKey)) {
-    if (!lifecycleIsCurrent()) {
+    if (!isCurrentPublication(publication, params.getSessionRowProjection?.())) {
       return;
     }
     params.broadcastToConnIds(
@@ -546,13 +582,7 @@ async function handleTranscriptUpdateBroadcast(
       ? { key: sessionKey, agentId: routingAgentId, storePath: publicationStorePath }
       : undefined,
     (read, ancestors, record) => {
-      if (params.getSessionRowProjection?.() !== projection) {
-        return;
-      }
-      if (!markerIsCurrent()) {
-        return;
-      }
-      if (!lifecycleIsCurrent()) {
+      if (!isCurrentPublication(publication, params.getSessionRowProjection?.())) {
         return;
       }
       const sessionRow = record && read?.present(record);
@@ -682,6 +712,7 @@ async function handleTranscriptUpdateBroadcast(
       if (!historyReset && !hasSessionChangeReceivers(recipients)) {
         return;
       }
+      const activityMessage = publicationFailed ? update.message : message;
       params.broadcastToConnIds(
         "sessions.changed",
         {
@@ -689,7 +720,9 @@ async function handleTranscriptUpdateBroadcast(
           ...(eventAgentId ? { agentId: eventAgentId } : {}),
           phase: "message",
           ts: Date.now(),
-          ...(historyReset ? sessionMessageActivity(message, update.runId) : undefined),
+          ...(historyReset
+            ? (coalesced?.activity ?? sessionMessageActivity(activityMessage, update.runId))
+            : undefined),
           ...(!historyReset && typeof update.messageId === "string"
             ? { messageId: update.messageId }
             : {}),

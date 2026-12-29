@@ -104,15 +104,17 @@ describe("createTranscriptUpdateBroadcastHandler", () => {
     const read = holdMessageRead();
     loadAccessorSessionEntryReadOnlyMock.mockReturnValue(sessionEntry("current"));
     const { broadcastToConnIds, handler } = createHandler(false, true, () => new Set(["targeted"]));
-    const update = (messageId: string) => ({
+    const update = (messageId: string, role = "assistant") => ({
       target: transcriptTarget("/tmp/saturated.sqlite"),
       lifecycleRevision: "current",
       messageId,
-      message: { role: "user", content: messageId },
+      message: { role, content: messageId },
     });
     const executing = handler(update("executing"));
     await withinTest(read.entered, signal);
-    const pending = Array.from({ length: 1000 }, (_, index) => handler(update(String(index))));
+    const pending = Array.from({ length: 1000 }, (_, index) =>
+      handler(update(String(index), index === 1 ? "user" : "assistant")),
+    );
     let settled = false;
     void pending[0]!.then(() => {
       settled = true;
@@ -142,7 +144,9 @@ describe("createTranscriptUpdateBroadcastHandler", () => {
         "sessions.changed",
       ]);
       expect(broadcastToConnIds.mock.calls[2]?.[2]).toEqual(new Set(["conn-1", "targeted"]));
-      expect(broadcastToConnIds.mock.calls[2]?.[1]).not.toHaveProperty("messageId");
+      const refresh = broadcastToConnIds.mock.calls[2]?.[1];
+      expect(refresh).toMatchObject({ messageRole: "user" });
+      expectAbsentFields(refresh, "message messageId messageSeq runId");
     } finally {
       read.release();
       await Promise.allSettled([executing, ...pending]);
@@ -158,7 +162,7 @@ describe("createTranscriptUpdateBroadcastHandler", () => {
       target: transcriptTarget("/tmp/replaced.sqlite"),
       lifecycleRevision,
       messageId,
-      message: { role: "user", content: messageId },
+      message: { role: lifecycleRevision === "before" ? "user" : "assistant", content: messageId },
     });
     const executing = handler(update("executing"));
     await withinTest(read.entered, signal);
@@ -178,6 +182,7 @@ describe("createTranscriptUpdateBroadcastHandler", () => {
         expect.any(Set),
         expect.objectContaining({ prepareSessionProjection: expect.any(Function) }),
       );
+      expectAbsentFields(broadcastToConnIds.mock.calls[0]?.[1], "messageRole messageHasRun");
     } finally {
       read.release();
       await Promise.allSettled([executing, before, after]);
@@ -369,9 +374,10 @@ describe("createTranscriptUpdateBroadcastHandler", () => {
     ["legacy", "revised", undefined],
     ["committed", "deleted", "revision-before-reset"],
     ["committed", "rebound", "revision-before-reset"],
+    ["rejected", "revised", "revision-before-reset"],
   ] as const)(
     "discards a queued %s message when its session owner is %s",
-    async (_source, ownerChange, lifecycleRevision) => {
+    async (source, ownerChange, lifecycleRevision) => {
       let currentEntry: ReturnType<typeof sessionEntry> | undefined =
         sessionEntry("revision-before-reset");
       loadAccessorSessionEntryReadOnlyMock.mockImplementation(() => currentEntry);
@@ -397,11 +403,18 @@ describe("createTranscriptUpdateBroadcastHandler", () => {
       } else {
         currentEntry.lifecycleRevision = "revision-after-reset";
       }
-      read.resolve(storedMessage("message-before-reset"));
-
-      await pendingBroadcast;
+      if (source === "rejected") {
+        const error = new Error("read failed after reset");
+        read.reject(error);
+        await expect(pendingBroadcast).rejects.toBe(error);
+        expect(broadcastToConnIds).toHaveBeenCalledOnce();
+        expectAbsentFields(broadcastToConnIds.mock.calls[0]?.[1], "messageRole messageHasRun");
+      } else {
+        read.resolve(storedMessage("message-before-reset"));
+        await pendingBroadcast;
+        expect(broadcastToConnIds).not.toHaveBeenCalled();
+      }
       expect(loadGatewaySessionEntryReadOnlyMock).not.toHaveBeenCalled();
-      expect(broadcastToConnIds).not.toHaveBeenCalled();
     },
   );
 

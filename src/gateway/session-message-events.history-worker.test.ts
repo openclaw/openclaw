@@ -46,7 +46,11 @@ test("invalidates selected-session history when a transcript publication rejects
   );
   emitSessionTranscriptUpdate({ target, message, messageId: "msg-rejected" });
   const invalidation = await changed;
-  expect(invalidation.payload).toMatchObject({ sessionKey: target.sessionKey, phase: "message" });
+  expect(invalidation.payload).toMatchObject({
+    sessionKey: target.sessionKey,
+    phase: "message",
+    messageRole: "user",
+  });
   expect(invalidation.payload).not.toHaveProperty("messageSeq");
 
   const history = await rpcReq<{ messages: unknown[] }>(ws, "chat.history", {
@@ -127,6 +131,7 @@ test.for(["anchor", "by-id", "count"] as const)(
       expect(invalidation.payload).toMatchObject({
         sessionKey: target.sessionKey,
         phase: "message",
+        messageRole: "user",
       });
       expect(invalidation.payload).not.toHaveProperty("message");
       expect(invalidation.payload).not.toHaveProperty("messageSeq");
