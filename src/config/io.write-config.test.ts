@@ -1142,33 +1142,25 @@ for (const explicit of [false, true]) {
 }
 
 itWithHome("only seeds idle compaction when creating a config file", async (home) => {
-  const configPath = homePath(home);
+  const compaction = { keepRecentTokens: 12345 };
+  const config = { agents: { defaults: { compaction } } };
+  const { configPath } = await seed(home, config);
   const io = fastIO(home, { configPath });
-  const config = { agents: { defaults: { compaction: { keepRecentTokens: 12345 } } } };
-  await seed(home, config);
+  const saved = async () => (await readConfig(configPath)).agents?.defaults?.compaction;
   await io.writeConfigFile({ ...config, gateway: { mode: "local" } });
-  expect((await readConfig(configPath)).agents?.defaults?.compaction).toEqual({
-    keepRecentTokens: 12345,
-  });
+  expect(await saved()).toEqual({ keepRecentTokens: 12345 });
   await fs.unlink(configPath);
   await io.writeConfigFile(config);
-  expect((await readConfig(configPath)).agents?.defaults?.compaction).toEqual({
-    keepRecentTokens: 12345,
-    idle: false,
-  });
+  expect(await saved()).toEqual({ keepRecentTokens: 12345, idle: false });
 });
 
-for (const [idle, expected] of [
-  [true, true],
-  [false, false],
-  [undefined, false],
-] as const) {
-  itWithHome(`writes idle: ${expected} for ${idle} on first write`, async (home) => {
+for (const idle of [true, false, undefined]) {
+  itWithHome(`seeds idle compaction only without a boolean choice: ${idle}`, async (home) => {
     const configPath = homePath(home);
     await fastIO(home, { configPath }).writeConfigFile({
       agents: { defaults: { compaction: { idle } } },
     });
-    expect((await readConfig(configPath)).agents?.defaults?.compaction?.idle).toBe(expected);
+    expect((await readConfig(configPath)).agents?.defaults?.compaction?.idle).toBe(idle === true);
   });
 }
 

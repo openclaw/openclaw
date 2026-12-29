@@ -91,16 +91,18 @@ write_file_atomically() {
   tmp="$(mktemp "$dir/.tmp.XXXXXX")"
   cat >"$tmp"
   chmod "$mode" "$tmp"
-  if [[ ${3:-} == create-only ]]; then
-    if ! ln -n "$tmp" "$file"; then
-      rm -f "$tmp"
-      fail "Could not create $file without replacing an existing file."
-    fi
-    rm -f "$tmp"
-    return
-  fi
   mv -f "$tmp" "$file"
 }
+
+create_config_file() (
+  local file="$1" content
+  umask 077
+  content="$(cat)"
+  ensure_safe_write_file_path "config file" "$file"
+  [[ ! -L "$file" ]] || fail "Unsafe config file: symlinks are not allowed ($file)"
+  set -C
+  printf '%s\n' "$content" >"$file" || fail "Could not create $file without replacing an existing file."
+)
 
 validate_port() {
   local label="$1"

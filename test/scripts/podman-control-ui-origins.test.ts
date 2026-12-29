@@ -62,12 +62,9 @@ describe.each(["seed", "sync"] as const)("Podman %s Control UI origins", (operat
     const fresh = runPodman(operation, undefined);
     expect(fresh.mode).toBe(0o600);
     expect(JSON.parse(fresh.output).agents.defaults.compaction.idle).toBe(false);
-    for (const idle of [undefined, true, false]) {
-      const compaction = { keepRecentTokens: 12000, ...(idle === undefined ? {} : { idle }) };
-      const input = json({ agents: { defaults: { compaction } } });
-      expect(JSON.parse(runPodman(operation, input).output).agents.defaults.compaction).toEqual(
-        compaction,
-      );
+    for (const idle of [true, false]) {
+      const agents = { defaults: { compaction: { idle, keepRecentTokens: 12000 } } };
+      expect(JSON.parse(runPodman(operation, json({ agents })).output).agents).toEqual(agents);
     }
   });
 

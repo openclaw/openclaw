@@ -23,7 +23,7 @@ export function podmanFixture(root: string, tools: string[] = []) {
     fs.copyFileSync(path.resolve(relative), target);
   }
   for (const name of [
-    ..."awk cat chmod dirname install ln mkdir mktemp mv rm tr".split(" "),
+    ..."awk cat chmod dirname install mkdir mktemp mv rm tr".split(" "),
     ...tools,
   ]) {
     const executable = ["/usr/bin", "/bin"].map((dir) => path.join(dir, name)).find(fs.existsSync);
