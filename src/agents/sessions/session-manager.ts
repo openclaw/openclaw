@@ -445,8 +445,7 @@ export class SessionManager extends SessionManagerBranching {
         const first = entries[0];
         const source = first && sources.get(first.id);
         const parentId = source ? this.boundedParentIds.get(source.id) : undefined;
-        // A bounded view can lack the real parent; the entry then hangs on an older one or on none.
-        if (first && parentId && !this.byId.has(parentId)) {
+        if (first?.parentId === null && parentId !== undefined) {
           first.parentId = parentId;
           publication.boundedParentIds.set(first.id, first.parentId);
         }

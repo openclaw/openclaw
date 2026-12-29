@@ -408,11 +408,8 @@ export function createSessionTranscriptActiveContextReader(
           <> ${jsonPathValue(projection.database.db, sql.lit('{"value":true}'), sql.lit("$.value"))}
       THEN ${checkpointNavigation} END END`;
     const boundarySeq = boundary?.seq;
-    // The window takes the boundary stored last; with side branches it can differ from this one.
-    const contextStart =
-      window && window.boundarySeq === boundarySeq
-        ? (window.firstKeptActivePosition ?? window.boundaryActivePosition)
-        : 0;
+    const reserved = window?.boundarySeq === boundarySeq ? window : undefined;
+    const contextStart = reserved?.firstKeptActivePosition ?? reserved?.boundaryActivePosition ?? 0;
     const metadata = iterateSqliteQuerySync(
       projection.database.db,
       activeMetadata
