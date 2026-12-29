@@ -431,6 +431,15 @@ extension OpenClawChatViewModel {
     /// Tap-to-retry for a failed command: reset attempts, refresh createdAt
     /// (so even an expired row can send again), and flush if healthy.
     public func retryOutboxMessage(_ messageID: UUID) {
+        self.retryOutboxMessage(messageID, allowing: nil)
+    }
+
+    func retryOutboxMessage(
+        _ messageID: UUID,
+        authorization: OpenClawChatRetryAuthorization = .standard,
+        allowing allowsRetry: OpenClawChatRetryPolicy?)
+    {
+        if let allowsRetry, allowsRetry(self) != authorization { return }
         guard !self.isSwitchingSessionBranch,
               let outbox,
               let commandID = self.outboxCommandIDsByMessageID[messageID],
@@ -472,6 +481,15 @@ extension OpenClawChatViewModel {
                         retryCount: command.retryCount,
                         lastError: command.lastError)
                 }
+            }
+            if let route = OpenClawChatSessionRoutingIdentity(contract: routingContract),
+               route.isHomeDelivery(deliverySessionKey)
+            {
+                failure.homeRoster = await outbox.loadHomeRetryRoster()
+            }
+            if let allowsRetry {
+                guard self.isCurrentSession(session), allowsRetry(self) == authorization else { return }
+                failure.authorization = authorization
             }
             let result = await outbox.markCommandRetriedIfPresent(
                 id: commandID,
@@ -804,7 +822,8 @@ extension OpenClawChatViewModel {
         draftAttachments: [OpenClawPendingAttachment] = [],
         queueMode: OpenClawChatQueueMode? = nil,
         replyToId: String? = nil,
-        session: SessionSnapshot) async -> Bool
+        session: SessionSnapshot,
+        allowing allowsSubmission: (@MainActor () -> Bool)? = nil) async -> Bool
     {
         guard let outbox else { return false }
         let agentID = self.outboxAgentID(for: session)
@@ -875,6 +894,7 @@ extension OpenClawChatViewModel {
         } else {
             nil
         }
+        guard allowsSubmission?() != false else { return false }
         let accepted = if let composerDraftStore {
             await composerDraftStore.enqueueCommand(command, consumingComposerDraft: draftConsumption)
         } else {

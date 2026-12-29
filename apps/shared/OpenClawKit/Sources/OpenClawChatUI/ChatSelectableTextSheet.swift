@@ -9,6 +9,7 @@ enum ChatExcerptDestination {
 @MainActor
 struct ChatSelectableTextSheet: View {
     let text: String
+    let canStartNewChat: Bool
     let onSelect: ((String, ChatExcerptDestination) -> Void)?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -25,7 +26,10 @@ struct ChatSelectableTextSheet: View {
 
     var body: some View {
         NavigationStack {
-            ChatSelectableTextView(text: self.text, onSelect: self.onSelect)
+            ChatSelectableTextView(
+                text: self.text,
+                canStartNewChat: self.canStartNewChat,
+                onSelect: self.onSelect)
                 .navigationTitle("Select Text")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -39,6 +43,7 @@ struct ChatSelectableTextSheet: View {
 @MainActor
 private struct ChatSelectableTextView: UIViewRepresentable {
     let text: String
+    let canStartNewChat: Bool
     let onSelect: ((String, ChatExcerptDestination) -> Void)?
 
     func makeCoordinator() -> Coordinator {
@@ -53,6 +58,7 @@ private struct ChatSelectableTextView: UIViewRepresentable {
     }
 
     func updateUIView(_ textView: UITextView, context: Context) {
+        context.coordinator.canStartNewChat = self.canStartNewChat
         context.coordinator.onSelect = self.onSelect
         if textView.text != self.text {
             textView.text = self.text
@@ -61,6 +67,7 @@ private struct ChatSelectableTextView: UIViewRepresentable {
 
     @MainActor
     final class Coordinator: NSObject, UITextViewDelegate {
+        var canStartNewChat = true
         var onSelect: ((String, ChatExcerptDestination) -> Void)?
 
         func textView(
@@ -74,7 +81,10 @@ private struct ChatSelectableTextView: UIViewRepresentable {
             guard !excerpt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
             let actions = [
                 UIAction(title: String(localized: "Add to Chat")) { _ in onSelect(excerpt, .currentChat) },
-                UIAction(title: String(localized: "Ask in New Chat")) { _ in onSelect(excerpt, .newChat) },
+                UIAction(
+                    title: String(localized: "Ask in New Chat"),
+                    attributes: self.canStartNewChat ? [] : .disabled)
+                { _ in onSelect(excerpt, .newChat) },
             ]
             var children = suggestedActions
             let standardEdit = children.firstIndex { ($0 as? UIMenu)?.identifier == .standardEdit }

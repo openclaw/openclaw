@@ -88,6 +88,8 @@ public struct OpenClawChatOutboxRetryExpectation: Equatable, Sendable {
     public let attemptVersion: Int
     public let retryCount: Int
     public let lastError: String?
+    var homeRoster: OpenClawSelectableAgentRoster?
+    var authorization: OpenClawChatRetryAuthorization = .standard
 
     public init(attemptVersion: Int, retryCount: Int, lastError: String?) {
         self.attemptVersion = attemptVersion
@@ -330,6 +332,7 @@ public protocol OpenClawChatCommandOutbox: Sendable {
         _ leafEntryID: String,
         expectedEpoch: Int,
         for scope: OpenClawChatOutboxScope) async -> Bool
+    func loadHomeRetryRoster() async -> OpenClawSelectableAgentRoster?
     /// Retry only if the failed row still matches the version shown to the user.
     /// The default fails closed so a store cannot bypass branch-change parking.
     func markCommandRetriedIfPresent(
@@ -357,6 +360,10 @@ public protocol OpenClawChatCommandOutbox: Sendable {
 }
 
 extension OpenClawChatCommandOutbox {
+    public func loadHomeRetryRoster() async -> OpenClawSelectableAgentRoster? {
+        nil
+    }
+
     public func claimNextCommand(in _: Set<OpenClawChatOutboxScope>?) async -> OpenClawChatOutboxCommand? {
         await self.claimNextCommand()
     }
@@ -511,6 +518,13 @@ public struct OpenClawChatSessionRoutingIdentity: Equatable, Sendable {
     public let mainSessionKey: String
     public let defaultAgentID: String
     public let contract: String
+
+    func isHomeDelivery(_ sessionKey: String) -> Bool {
+        let key = OpenClawChatSessionKey.comparisonKey(sessionKey)
+        if key == "main" || key == self.mainSessionKey || (key == "global" && self.scope == "global") { return true }
+        guard let agent = OpenClawChatSessionKey.agentID(from: key) else { return false }
+        return key == "agent:\(agent):main" || key == "agent:\(agent):\(self.mainSessionKey)"
+    }
 
     public init?(contract: String?) {
         guard let components = OpenClawChatSessionRoutingContract.parse(contract) else { return nil }

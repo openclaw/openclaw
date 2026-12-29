@@ -116,8 +116,13 @@ struct ChatProTab: View {
     @State private var showsVideoCall = false
     @State private var hasOpenedVideoCall = false
     @State private var sideChat: ChatSideChatVisit?
+    @State private var sideChatCoversComposer = false
     @State private var sideChatRequest: UUID?
     @State private var sideChatRoute: (generation: UInt64, route: GatewayNodeSessionRoute)?
+
+    private func sideChatDidDismiss() {
+        self.sideChatCoversComposer = false
+    }
 
     private var sideChatGeneration: UInt64? {
         self.areSessionActionsDisabled ? nil : self.appModel.operatorAuthorityGeneration
@@ -147,6 +152,7 @@ struct ChatProTab: View {
                     guard response.ok != false, !response.key.isEmpty, response.key != target.sessionKey else {
                         throw CocoaError(.coderInvalidValue)
                     }
+                    self.sideChatCoversComposer = true
                     self.sideChat = ChatSideChatVisit(
                         key: response.key, appModel: self.appModel, incognito: row.isIncognitoSession)
                 } catch {
@@ -667,7 +673,7 @@ struct ChatProTab: View {
             .sheet(isPresented: self.$showsShare) {
                 if let viewModel { ChatShareSheet(viewModel: viewModel) }
             }
-            .sheet(item: self.$sideChat) { visit in
+            .sheet(item: self.$sideChat, onDismiss: self.sideChatDidDismiss) { visit in
                 ChatSideChatSheet(
                     visit: visit,
                     assistantName: self.agentDisplayName,
@@ -837,14 +843,35 @@ struct ChatProTab: View {
         return control
     }
 
+    private func allowsComposer(in chat: OpenClawChatViewModel) -> Bool {
+        (self.gatewayConnected || self.canQueueOffline) &&
+            chat.allowsDraftSend(isSelectableDraft: self.appModel.isSelectableChatDraft)
+    }
+
+    private func allowsSubmission(in chat: OpenClawChatViewModel) -> Bool {
+        self.viewModel === chat && !self.isGatewayTransitionPending &&
+            self.allowsComposer(in: chat) && self.appModel.allowsChatSubmission(in: chat)
+    }
+
     @ViewBuilder
     private var chatSurface: some View {
         if let viewModel {
             let owner = self.appModel.chatPresentation
             let presentationID = owner.presentationID
+            // Keep the keyboard and unsent text while the first Home owner resolves.
+            // A cached route after account retirement is not an editable destination.
+            let allowsSubmission = self.allowsSubmission(in: viewModel)
             OpenClawChatView(
                 viewModel: viewModel,
                 resolveComposerModel: owner.composerModelResolver(),
+                startQuotedNewChat: { excerpt in
+                    owner.startQuotedNewChat(
+                        in: viewModel,
+                        quoting: excerpt,
+                        appModel: self.appModel,
+                        focusReplacementComposer: UIDevice.current.userInterfaceIdiom == .phone)
+                },
+                canStartQuotedNewChat: self.appModel.canStartNewChat,
                 loadsOnAppear: false,
                 drawsBackground: true,
                 showsSessionSwitcher: false,
@@ -860,8 +887,9 @@ struct ChatProTab: View {
                 // Narrow layouts drop the avatar column, as the web chat does at phone widths.
                 showsAssistantAvatars: self.horizontalSizeClass != .compact,
                 composerChrome: .clean,
-                isComposerEnabled: self.gatewayConnected || self.canQueueOffline,
-                isAttachmentInputEnabled: self.gatewayConnected || self.canQueueOffline,
+                isComposerEnabled: allowsSubmission ||
+                    (self.appModel.chatDeliveryAgentId == nil && self.allowsComposer(in: viewModel)),
+                isAttachmentInputEnabled: allowsSubmission,
                 messagePlaceholder: self.messagePlaceholder,
                 showsEmptyStateNotice: false,
                 showsTurnRecap: false,
@@ -891,6 +919,13 @@ struct ChatProTab: View {
                         actionTitle: String(localized: "Connect"),
                         action: start)
                 })
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if self.appModel.failedToSaveAgentRoster {
+                        RootSidebar.AgentRosterRetryRow()
+                    }
+                }
+                .environment(\.openClawChatAllowsSubmission, self.allowsSubmission)
+                .environment(\.openClawChatAllowsRetry, self.appModel.chatRetryAuthorization)
                 .environment(\.openClawChatPluginTile) { id, name in
                     AnyView(ChatPluginRecommendationTile(id: id, fallbackName: name))
                 }
@@ -925,6 +960,9 @@ struct ChatProTab: View {
                 }
                 .openClawChatComposerPanels(viewModel: viewModel)
                 .modifier(ChatConnectionStrip(strip: viewModel.statusStrip, input: self.connectionStripInput))
+                .environment(
+                    \.openClawChatIsObscured,
+                    self.isChatObscured || self.isQuestionDesktopVisible || self.sideChatCoversComposer)
                 .id(presentationID)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         } else {
@@ -978,28 +1016,24 @@ struct ChatProTab: View {
 
     @ViewBuilder
     private func newChatIdentity(viewModel: OpenClawChatViewModel) -> some View {
-        let agents = self.appModel.displayAgents
+        let agents = self.appModel.newChatAgents ?? []
         let selectedAgent = agents.first { $0.id == self.currentAgentID }
+        let unavailable = self.appModel.newChatAgents != nil &&
+            !self.appModel.isSelectableChatDraft(sessionKey: viewModel.sessionKey)
         VStack(spacing: 10) {
             self.headerIdentityBadge(size: 80)
                 .allowsHitTesting(false)
-            if agents.count > 1 {
+            if agents.count > 1 || (unavailable && !agents.isEmpty) {
                 Menu {
-                    Picker(selection: Binding(
-                        get: { self.currentAgentID },
-                        set: { agentID in
-                            guard agentID != self.currentAgentID else { return }
-                            viewModel.startNewChatDraft(agentID: agentID)
-                        })) {
-                            ForEach(agents, id: \.id) { agent in
-                                AgentMenuLabel(agent: agent)
-                                    .font(OpenClawType.body)
-                                    .tag(agent.id)
-                            }
+                    ForEach(agents, id: \.id) { agent in
+                        Button {
+                            guard agent.id != self.currentAgentID else { return }
+                            self.appModel.startNewChatDraft(in: viewModel, selecting: agent.id)
                         } label: {
-                            Text("Agent").font(OpenClawType.body)
+                            AgentMenuLabel(agent: agent)
+                                .font(OpenClawType.body)
                         }
-                        .pickerStyle(.inline)
+                    }
                 } label: {
                     HStack(spacing: 6) {
                         Text(verbatim: selectedAgent.map(AgentIdentityPresentation.displayName(for:))
@@ -1011,11 +1045,24 @@ struct ChatProTab: View {
                     .foregroundStyle(.primary)
                     .frame(minHeight: 44)
                 }
+                .disabled(!self.appModel.canStartNewChat)
                 .accessibilityIdentifier("chat-draft-agent-picker")
             } else {
                 Text(verbatim: self.agentDisplayName)
                     .font(OpenClawType.title3SemiBold)
                     .allowsHitTesting(false)
+            }
+            if unavailable {
+                Text(verbatim: agents.isEmpty
+                    ? String(localized: "This agent is unavailable. Wait for access to return.")
+                    : String(localized: "Wait for access to return or choose another agent above."))
+                    .font(OpenClawType.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            } else if !self.appModel.canStartNewChat, !self.appModel.failedToSaveAgentRoster {
+                Text(verbatim: self.appModel.newChatUnavailableMessage)
+                    .font(OpenClawType.footnote)
+                    .foregroundStyle(.secondary)
             }
         }
         .padding(.horizontal, OpenClawProMetric.pagePadding)

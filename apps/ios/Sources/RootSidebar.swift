@@ -24,28 +24,8 @@ struct RootSidebar: View {
     var drawerFooterBottomInset: CGFloat = 0
 
     var body: some View {
-        let categories = self.sessionCategories
-        let familyScope = SidebarFamilyExpansion.scope(
-            gatewayID: self.appModel.chatTranscriptCacheGatewayID,
-            profileID: self.appModel.sidebarProfileID ?? self.appModel.sidebarOwner?.profileID)
-        let rowPass = SessionRowPass(
-            selectedSessionKey: resolvedSelectedSessionKey,
-            mainSessionKey: resolvedMainSessionKey,
-            categories: categories,
-            familyScope: familyScope,
-            expandedParents: self.model.familyExpansion.parents(in: familyScope),
-            approvals: self.appModel.pendingApprovalAttentionRequests)
         ScrollView {
-            // Keep sections mounted when the keyboard pushes a row with a presented menu out of view.
-            VStack(alignment: .leading, spacing: 16) {
-                self.pagesSection(approvals: rowPass.approvals)
-                    .padding(.top, 2)
-                self.sessionArea(rowPass: rowPass)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 10)
-            .modifier(RootSidebarAnchoredContent(anchor: self.scrollAnchor))
+            SessionContent(sidebar: self)
         }
         .scrollEdgeEffectStyle(.soft, for: .vertical)
         .safeAreaBar(edge: .top, spacing: 0) {
@@ -53,16 +33,21 @@ struct RootSidebar: View {
         }
         .safeAreaBar(edge: .bottom, spacing: 0) {
             // Search opens full screen over the sidebar, so the footer never rides up with the keyboard.
-            if self.showsFooter {
-                RootSidebarFooter(
-                    isSettingsSelected: self.selectedDestination == .settings,
-                    selectDestination: self.selectDestination,
-                    openSearch: self.openSearch)
-                    .padding(.horizontal, 10)
-                    .padding(.top, 4)
-                    .padding(.bottom, 8 + self.drawerFooterBottomInset)
-            } else {
-                Color.clear.frame(height: self.drawerFooterBottomInset)
+            VStack(spacing: 0) {
+                if self.appModel.showsGatewayAgentRosterRetry {
+                    AgentRosterRetryRow()
+                }
+                if self.showsFooter {
+                    RootSidebarFooter(
+                        isSettingsSelected: self.selectedDestination == .settings,
+                        selectDestination: self.selectDestination,
+                        openSearch: self.openSearch)
+                        .padding(.horizontal, 10)
+                        .padding(.top, 4)
+                        .padding(.bottom, 8 + self.drawerFooterBottomInset)
+                } else {
+                    Color.clear.frame(height: self.drawerFooterBottomInset)
+                }
             }
         }
         .task(id: self.appModel.chatViewModelIdentityID) {
@@ -75,6 +60,38 @@ struct RootSidebar: View {
                 self.presentedAttention = nil
             }
         }
+    }
+
+    private struct SessionContent: View {
+        let sidebar: RootSidebar
+
+        var body: some View {
+            self.sidebar.sessionContent
+        }
+    }
+
+    private var sessionContent: some View {
+        let categories = self.sessionCategories
+        let familyScope = SidebarFamilyExpansion.scope(
+            gatewayID: self.appModel.chatTranscriptCacheGatewayID,
+            profileID: self.appModel.sidebarProfileID ?? self.appModel.sidebarOwner?.profileID)
+        let rowPass = SessionRowPass(
+            selectedSessionKey: resolvedSelectedSessionKey,
+            mainSessionKey: resolvedMainSessionKey,
+            categories: categories,
+            familyScope: familyScope,
+            expandedParents: self.model.familyExpansion.parents(in: familyScope),
+            approvals: self.appModel.pendingApprovalAttentionRequests)
+        // Keep sections mounted when the keyboard pushes a row with a presented menu out of view.
+        return VStack(alignment: .leading, spacing: 16) {
+            self.pagesSection(approvals: rowPass.approvals)
+                .padding(.top, 2)
+            self.sessionArea(rowPass: rowPass)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 10)
+        .modifier(RootSidebarAnchoredContent(anchor: self.scrollAnchor))
     }
 
     private var pinnedPages: [RootTabs.SidebarDestination] {
@@ -109,22 +126,46 @@ struct RootSidebar: View {
         .padding(.vertical, 8)
     }
 
-    private var selectableAgents: [AgentSummary] {
-        self.appModel.displayAgents
-    }
-
     private var selectedAgent: AgentSummary? {
-        self.selectableAgents.first(where: { $0.id == self.currentAgentID })
+        let agents = self.appModel.displayAgents
+        guard let firstAgent = agents.first else { return nil }
+        let activeID = self.appModel.activeAgentID ?? self.appModel.cachedAgentIdentities.defaultAgentID
+        return agents.first(where: { $0.id == activeID }) ?? firstAgent
     }
 
-    private var currentAgentID: String {
-        let selected = self.appModel.selectedAgentId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !selected.isEmpty {
-            return selected
+    struct AgentRosterRetryRow: View {
+        @Environment(NodeAppModel.self) private var appModel
+        @Environment(GatewayConnectionController.self) private var gatewayController
+        @State private var reconnectFailure: String?
+
+        var body: some View {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(verbatim: self.reconnectFailure ?? self.appModel.agentRosterSaveError ?? String(
+                    format: String(localized: "Couldn’t load %@. Try again."),
+                    String(localized: "Agents")))
+                    .font(OpenClawType.captionMedium)
+                    .foregroundStyle(OpenClawBrand.warn)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button {
+                    Task {
+                        await self.appModel.retryGatewayAgentRoster { gatewayID in
+                            self.reconnectFailure = await self.gatewayController.reconnectForAgentRoster(
+                                stableID: gatewayID)
+                        }
+                    }
+                } label: {
+                    Text(String(localized: "Try again"))
+                        .font(OpenClawType.captionSemiBold)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(OpenClawSidebarPalette.textStrong)
+                .disabled(self.appModel.isRetryingGatewayAgentRoster)
+                .accessibilityIdentifier("RootTabs.Sidebar.AgentRosterRetry")
+            }
+            .padding(.horizontal, 10)
         }
-        // A cold start draws the sidebar before the routing identity restores the default agent.
-        return self.appModel.gatewayDefaultAgentId?.trimmingCharacters(in: .whitespacesAndNewlines)
-            ?? self.appModel.cachedAgentIdentities.defaultAgentID ?? ""
     }
 
     private func sessionArea(rowPass: SessionRowPass) -> some View {
@@ -346,7 +387,10 @@ struct RootSidebar: View {
         let mark = SessionRowActivityMark(session: mainSession)
         return HStack(spacing: 0) {
             Button {
-                self.appModel.openChat(sessionKey: mainKey)
+                // Without a row or a confirmed owner, follow Home when access arrives
+                // instead of pinning the previous account's cached default.
+                let followsHome = mainSession == nil && !self.appModel.canStartNewChat
+                self.appModel.openChat(sessionKey: followsHome ? nil : mainKey)
                 self.selectSidebarDestination(.chat)
             } label: {
                 HStack(alignment: .sidebarTitleCenter, spacing: 10) {
@@ -387,11 +431,17 @@ struct RootSidebar: View {
     }
 
     private var resolvedMainSessionKey: String {
-        self.model.resolvedSessionKey(
+        Self.mainChatKey(appModel: self.appModel, sidebar: self.model)
+    }
+
+    static func mainChatKey(appModel: NodeAppModel, sidebar: RootSidebarModel) -> String {
+        let home = appModel.mainSessionKey
+        if OpenClawChatSessionKey.agentID(from: home) != nil { return home }
+        return sidebar.resolvedSessionKey(
             current: "main",
-            mainSessionKey: self.appModel.mainSessionKey,
-            activeAgentID: self.appModel.chatAgentId,
-            sessionRoutingContract: self.appModel.chatSessionRoutingContract)
+            mainSessionKey: home,
+            activeAgentID: appModel.activeAgentID,
+            sessionRoutingContract: appModel.chatSessionRoutingContract)
     }
 
     private var resolvedSelectedSessionKey: String {
@@ -686,7 +736,7 @@ private struct RootSidebarAgentIdentity: View {
 
     var body: some View {
         let selectedAgent = self.selectedAgent
-        let agents = self.appModel.displayAgents
+        let agents = self.appModel.sidebarAgentChoices ?? []
         if agents.count > 1 {
             Menu {
                 Picker(selection: Binding(

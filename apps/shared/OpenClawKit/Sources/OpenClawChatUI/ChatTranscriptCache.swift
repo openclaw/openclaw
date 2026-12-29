@@ -439,24 +439,7 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
         let gatewayID = self.gatewayID
         do {
             try await self.databases.stateQueue.write { db in
-                try db.execute(
-                    sql: """
-                    INSERT INTO gateway_routing_identity(
-                        gateway_id, scope, main_session_key, default_agent_id, updated_at
-                    ) VALUES (?, ?, ?, ?, ?)
-                    ON CONFLICT(gateway_id) DO UPDATE SET
-                        scope = excluded.scope,
-                        main_session_key = excluded.main_session_key,
-                        default_agent_id = excluded.default_agent_id,
-                        updated_at = excluded.updated_at
-                    """,
-                    arguments: [
-                        gatewayID,
-                        identity.scope,
-                        identity.mainSessionKey,
-                        identity.defaultAgentID,
-                        Date().timeIntervalSince1970,
-                    ])
+                try OpenClawClientDatabases.upsertRoutingIdentity(identity, gatewayID: gatewayID, in: db)
             }
         } catch {
             cacheLogger.error("client state routing write failed: \(error.localizedDescription, privacy: .public)")
@@ -784,6 +767,15 @@ extension OpenClawChatSQLiteTranscriptCache {
             lastError: lastError)
     }
 
+    public func loadHomeRetryRoster() async -> OpenClawSelectableAgentRoster? {
+        guard !self.isRetired else { return .retired }
+        do {
+            return try self.databases.loadSessionRoutingState(gatewayID: self.gatewayID).roster
+        } catch {
+            return .retired
+        }
+    }
+
     public func markCommandRetriedIfPresent(
         id: String,
         expectation: OpenClawChatOutboxRetryExpectation,
@@ -823,6 +815,21 @@ extension OpenClawChatSQLiteTranscriptCache {
                         expectation.lastError ?? "",
                     ])
                 else { return .superseded }
+                if let route = OpenClawChatSessionRoutingIdentity(contract: normalizedRoutingContract),
+                   route.isHomeDelivery(normalizedDeliverySessionKey)
+                {
+                    let state = try OpenClawClientDatabases.readSessionRoutingState(gatewayID: gatewayID, in: db)
+                    let owner = OpenClawChatSessionKey.agentID(from: normalizedDeliverySessionKey)?.lowercased()
+                    let matchesOwner = owner == nil || owner == normalizedAgentID
+                    guard state.roster == nil || (state.identity == route && matchesOwner),
+                          expectation.authorization.permitsHomeRetry(
+                              gatewayID: gatewayID,
+                              route: route,
+                              agentID: normalizedAgentID,
+                              roster: state.roster,
+                              after: expectation.homeRoster)
+                    else { return .unavailable }
+                }
                 let previousSessionKey: String = row["session_key"]
                 let retryScope = OpenClawChatOutboxScope(
                     sessionKey: previousSessionKey,
