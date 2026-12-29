@@ -1472,23 +1472,20 @@ impl GatewayWindows {
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn restore_remote_main(&self, app: &AppHandle) -> Result<bool, String> {
-        let client = app.state::<crate::gateway_ws::GatewayClient>();
-        let (generation, connected) = client.desktop_state();
-        if !connected {
-            return Ok(false);
-        }
-        client.with_desktop_route(generation, |_| {
-            let route = {
-                let state = self.routing.lock().map_err(|_| STALE)?;
-                if !state.can_restore_remote_main() {
-                    return Ok(false);
-                }
-                state.primary_route(Some(&client))?
-            };
-            replace_document(app, "main", PRIMARY, route)?;
-            Ok(true)
-        })
+    pub(crate) fn restore_remote_main(
+        &self,
+        app: &AppHandle,
+        client: &crate::gateway_ws::GatewayClient,
+    ) -> Result<bool, String> {
+        let route = {
+            let state = self.routing.lock().map_err(|_| STALE)?;
+            if !state.can_restore_remote_main() {
+                return Ok(false);
+            }
+            state.primary_route(Some(client))?
+        };
+        replace_document(app, "main", PRIMARY, route)?;
+        Ok(true)
     }
 
     #[cfg(target_os = "linux")]

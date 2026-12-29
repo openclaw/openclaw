@@ -369,7 +369,7 @@ pub fn open_dashboard(app: &AppHandle) {
             if state.is_quitting() {
                 return;
             }
-            let presented = state.present_dashboard(&current_app);
+            let presented = state.present_dashboard(&current_app, None);
             show_window(&current_app);
             match presented {
                 Ok(true) => {}

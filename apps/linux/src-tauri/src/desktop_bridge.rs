@@ -183,6 +183,7 @@ impl Bridge {
                 let gateway = app.state::<GatewayClient>();
                 let state = app.state::<DesktopState>();
                 let outcome = match action.as_str() {
+                    "dashboard" => state.present_dashboard(&app, Some(generation)).map(|_| ()),
                     "session" => {
                         state.show_desktop_session(&app, generation, &session_key, &agent_id)
                     }
@@ -199,7 +200,6 @@ impl Bridge {
                     }
                     _ => gateway.with_desktop_route(generation, |_| {
                         match action.as_str() {
-                            "dashboard" => tray::show_window(&app),
                             "quickchat" => quickchat::toggle_quickchat(&app),
                             "updates" => {
                                 tray::show_window(&app);
@@ -218,6 +218,26 @@ impl Bridge {
             .map_err(|_| fdo::Error::Failed("Desktop action interrupted.".into()))?
             .map_err(fdo::Error::Failed)
     }
+}
+
+pub(crate) fn present_dashboard(
+    gateway: &GatewayClient,
+    panel_generation: Option<u64>,
+    restore: impl FnOnce() -> Result<bool, String>,
+    focus: impl FnOnce(),
+) -> Result<bool, String> {
+    let (current, connected) = gateway.desktop_state();
+    // A panel action can wait in the UI queue while the selected Gateway changes.
+    // Keep both restoration and focus on the route that admitted it.
+    gateway.with_desktop_route(panel_generation.unwrap_or(current), |_| {
+        let restored = connected && restore()?;
+        if panel_generation.is_some() {
+            // Only the tray uses Back, reload and Connect as fallbacks.
+            focus();
+            return Ok(true);
+        }
+        Ok(restored)
+    })
 }
 
 pub(crate) fn session_url(
@@ -324,6 +344,35 @@ async fn run(app: AppHandle) -> zbus::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn panel_open_never_restores_or_focuses_a_replacement_gateway() {
+        let mut fixture = crate::gateway_ws::tests::RpcFixture::new().await;
+        let (old, _) = fixture.client.desktop_state();
+        fixture.restart().await;
+        let (current, _) = fixture.client.desktop_state();
+        assert!(present_dashboard(
+            &fixture.client,
+            Some(old),
+            || unreachable!(),
+            || unreachable!()
+        )
+        .is_err());
+
+        let mut focused = false;
+        assert!(present_dashboard(
+            &fixture.client,
+            Some(current),
+            || Ok(false),
+            || focused = true
+        )
+        .unwrap());
+        assert!(focused);
+        assert!(
+            !present_dashboard(&fixture.client, None, || Ok(false), || unreachable!()).unwrap()
+        );
+        assert!(present_dashboard(&fixture.client, None, || Ok(true), || unreachable!()).unwrap());
+    }
 
     #[test]
     fn session_navigation_preserves_global_owner_and_qualified_literal_keys() {

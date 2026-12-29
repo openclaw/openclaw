@@ -806,27 +806,38 @@ impl DesktopState {
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn present_dashboard(&self, app: &AppHandle) -> Result<bool, String> {
+    pub(crate) fn present_dashboard(
+        &self,
+        app: &AppHandle,
+        panel_generation: Option<u64>,
+    ) -> Result<bool, String> {
         if self.is_quitting() {
             return Ok(true);
         }
-        let restored = self
-            .inner
-            .navigation
-            .lock()
-            .expect("navigation")
-            .reopen_failed_remote(
-                &self.local_url("remoteError"),
-                &self.local_url("connectionSettings"),
-                |expected| {
-                    if !main_window(app)?.url().is_ok_and(|url| url == *expected) {
-                        return Ok(false);
-                    }
-                    app.state::<gateway_windows::GatewayWindows>()
-                        .restore_remote_main(app)
+        let handled = {
+            // Match show_desktop_session's navigation -> route publication lock order.
+            let mut navigation = self.inner.navigation.lock().expect("navigation");
+            let client = app.state::<gateway_ws::GatewayClient>();
+            desktop_bridge::present_dashboard(
+                &client,
+                panel_generation,
+                || {
+                    navigation.reopen_failed_remote(
+                        &self.local_url("remoteError"),
+                        &self.local_url("connectionSettings"),
+                        |expected| {
+                            if !main_window(app)?.url().is_ok_and(|url| url == *expected) {
+                                return Ok(false);
+                            }
+                            app.state::<gateway_windows::GatewayWindows>()
+                                .restore_remote_main(app, &client)
+                        },
+                    )
                 },
-            )?;
-        if restored
+                || tray::show_window(app),
+            )?
+        };
+        if handled
             || self.return_from_connection_settings(app)?
             || app
                 .state::<gateway_windows::GatewayWindows>()
