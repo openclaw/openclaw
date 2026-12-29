@@ -73,7 +73,9 @@ it("binds both release callers to the admitted GitHub-hosted watcher", () => {
     assert(selector && typeof label === "string" && caller.secrets);
     const secrets = { BOAT_API_KEY: "key", BOAT_RUNNER_APP_PRIVATE_KEY: "private" };
     expect(Object.keys(caller.secrets)).toEqual(Object.keys(secrets));
-    for (const [ref, profile, version, sha, hosted] of [
+    const temporaryRef = "refs/heads/release-ci/aaaaaaaaaaaa-12345678901234567890123456789012";
+    const stable = ["release/2026.12.24", "stable", "2026.12.24", "b"] as const;
+    for (const [ref, profile, version, sha, hosted, overrides = {}] of [
       ["release/2026.12.24", "beta", "2026.12.24-beta.2", "a", true],
       ["refs/heads/release/2026.12.24", "beta", "2026.12.24-beta.2", "a", true],
       ["release/2026.12.21", "beta", "2026.12.24-beta.2", "a", false],
@@ -86,18 +88,49 @@ it("binds both release callers to the admitted GitHub-hosted watcher", () => {
       ["release/2026.12.24", "beta", "2026.12.24-beta.3", "b", false],
       ["release/2026.12.24", "beta", "2026.12.24-beta.4", "a", false],
       ["release/2026.12.24", "beta", "2026.12.24-beta.2", "b", false],
+      [...stable, true],
+      ["refs/heads/release/2026.12.24", "stable", "2026.12.24", "a", true, { expected: "a" }],
+      ["release/2026.12.23", "stable", "2026.12.24", "b", false],
+      ["release/2026.12.24", "beta", "2026.12.24", "a", false],
+      ["release/2026.12.24", "stable", "2026.12.25", "b", false],
+      [...stable, false, { repository: "other/openclaw" }],
+      [...stable, false, { event: "push" }],
+      [...stable, false, { workflowRef: "refs/heads/main", trustedRef: "refs/heads/main" }],
+      [...stable, false, { expected: "c" }],
+      [...stable, false, { admission: "" }],
+      [...stable, false, { outcome: "failure" }],
+      [...stable, false, { trustedSha: "c" }],
+      [...stable, false, { trustedRef: `${temporaryRef}0` }],
     ] as const) {
+      const options: Record<string, string> = overrides;
       const selected = runInNewContext(selector.slice(3, -2), {
         github: {
-          repository: "openclaw/openclaw",
-          event_name: "workflow_dispatch",
-          ref: "refs/heads/release-ci/test",
+          repository: options.repository ?? "openclaw/openclaw",
+          event_name: options.event ?? "workflow_dispatch",
+          ref: options.workflowRef ?? temporaryRef,
           sha: "a",
         },
         startsWith: (value: string, prefix: string) => value.startsWith(prefix),
-        inputs: { target_context_ref: ref, release_profile: profile },
+        fromJSON: JSON.parse,
+        inputs: {
+          target_context_ref: ref,
+          release_profile: profile,
+          expected_sha: options.expected ?? "b",
+        },
         steps: {
           resolve: { outputs: { sha } },
+          publication_dispatch: {
+            outputs: { qualification_admission_json: options.admission ?? "{}" },
+          },
+          tooling_identity: {
+            outcome: options.outcome ?? "success",
+            outputs: {
+              json: JSON.stringify({
+                sha: options.trustedSha ?? "a",
+                fullRef: options.trustedRef ?? temporaryRef,
+              }),
+            },
+          },
           release_inputs: { outputs: { target_version: version } },
         },
       });
