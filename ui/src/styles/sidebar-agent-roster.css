@@ -81,10 +81,6 @@ openclaw-sidebar-agent-roster {
   right: 8px;
   padding-right: 0;
 }
-.sidebar-recent-session.sidebar-recent-session--team:has(> .sidebar-child-session-toggle)
-  > .sidebar-recent-session__aside {
-  right: 36px;
-}
 .sidebar-recent-session--team:is(:hover, :focus-within) .sidebar-recent-session__title-row {
   padding-right: var(--session-row-actions-reserve);
 }
@@ -107,11 +103,6 @@ openclaw-sidebar-agent-roster {
 @media (hover: none), (pointer: coarse) {
   .sidebar-recent-session--team .sidebar-recent-session__title-row {
     padding-right: var(--session-row-actions-reserve);
-  }
-
-  .sidebar-recent-session.sidebar-recent-session--team:has(> .sidebar-child-session-toggle)
-    > .sidebar-recent-session__aside {
-    right: calc(var(--sidebar-child-session-toggle-width) + 4px);
   }
 }
 
