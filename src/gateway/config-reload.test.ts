@@ -1861,6 +1861,13 @@ describe("startGatewayConfigReloader", () => {
     },
   );
 
+  const desktopConfigPath = nodePath.resolve("/tmp/openclaw.json");
+  const desktopWrite = (config: OpenClawConfig, hash: string) =>
+    makeWrite(config, hash, {
+      configPath: desktopConfigPath,
+      snapshot: makeSnapshot({ config, hash, path: desktopConfigPath }),
+    });
+
   it("keeps a passive desktop read current while the same Off commit settles", async () => {
     const { createGatewayComputerService } = await import("./desktop/computer-service.js");
     const consent = await import("./desktop/computer-consent.js");
@@ -1871,6 +1878,7 @@ describe("startGatewayConfigReloader", () => {
     let config: OpenClawConfig = { desktop: { computer: "fixture-selection" } };
     let pending: ReturnType<typeof service.status> | undefined;
     const harness = await createReadyWriteReloader({
+      watchPath: desktopConfigPath,
       initialConfig: config,
       onHotReload: async (plan, next, ownership) => {
         config = next;
@@ -1885,14 +1893,14 @@ describe("startGatewayConfigReloader", () => {
       getAcceptedSource: () => harness.reloader.getAcceptedSource(),
     });
     try {
-      await withEnvAsync({ OPENCLAW_CONFIG_PATH: "/tmp/openclaw.json" }, async () => {
-        harness.emitWrite(makeWrite({ desktop: { computer: "off" } }, "disabled"));
+      await withEnvAsync({ OPENCLAW_CONFIG_PATH: desktopConfigPath }, async () => {
+        harness.emitWrite(desktopWrite({ desktop: { computer: "off" } }, "disabled"));
         await flushReload(harness.reloader);
         gate.resolve(false);
         await expect(pending).resolves.toMatchObject({
           desktop: { selection: "off", approval: "missing", actions: ["setup"] },
         });
-        expect(stored).toHaveBeenCalledOnce();
+        expect(stored).toHaveBeenCalledExactlyOnceWith(desktopConfigPath);
       });
     } finally {
       gate.resolve(false);
@@ -1908,7 +1916,7 @@ describe("startGatewayConfigReloader", () => {
       gateway: { reload: { mode: "off" } },
       plugins: { entries: { "cua-computer": { enabled: true } } },
     };
-    const harness = await createReadyWriteReloader({ initialConfig });
+    const harness = await createReadyWriteReloader({ initialConfig, watchPath: desktopConfigPath });
     const registry = createEmptyPluginRegistry();
     const service = createGatewayComputerService({
       getConfig: () => initialConfig,
@@ -1920,13 +1928,13 @@ describe("startGatewayConfigReloader", () => {
     using stored = vi.spyOn(consent, "hasStoredComputerConsent").mockResolvedValue(false);
     using capture = vi.spyOn(consent, "captureComputerConsent").mockResolvedValue(async () => true);
     try {
-      await withEnvAsync({ OPENCLAW_CONFIG_PATH: "/tmp/openclaw.json" }, async () => {
+      await withEnvAsync({ OPENCLAW_CONFIG_PATH: desktopConfigPath }, async () => {
         for (const [computer, hash] of [
           ["fixture-selection", "enabled"],
           ["off", "disabled"],
         ] as const) {
           const next = { ...initialConfig, desktop: { computer } };
-          harness.emitWrite(makeWrite(next, hash));
+          harness.emitWrite(desktopWrite(next, hash));
           await flushReload(harness.reloader);
           expect(harness.onConfigAccepted).toHaveBeenLastCalledWith(
             expect.anything(),
@@ -1946,19 +1954,16 @@ describe("startGatewayConfigReloader", () => {
             expect(result?.actions).toEqual(["setup"]);
           }
           expect(harness.reloader.getAcceptedSource()).toMatchObject({
-            path: "/tmp/openclaw.json",
+            path: desktopConfigPath,
             hash,
             config: next,
           });
         }
-        expect(stored).toHaveBeenCalledExactlyOnceWith("/tmp/openclaw.json");
+        expect(stored).toHaveBeenCalledExactlyOnceWith(desktopConfigPath);
         if (process.platform === "win32") {
           expect(capture).not.toHaveBeenCalled();
         } else {
-          expect(capture).toHaveBeenCalledExactlyOnceWith(
-            "fixture-selection",
-            "/tmp/openclaw.json",
-          );
+          expect(capture).toHaveBeenCalledExactlyOnceWith("fixture-selection", desktopConfigPath);
         }
         expectCalls(0, harness.onHotReload, harness.onRestart);
       });

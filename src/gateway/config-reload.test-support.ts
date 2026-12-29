@@ -282,7 +282,6 @@ export function createReloaderHarness(
       | "readSnapshot"
       | "log"
       | "subscribeToWrites"
-      | "watchPath"
       | "testDebounceMs"
       | "onReloadEnabledChange"
       | "onRuntimeConfigCommitted"
@@ -335,7 +334,7 @@ export function createReloaderHarness(
     readPluginInstallRecords: options.readPluginInstallRecords ?? (async () => ({})),
     subscribeToWrites,
     log,
-    watchPath: "/tmp/openclaw.json",
+    watchPath: options.watchPath ?? "/tmp/openclaw.json",
   });
   return {
     watcher,
