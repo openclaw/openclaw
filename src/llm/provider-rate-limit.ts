@@ -3,7 +3,7 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import {
   readProviderFailure,
-  withoutRejectedInput,
+  retryEvidenceMessage,
 } from "../../packages/ai/src/utils/provider-failure.js";
 import { FailoverError } from "../agents/failover/error.js";
 import { isRateLimitErrorMessage } from "../agents/failover/message-patterns.js";
@@ -486,11 +486,10 @@ function observeProviderRateLimit(scope: string, key: string, message: Assistant
   if (failure?.parameterRejected) {
     return;
   }
-  const diagnostic = withoutRejectedInput(message.errorMessage ?? "", {
-    selected: failure?.rejection,
-  });
+  const diagnostic = retryEvidenceMessage(message.errorMessage ?? "", failure);
   const sharedTpm = hasOrganizationTpmRateLimitEvidence(diagnostic);
-  if (!sharedTpm && !isRateLimitErrorMessage(diagnostic)) {
+  const quotaStatus = failure?.retryTimingResolved && failure.status === 429;
+  if (!sharedTpm && !quotaStatus && !isRateLimitErrorMessage(diagnostic)) {
     return;
   }
   const sharedScope = hasSharedRateLimitEvidence(diagnostic);

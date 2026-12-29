@@ -741,6 +741,11 @@ export type ApiRejection = {
   };
 };
 
+export function retryEvidenceMessage(message: string, failure: ApiRejection | undefined): string {
+  const active = failure?.retryTimingResolved ? failure.rejection?.message : undefined;
+  return withoutRejectedInput(active ?? message, { selected: failure?.rejection });
+}
+
 // Transport and runner can be separate bundles. Spreads carry this symbol
 // through the current turn, while JSON transcripts only get the display fields.
 const selectedFailure = Symbol.for("openclaw.ai.selectedProviderFailure");

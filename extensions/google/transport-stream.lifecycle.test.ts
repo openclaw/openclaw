@@ -442,6 +442,23 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
   });
   it.each<{ body: unknown; header: string; expected: number; status?: number; rejected?: boolean }>(
     [
+      ...["body", "data"].map((carrier) => ({
+        body: { response: { [carrier]: attempt("75s").details } },
+        status: 503,
+        header: "2",
+        expected: 75000,
+      })),
+      {
+        body: {
+          error: {
+            message: "Retry after 75s",
+            detail: { attempts: [{ details: { error: { message: "Retry after 2s" } } }] },
+          },
+        },
+        status: 503,
+        header: "2",
+        expected: 2000,
+      },
       {
         body: {
           attempts: [

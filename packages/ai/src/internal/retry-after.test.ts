@@ -343,6 +343,33 @@ describe("resolveHttpResponseRetryAdvice", () => {
     ).toBe(expected);
   });
 
+  it.each(["detail", "details"])("uses the selected headline through retained %s", (field) => {
+    const estimate = {
+      error: {
+        message: "Retry after 75s",
+        [field]: {
+          attempts: [{ details: { error: { message: "Retry after 2s" } } }],
+        },
+        ...(field === "detail" && { details: [{ reason: "CAPACITY", message: "Retry after 3s" }] }),
+      },
+    };
+    expect(
+      resolveHttpResponseRetryAdvice({
+        status: 503,
+        headers: { "retry-after": "2" },
+        bodyText: JSON.stringify(estimate),
+      }).floorSeconds,
+    ).toBe(field === "details" ? 2 : 3);
+  });
+
+  it.each(["body", "data"])("keeps typed retry metadata under response.%s", (carrier) => {
+    const bodyText = JSON.stringify({ response: { [carrier]: JSON.parse(retryInfo("75s")) } });
+    expect(
+      resolveHttpResponseRetryAdvice({ status: 503, headers: { "retry-after": "2" }, bodyText })
+        .floorSeconds,
+    ).toBe(75);
+  });
+
   it.each([
     ["Retry after 2s", 2],
     ["Resource exhausted", 75],

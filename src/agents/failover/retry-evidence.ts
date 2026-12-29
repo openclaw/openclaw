@@ -13,6 +13,7 @@ import {
   captureApiRejection,
   PROVIDER_TRUNCATION_SUFFIX,
   readProviderFailure,
+  retryEvidenceMessage,
   retryTimingText,
   withoutRejectedInput,
 } from "../../../packages/ai/src/utils/provider-failure.js";
@@ -290,8 +291,7 @@ export function classifyRateLimitWindow(
   }
   const failure = signal && readProviderFailure(signal, text);
   const resolved = failure?.retryTimingResolved;
-  const diagnostic = (resolved ? failure.rejection?.message : undefined) ?? text;
-  const raw = withoutRejectedInput(diagnostic, { selected: failure?.rejection });
+  const raw = retryEvidenceMessage(text, failure);
   const hasShortRateLimitUnit = SHORT_RATE_LIMIT_UNIT_RE.test(raw);
   const retryAfterMs = signal?.retryAfterMs;
   const retryAfterSeconds = resolved

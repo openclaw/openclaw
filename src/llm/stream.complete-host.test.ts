@@ -522,6 +522,51 @@ it("does not install an account gate from unselected provider retry advice", asy
   await vi.advanceTimersByTimeAsync(135_001);
 });
 
+it.each([
+  ["Service unavailable", 503, false],
+  ["Too many requests", 503, true],
+  ["Request denied", 429, true],
+])(
+  "observes the selected provider diagnosis %s before gating the account",
+  async (selected, status, limited) => {
+    vi.useFakeTimers();
+    const model = {
+      id: "fixture-vertex",
+      provider: "google-vertex",
+      baseUrl: "https://vertex-selected-gate.example.invalid/v1",
+    };
+    const options = { apiKey: `synthetic-vertex-selected-${status}-${limited}` };
+    const error = await createProviderHttpError(
+      Response.json(
+        {
+          error: {
+            message: limited ? "Service unavailable" : "Too many requests",
+            attempts: [{ status, details: { error: { message: selected + ". Retry after 75s" } } }],
+          },
+        },
+        { status, headers: { "retry-after": "2" } },
+      ),
+      "Google Vertex AI API error",
+      { includeRetryFloor: true },
+    );
+    const request = () => createProviderRateLimitRequest(model, options);
+    expect(error.retryAfterMs).toBe(75_000);
+    request().observe?.(
+      makeAgentAssistantMessage({
+        content: [],
+        ...projectProviderError(error, undefined, error.retryAfterMs ?? null),
+      }),
+    );
+    if (limited) {
+      await expect(request().wait()).rejects.toThrow("exceeds maxRetryDelayMs=60000");
+      await vi.advanceTimersByTimeAsync(135_001);
+    } else {
+      expect(getProviderRateLimitState(model, options)).toBeUndefined();
+      await expect(request().wait()).resolves.toBeUndefined();
+    }
+  },
+);
+
 it("spends a targeted admission once and retires only the verified floor", async () => {
   const { model, message } = createCompletionRuntime();
   const options = { apiKey: "synthetic-targeted-key" };

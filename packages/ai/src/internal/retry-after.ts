@@ -490,6 +490,7 @@ const GOOGLE_DIAGNOSTIC_DETAIL_FIELDS = new Set([
 type HttpResponseClassification = {
   parameterRejected: boolean;
   attemptLabels?: { code?: string; type?: string };
+  selectedHeadline?: true;
 };
 
 function hasHttpDiagnosticLabels(record: Record<string, unknown> | undefined): boolean {
@@ -583,6 +584,13 @@ function normalizeHttpRetryRecord(
   if (record.details !== undefined) {
     normalized.details = normalizeHttpDetails(record.details, remaining - 1);
   }
+  const response = asOptionalRecord(timingDetails(record.response));
+  if (response) {
+    normalized.response = {
+      body: normalizeHttpRetryRecord(response.body, remaining - 1),
+      data: normalizeHttpRetryRecord(response.data, remaining - 1),
+    };
+  }
   if (Array.isArray(record.attempts)) {
     const attempt = normalizeHttpRetryRecord(lastProviderAttempt(record.attempts), remaining - 1);
     if (attempt) {
@@ -620,25 +628,6 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
     const { payload, selectedAttempt, selectedPath } = selectedTimingRecord(envelope);
     const payloadError = asOptionalRecord(payload.error);
     const attemptError = asOptionalRecord(selectedAttempt?.error);
-    if (
-      selectedAttempt &&
-      [payloadError, payload, attemptError, selectedAttempt].some(
-        (entry) =>
-          entry &&
-          (messageDelay(entry, entry.message) !== undefined ||
-            messageDelay(entry, entry.error_description) !== undefined),
-      )
-    ) {
-      // A selected wait supersedes headlines along its wrapper path. Independent
-      // details and wrappers that supply the only wait remain eligible.
-      for (const entry of [envelope, ...selectedPath.slice(0, -2)]) {
-        supersededHeadlines.add(entry);
-        const error = asOptionalRecord(entry.error);
-        if (error) {
-          supersededHeadlines.add(error);
-        }
-      }
-    }
     for (const entry of [envelope, ...selectedPath]) {
       records.push(entry);
       const error = asOptionalRecord(entry.error);
@@ -647,14 +636,35 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
       }
     }
     const hasPayloadLabels = hasHttpDiagnosticLabels(payloadError);
-    const nested = [payload, selectedAttempt].flatMap((record) =>
-      HTTP_DIAGNOSTIC_FIELDS.map((key) => collect(record?.[key], depth + 1)).concat(
-        retainedHttpDetails(record?.details).map((detail) =>
-          collect(timingDetails(detail), depth + 1),
-        ),
-      ),
-    );
+    const nested = [payload, selectedAttempt].flatMap((record) => {
+      const response = asOptionalRecord(record?.response);
+      return [
+        ...HTTP_DIAGNOSTIC_FIELDS.map((key) => record?.[key]),
+        ...retainedHttpDetails(record?.details).map(timingDetails),
+        response?.body,
+        response?.data,
+      ].map((entry) => collect(entry, depth + 1));
+    });
     const selectedNested = nested.find((entry) => entry?.attemptLabels !== undefined);
+    const ownSelectedHeadline =
+      selectedAttempt !== undefined &&
+      [payloadError, payload, attemptError, selectedAttempt].some(
+        (entry) =>
+          entry &&
+          (messageDelay(entry, entry.message) !== undefined ||
+            messageDelay(entry, entry.error_description) !== undefined),
+      );
+    const selectedHeadline = selectedNested ? selectedNested.selectedHeadline : ownSelectedHeadline;
+    if (selectedHeadline) {
+      const wrappers = selectedNested ? selectedPath : selectedPath.slice(0, -2);
+      for (const entry of [envelope, ...wrappers]) {
+        supersededHeadlines.add(entry);
+        const error = asOptionalRecord(entry.error);
+        if (error) {
+          supersededHeadlines.add(error);
+        }
+      }
+    }
     if (selectedNested) {
       return selectedNested;
     }
@@ -688,6 +698,7 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
     return {
       parameterRejected,
       ...(selectedAttempt && { attemptLabels: { code, type } }),
+      ...(selectedHeadline && { selectedHeadline: true as const }),
     };
   }
   const classification = collect(body, 0);
