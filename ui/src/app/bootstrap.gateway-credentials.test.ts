@@ -19,6 +19,7 @@ import type { GatewayBrowserClientOptions } from "../api/gateway.ts";
 import { storeDeviceAuthToken } from "../lib/nodes/index.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
 import { prepareApplicationStartup } from "./bootstrap-connection.ts";
+import * as bootstrapLocation from "./bootstrap-location.ts";
 import { bootstrapApplication, type ApplicationRuntime } from "./bootstrap.ts";
 import { fetchControlUiResource } from "./browser-http.ts";
 import {
@@ -664,6 +665,14 @@ describe("pending Gateway credentials", () => {
         {},
         "",
         `${path}#nativeControlAuth=${encodeURIComponent(pageGatewayUrl)}`,
+      );
+      vi.spyOn(bootstrapLocation, "resolveInitialApplicationLocation").mockImplementation(
+        async (params) => ({
+          ...params.location,
+          pathname: "/chat/main/admitted",
+          search: "",
+          hash: "",
+        }),
       );
       runtime = bootstrapApplication();
       const navigate = vi.spyOn(runtime.router, "navigate").mockResolvedValue(undefined);

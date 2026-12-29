@@ -683,11 +683,33 @@ export function bootstrapApplication(
         gatewayCredentialScope(admittedGatewayUrl) !== gatewayCredentialScope(previousGatewayUrl) &&
         isPersistedSessionLanding(history.location(), basePath)
       ) {
-        openPreferredApplicationSession(
-          context,
-          gateway.snapshot.sessionKey || admittedSelection.sessionKey,
-          admittedSelection.selectedAgentId,
-        );
+        void resolveInitialApplicationLocation({
+          location: history.location(),
+          basePath,
+          sessionKey: admittedSelection.sessionKey,
+          gateway,
+          agentsList: () => agents.state.agentsList,
+          ensureAgentsList: () => agents.ensureList(),
+          selectedAgentId: admittedSelection.selectedAgentId,
+          signal: startupLifecycle.signal,
+        })
+          .then((resolved) => {
+            if (
+              startupLifecycle.signal.aborted ||
+              gateway.connection.gatewayUrl !== admittedGatewayUrl ||
+              !isPersistedSessionLanding(history.location(), basePath) ||
+              sameRouteLocation(history.location(), resolved)
+            ) {
+              return;
+            }
+            const routeId = routeIdFromPath(resolved.pathname, basePath);
+            if (routeId) {
+              context.replace(routeId, resolved);
+            }
+          })
+          .catch((error: unknown) => {
+            console.error("[openclaw] admitted Gateway session resolution failed", error);
+          });
       }
     });
   }

@@ -685,21 +685,46 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
           </Match>
           <Match when={panelTarget}>{(target) => <FocusPanels target={target()} />}</Match>
           <Match when={focusTarget?.kind === "dashboard"}>
-            <LazyRootBoundary
-              label="dashboard document"
-              fallback={<Splash />}
-              onClose={closeDocument}
+            <Show
+              when={
+                !snapshot().nativeAdmissionPending &&
+                snapshot().lastErrorCode !== NATIVE_ADMISSION_TIMEOUT_CODE
+              }
+              fallback={
+                <main
+                  class="connect-splash"
+                  role="status"
+                  style={{ "padding-inline": "var(--space-4)" }}
+                >
+                  <div class="stack">
+                    <span>
+                      {t(
+                        snapshot().nativeAdmissionPending
+                          ? "connection.nativeAdmission.focusPending"
+                          : "connection.nativeAdmission.focusTimeout",
+                      )}
+                    </span>
+                    <Escape label={t("common.back")} />
+                  </div>
+                </main>
+              }
             >
-              <FocusDashboard
-                route={focusDashboardRoute.promise}
-                onReady={() => readiness?.invalidate()}
-                snapshot={snapshot()}
-                renderSplash={Splash}
-                renderEscape={() => <Escape label={t("dashboardDocument.close")} />}
+              <LazyRootBoundary
+                label="dashboard document"
+                fallback={<Splash />}
                 onClose={closeDocument}
-                onMounted={notifyMounted}
-              />
-            </LazyRootBoundary>
+              >
+                <FocusDashboard
+                  route={focusDashboardRoute.promise}
+                  onReady={() => readiness?.invalidate()}
+                  snapshot={snapshot()}
+                  renderSplash={Splash}
+                  renderEscape={() => <Escape label={t("dashboardDocument.close")} />}
+                  onClose={closeDocument}
+                  onMounted={notifyMounted}
+                />
+              </LazyRootBoundary>
+            </Show>
           </Match>
           <Match when={showLoginGate()}>
             <Login />
