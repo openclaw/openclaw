@@ -1810,8 +1810,10 @@ it.each(["reload", "failed save", "failed Resume"] as const)(
   "preserves Stop and explicit Resume through %s",
   async (scenario) => {
     const attachment = createStagedAttachment("paused-attachment");
+    const abortResponse =
+      scenario === "reload" ? createDeferred<{ status: "aborted" }>() : undefined;
     const requestHandlers = {
-      "sessions.abort": { status: "aborted" },
+      "sessions.abort": () => abortResponse?.promise ?? { status: "aborted" },
       "chat.history": idleChatHistory(),
       "chat.send": ack("ok"),
     };
@@ -1838,10 +1840,16 @@ it.each(["reload", "failed save", "failed Resume"] as const)(
           })
         : undefined;
     const publish = vi.spyOn(chatOutboxOwner(prior), "publish");
-    const stopping = handleAbortChat(prior, { scope: "session" });
+    const stopping = handleAbortChat(prior, { scope: "session", preserveDraft: true });
+    onTestFinished(async () => {
+      abortResponse?.resolve({ status: "aborted" });
+      await stopping;
+    });
     const publications = publish.mock.calls.length;
     publish.mockRestore();
-    await stopping;
+    if (!abortResponse) {
+      await stopping;
+    }
     expect(publications).toBeLessThanOrEqual(2);
     expect(prior.chatError).toBeNull();
     expect(prior.lastError).toBeNull();
@@ -1856,11 +1864,11 @@ it.each(["reload", "failed save", "failed Resume"] as const)(
       onTestFinished(chatOutboxOwner(host).subscribe(host));
     }
     onTestFinished(() => setChatQueuePaused(host, false));
+    expect(parkedChatQueueRows(host)).toEqual(new Set(["first", "second", "review"]));
     advertiseIdle(host);
     await resumeStoredChatOutboxes(host);
 
     expect(requestCalls(host.request, "chat.send")).toEqual([]);
-    expect(parkedChatQueueRows(host)).toEqual(new Set(["first", "second", "review"]));
     expect(host.chatQueue.map((item) => item.sendState)).toEqual([
       "waiting-idle",
       "waiting-idle",

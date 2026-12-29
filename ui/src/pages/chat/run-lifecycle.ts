@@ -422,28 +422,40 @@ export async function handleAbortChat(host: ChatAbortHost, opts?: ChatAbortOptio
   host.cancelScheduledRetry?.();
   const scope = resolveStoredUiConversationIdentity(host, host.sessionKey);
   chatOutboxOwner(host).admissions.cancelRequests(host, { sessionKey: host.sessionKey });
-  setChatQueuePaused(host, true, scope);
-  const disconnectedIntent =
-    !host.connected && host.client ? currentChatAbortIntent(host, host.client) : null;
-  const pendingAbort =
-    disconnectedIntent?.runId && disconnectedIntent.recoveryScope ? disconnectedIntent : null;
-  if (!host.connected && !pendingAbort) {
-    setChatError(host, t("chat.questions.disconnected"));
-    return;
-  }
-  if (!opts?.preserveDraft) {
-    if (!clearSubmittedChatInput(host)) {
-      host.chatReplyTarget = null;
+  let aborting: Promise<boolean> | undefined;
+  try {
+    setChatQueuePaused(host, true, scope, () => {
+      const disconnectedIntent =
+        !host.connected && host.client ? currentChatAbortIntent(host, host.client) : null;
+      const pendingAbort =
+        disconnectedIntent?.runId && disconnectedIntent.recoveryScope ? disconnectedIntent : null;
+      if (!host.connected && !pendingAbort) {
+        setChatError(host, t("chat.questions.disconnected"));
+        return;
+      }
+      if (!opts?.preserveDraft) {
+        if (!clearSubmittedChatInput(host)) {
+          host.chatReplyTarget = null;
+        }
+        host.composerDraftChanged?.();
+      }
+      if (pendingAbort) {
+        host.pendingAbort = pendingAbort;
+        return;
+      }
+      aborting = abortChatRun(host, undefined, opts?.scope, (runId) =>
+        host.beginTalkStop?.(host.sessionKey, runId),
+      );
+    });
+  } catch (error) {
+    if (aborting) {
+      await aborting.catch(() => {});
     }
-    host.composerDraftChanged?.();
+    throw error;
   }
-  if (pendingAbort) {
-    host.pendingAbort = pendingAbort;
-    return;
+  if (aborting) {
+    await aborting;
   }
-  await abortChatRun(host, undefined, opts?.scope, (runId) =>
-    host.beginTalkStop?.(host.sessionKey, runId),
-  );
 }
 
 function clearTimer(timer: TimerHandle | number | null | undefined) {
