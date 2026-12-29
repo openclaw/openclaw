@@ -239,6 +239,10 @@ struct Routing {
     primary: Option<Route>,
     primary_ownership: Option<GatewayOwnership>,
     primary_generation: u64,
+    // The local recovery page removes the window route. Retain the last main
+    // document's native owner across auth refreshes, never across Gateway changes.
+    #[cfg(target_os = "linux")]
+    remote_main_owner: Option<crate::gateway_ws::GatewayGeneration>,
     windows: BTreeMap<String, WindowRoute>,
     discovered: BTreeMap<String, (String, Url)>,
     granted: HashSet<(String, String)>,
@@ -683,8 +687,9 @@ impl Routing {
     }
 
     #[cfg(target_os = "linux")]
-    fn can_restore_remote_main(&self) -> bool {
+    fn can_restore_remote_main(&self, owner: crate::gateway_ws::GatewayGeneration) -> bool {
         !self.closing
+            && self.remote_main_owner == Some(owner)
             && self.primary_ownership == Some(GatewayOwnership::Remote)
             && self.primary.is_some()
             && !self.windows.contains_key("main")
@@ -1479,7 +1484,7 @@ impl GatewayWindows {
     ) -> Result<bool, String> {
         let route = {
             let state = self.routing.lock().map_err(|_| STALE)?;
-            if !state.can_restore_remote_main() {
+            if !state.can_restore_remote_main(client.generation()) {
                 return Ok(false);
             }
             state.primary_route(Some(client))?
@@ -1627,6 +1632,11 @@ impl GatewayWindows {
             let primary_generation = (target_id == PRIMARY).then_some(state.primary_generation);
             let native_auth =
                 target_id == PRIMARY && state.primary_ownership == Some(GatewayOwnership::Remote);
+            #[cfg(target_os = "linux")]
+            if label == "main" {
+                state.remote_main_owner = native_auth
+                    .then(|| app.state::<crate::gateway_ws::GatewayClient>().generation());
+            }
             let route = state.windows.entry(label.to_string()).or_default();
             let completion = route
                 .pending
@@ -5394,21 +5404,27 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
-    #[test]
-    fn only_a_missing_remote_main_can_be_restored() {
+    #[tokio::test]
+    async fn only_a_missing_remote_main_can_be_restored_by_its_original_gateway() {
+        let mut fixture = crate::gateway_ws::tests::RpcFixture::new().await;
+        let owner = fixture.client.generation();
         let mut state = starting_primary();
         state.primary_ownership = Some(GatewayOwnership::Remote);
-        assert!(!state.can_restore_remote_main());
+        state.remote_main_owner = Some(owner);
+        assert!(!state.can_restore_remote_main(owner));
         state.windows.remove("main");
-        assert!(state.can_restore_remote_main());
+        state.primary_generation += 1;
+        assert!(state.can_restore_remote_main(owner));
+        fixture.restart().await;
+        assert!(!state.can_restore_remote_main(fixture.client.generation()));
         state.begin("main", "saved-b", None);
-        assert!(!state.can_restore_remote_main());
+        assert!(!state.can_restore_remote_main(owner));
         state.windows.remove("main");
         state.primary_ownership = Some(GatewayOwnership::Local);
-        assert!(!state.can_restore_remote_main());
+        assert!(!state.can_restore_remote_main(owner));
         state.primary_ownership = Some(GatewayOwnership::Remote);
         state.closing = true;
-        assert!(!state.can_restore_remote_main());
+        assert!(!state.can_restore_remote_main(owner));
     }
 
     #[test]

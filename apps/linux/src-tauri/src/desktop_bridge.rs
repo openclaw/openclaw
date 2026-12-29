@@ -226,11 +226,12 @@ pub(crate) fn present_dashboard(
     restore: impl FnOnce() -> Result<bool, String>,
     focus: impl FnOnce(),
 ) -> Result<bool, String> {
-    let (current, connected) = gateway.desktop_state();
+    let generation = panel_generation.unwrap_or_else(|| gateway.desktop_state().0);
     // A panel action can wait in the UI queue while the selected Gateway changes.
     // Keep both restoration and focus on the route that admitted it.
-    gateway.with_desktop_route(panel_generation.unwrap_or(current), |_| {
-        let restored = connected && restore()?;
+    gateway.with_desktop_route(generation, |_| {
+        // A reconnect changes readiness without replacing the route.
+        let restored = gateway.desktop_state().1 && restore()?;
         if panel_generation.is_some() {
             // Only the tray uses Back, reload and Connect as fallbacks.
             focus();

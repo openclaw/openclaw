@@ -645,6 +645,32 @@ impl NavigationState {
         Ok(())
     }
 
+    fn recover_primary_document(
+        &mut self,
+        selection: u64,
+        recovery: Url,
+        snapshot: GatewaySnapshot,
+    ) -> Result<(), String> {
+        // Back must return to local recovery, never to the failed document.
+        self.settings_return = None;
+        self.remote_snapshot = Some(snapshot.clone());
+        #[cfg(target_os = "linux")]
+        if self.remote_dashboard {
+            // Routing validated the failed main Primary, including one installed
+            // after a saved Gateway. Automatic recovery must not retire a newer Save.
+            self.remote_presentation_generation = Some(self.watch_generation);
+            self.settings_return = Some(SettingsReturn {
+                generation: self.watch_generation,
+                target: SettingsReturnTarget::Local(recovery),
+                failure: Some(snapshot),
+            });
+            return Ok(());
+        }
+        self.begin_settings(selection, SettingsReturnTarget::Local(recovery))?;
+        self.record_remote_failure(snapshot, None);
+        Ok(())
+    }
+
     fn record_remote_failure(&mut self, snapshot: GatewaySnapshot, child: Option<u64>) -> bool {
         // The caller holds the request guard. Feedback belongs to the editor;
         // request intent does not replace its presentation return authority.
@@ -2309,11 +2335,16 @@ mod navigation_tests {
             let mut navigation = NavigationState::default();
             navigation.select_remote();
             let generation = navigation.watch_generation;
-            navigation.remote_presentation_generation = Some(generation);
+            // A saved window owned main when the remote Gateway was configured.
+            // Routing subsequently installed Primary without going through Connect.
+            assert!(!navigation.remote_presentation_is_current());
             navigation
-                .begin_settings(5, SettingsReturnTarget::Local(recovery.clone()))
+                .recover_primary_document(
+                    5,
+                    recovery.clone(),
+                    GatewaySnapshot::remote_error("load failed"),
+                )
                 .unwrap();
-            navigation.remote_snapshot = Some(GatewaySnapshot::remote_error("load failed"));
             if back {
                 navigation.finish_settings_return();
             }
@@ -2367,6 +2398,8 @@ mod navigation_tests {
             navigation.settings_detail().as_deref(),
             Some("invalid edit")
         );
+        queue.invalidate_recovery();
+        let save = queue.current_selection();
         assert!(navigation
             .reopen_failed_remote(&recovery, &settings, |url| Ok(url == &settings))
             .unwrap());
@@ -2374,6 +2407,30 @@ mod navigation_tests {
         assert!(navigation.preparation_is_current(generation, queue.current_selection()));
         assert!(!navigation.preparation_is_current(generation, 0));
         assert!(navigation.settings_return.is_none());
+
+        // A failed reload can replace the editor again before the admitted Save publishes.
+        navigation
+            .recover_primary_document(
+                save,
+                recovery.clone(),
+                GatewaySnapshot::remote_error("load failed again"),
+            )
+            .unwrap();
+        navigation.begin_settings(save, remote_target()).unwrap();
+        assert_eq!(
+            navigation.settings_return.as_ref().unwrap().target,
+            SettingsReturnTarget::Local(recovery)
+        );
+        navigation.finish_settings_return();
+        queue
+            .while_current(save, || {
+                navigation.while_preparing(generation, save, |_| Ok(()))
+            })
+            .unwrap()
+            .unwrap();
+        assert!(!navigation.preparation_is_current(generation, 0));
+        queue.invalidate_recovery();
+        assert!(queue.while_current(save, || unreachable!()).is_none());
     }
 
     #[cfg(target_os = "linux")]
@@ -3263,14 +3320,11 @@ pub(crate) fn recover_primary_navigation(
 
     let mut navigation = state.inner.navigation.lock().expect("navigation");
     let recovery = state.local_url("remoteError");
-    // Back must return to local recovery, never to the failed browser document.
-    navigation.settings_return = None;
-    navigation.begin_settings(
+    navigation.recover_primary_document(
         app.state::<GatewayOperationQueue>().current_selection(),
-        SettingsReturnTarget::Local(recovery),
+        recovery,
+        snapshot.clone(),
     )?;
-    navigation.record_remote_failure(snapshot.clone(), None);
-    navigation.remote_snapshot = Some(snapshot.clone());
     let settings = state.local_url("connectionSettings");
     app.state::<native_browser_bridge::NativeBrowserBridgeState>()
         .clear(app);
