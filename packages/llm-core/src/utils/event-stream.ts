@@ -76,6 +76,7 @@ function captureToolPreview(
 }
 type TextProjection = { text: string; end: number };
 type TextArrival = {
+  replayed?: true;
   first: number;
   order: number;
   unverifiedText?: true;
@@ -107,7 +108,6 @@ type AssistantEventTiming = TextArrival & {
   lastOrder?: number;
   firstTextLength?: number;
   tail?: TextArrival;
-  replayed?: true;
   trackTextAppends?: boolean;
   liveAppend?: LiveAppend;
   pendingOutput?: "text" | "tool" | { confirmed?: boolean };
@@ -116,8 +116,17 @@ const assistantEventTimes = new WeakMap<object, AssistantEventTiming>();
 let arrivalOrder = 0;
 
 function textArrival(times: TextArrival, buffered = times.buffered): TextArrival {
-  const { first, order, unverifiedText, snapshotAt, provisional, snapshotsSeen } = times;
-  return { first, order, buffered, unverifiedText, snapshotAt, provisional, snapshotsSeen };
+  const { first, order, unverifiedText, snapshotAt, provisional, snapshotsSeen, replayed } = times;
+  return {
+    first,
+    order,
+    buffered,
+    unverifiedText,
+    snapshotAt,
+    provisional,
+    snapshotsSeen,
+    replayed,
+  };
 }
 
 function unverifiedArrival(times: AssistantEventTiming, buffered?: boolean): TextArrival {
@@ -152,64 +161,65 @@ function markBuffered(event: object): void {
 function replayTiming(times: AssistantEventTiming): AssistantEventTiming {
   const first = times.last;
   const order = times.lastOrder ?? times.order;
-  let origin: TextArrival | undefined;
-  const retain = (arrival: TextArrival, append?: LiveAppend) => {
-    if (arrival.snapshotAt === undefined || arrival.unverifiedText) {
-      return;
-    }
-    if (
-      origin &&
-      ((arrival.provisional && !origin.provisional) ||
-        (origin.provisional === arrival.provisional &&
-          arrival.snapshotAt >= (origin.snapshotAt ?? Infinity)))
-    ) {
-      return;
-    }
-    if (
-      append?.project &&
-      append.project().end <= (append.previous?.end ?? times.firstTextLength ?? 0)
-    ) {
-      return;
-    }
-    origin = arrival;
-  };
+  const arrivals: LiveAppend[] = [];
+  for (let part = times.liveAppend; part; part = part.previous) {
+    arrivals.push(part);
+  }
   let liveAppend: LiveAppend | undefined;
-  if (times.liveAppend) {
-    const arrivals: LiveAppend[] = [];
-    for (let part: LiveAppend | undefined = times.liveAppend; part; part = part.previous) {
-      arrivals.push(part);
-    }
-    for (const part of arrivals.toReversed()) {
-      retain(part, part);
-      liveAppend = { ...part, first, order, buffered: true, previous: liveAppend };
-    }
-  } else {
-    retain(times);
-    if (times.tail) {
-      retain(times.tail);
-    }
+  for (const part of arrivals.toReversed()) {
+    liveAppend = { ...part, first, order, buffered: true, replayed: true, previous: liveAppend };
   }
   return {
+    ...textArrival(times, true),
     first,
     last: first,
     order,
-    snapshotAt: origin?.snapshotAt,
-    snapshotsSeen: origin?.snapshotsSeen ?? times.snapshotsSeen,
-    provisional: origin?.provisional,
+    replayed: true,
     pendingOutput: times.pendingOutput,
     ...(liveAppend
       ? {
           liveAppend,
           firstTextLength: times.firstTextLength,
           trackTextAppends: times.trackTextAppends,
-          replayed: true as const,
         }
       : {}),
   };
 }
 
 export function getAssistantEventTimes(event: object) {
-  return assistantEventTimes.get(event);
+  const times = assistantEventTimes.get(event);
+  if (!times?.replayed || !times.liveAppend) {
+    return times;
+  }
+  let origin: LiveAppend | undefined;
+  for (let part: LiveAppend | undefined = times.liveAppend; part; part = part.previous) {
+    if (
+      !part.replayed ||
+      part.order !== times.order ||
+      part.snapshotAt === undefined ||
+      part.unverifiedText
+    ) {
+      continue;
+    }
+    if (
+      origin &&
+      ((part.provisional && !origin.provisional) ||
+        (origin.provisional === part.provisional &&
+          part.snapshotAt >= (origin.snapshotAt ?? Infinity)))
+    ) {
+      continue;
+    }
+    if (part.project && part.project().end <= (part.previous?.end ?? times.firstTextLength ?? 0)) {
+      continue;
+    }
+    origin = part;
+  }
+  return {
+    ...times,
+    snapshotAt: origin?.snapshotAt,
+    snapshotsSeen: origin?.snapshotsSeen ?? times.snapshotsSeen,
+    provisional: origin?.provisional,
+  };
 }
 
 export function prepareAssistantTextProjection(
@@ -221,7 +231,7 @@ export function prepareAssistantTextProjection(
     return undefined;
   }
   if (times.liveAppend) {
-    if (observeTiming || times.trackTextAppends) {
+    if (observeTiming || times.trackTextAppends || times.pendingOutput === "text") {
       return times;
     }
     for (let part: LiveAppend | undefined = times.liveAppend; part; part = part.previous) {
@@ -384,7 +394,7 @@ export function updateAssistantTextPrefix(
         firstTextLength: length,
         liveAppend: live,
       };
-      assistantEventTimes.set(event, times.replayed ? replayTiming(projected) : projected);
+      assistantEventTimes.set(event, projected);
     }
     return;
   }

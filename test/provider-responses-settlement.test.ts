@@ -4622,6 +4622,104 @@ it.each(
   },
 );
 
+it.each(
+  [true, false].flatMap((pending) =>
+    [true, false].flatMap((replay) =>
+      [true, false].flatMap((fresh) =>
+        ["keep", "remove head", "remove answer", "remove both"].map((rewrite) => ({
+          pending,
+          replay,
+          fresh,
+          rewrite,
+        })),
+      ),
+    ),
+  ),
+)(
+  "queue transfer ownership: pending=$pending replay=$replay fresh=$fresh $rewrite",
+  async ({ pending, replay, fresh, rewrite }) => {
+    const start = 1_800_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const model = makeCompletionsModel();
+    const source = createAssistantMessageEventStream();
+    const queue = createAssistantMessageEventStream();
+    const removeHead = rewrite === "remove head" || rewrite === "remove both";
+    const removeAnswer = rewrite === "remove answer" || rewrite === "remove both";
+    const transform = (input: typeof source) =>
+      wrapStreamFnTextTransforms({
+        streamFn: () => input,
+        output: [
+          { from: removeHead ? "header" : "unused", to: "" },
+          { from: removeAnswer ? "answer" : "absent", to: "" },
+        ],
+      });
+    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+      replay ? transform(queue) : () => queue,
+      {
+        runId: "transfer",
+        provider: model.provider,
+        model: model.id,
+        api: model.api,
+        trace: createDiagnosticTraceContext(),
+        nextCallId: () => "transfer",
+      },
+    )(model, { messages: [] });
+    const delta = (value: string) => ({
+      type: "text_delta" as const,
+      contentIndex: 0,
+      delta: value,
+    });
+    clock.mockReturnValue(start + 20);
+    const head = delta("header");
+    if (pending) {
+      recordAssistantEventSnapshot(head, undefined, true, "text", 0);
+    }
+    source.push(head);
+    clock.mockReturnValue(start + 40);
+    source.push(
+      delta("answer"),
+      replay ? { trackTextAppends: true, snapshotAt: start + 35 } : undefined,
+    );
+    const inner = replay ? source : await transform(source)(model, { messages: [] });
+    const chunk = await inner[Symbol.asyncIterator]().next();
+    if (chunk.done || chunk.value.type !== "text_delta") {
+      throw new Error("missing source");
+    }
+    const copy = { ...chunk.value };
+    copyAssistantEventTimes(chunk.value, copy, replay);
+    queue.push(copy);
+    if (fresh) {
+      clock.mockReturnValue(start + 80);
+      queue.push(delta("!"));
+    }
+    const expected =
+      (removeHead ? "" : "header") + (removeAnswer ? "" : "answer") + (fresh ? "!" : "");
+    const message = createAssistantOutput(model);
+    const settled =
+      (!pending && !removeHead ? "header" : "") +
+      (removeAnswer ? "" : "answer") +
+      (fresh ? "!" : "");
+    message.content = settled ? [{ type: "text", text: settled }] : [];
+    clock.mockReturnValue(start + 100);
+    finalizeTransportStream({ stream: queue, output: message, terminalAt: start + 100 });
+    const delivered = [];
+    for await (const event of stream) {
+      if (event.type === "text_delta") {
+        delivered.push(event.delta);
+      }
+    }
+    expect(delivered).toEqual([expected]);
+    expect((await stream.result()).content).toMatchObject(message.content);
+    const bound = !removeAnswer ? (replay ? 35 : 40) : !removeHead && !pending ? 40 : undefined;
+    const first = bound === undefined && fresh ? 80 : undefined;
+    expect(await exportedTiming()).toEqual({
+      bound,
+      first,
+      generation: first === undefined ? undefined : 20,
+    });
+  },
+);
+
 it.each(["first snapshot", "tail snapshot", "live tail", "buffered tail"] as const)(
   "queued transform preserves only surviving evidence: %s",
   async (mode) => {
