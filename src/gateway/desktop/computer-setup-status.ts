@@ -71,7 +71,7 @@ export async function readDesktopSetupStatus(
           ? "manual"
           : runtime.desktop?.computer
             ? "interactive"
-            : hasProvider
+            : hasProvider || runtimeEnabled
               ? "manual"
               : "none";
   let approval: GatewayDesktopStatus["approval"] = "unknown";
