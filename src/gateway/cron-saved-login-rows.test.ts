@@ -344,6 +344,58 @@ it.each([
   },
 );
 
+it("keeps a chat owner's old command stream running as its sender", async () => {
+  await withOpenClawTestState(
+    { scenario: "minimal", prepareProfileCatalog: true },
+    async ({ stateDir }) => {
+      const config: OpenClawConfig = { commands: { ownerAllowFrom: ["telegram:100"] } };
+      const { context, runs, start } = createHarness(stateDir, config);
+      const before = start();
+      const { id } = await before.add({
+        name: "Watch the report",
+        enabled: true,
+        schedule: { kind: "stream", command: ["true"] },
+        sessionTarget: "isolated",
+        wakeMode: "next-heartbeat",
+        payload: { kind: "command", argv: ["true"] },
+      });
+      before.stop();
+      await before.waitForIdle();
+      const {
+        ownerProfileId: _owner,
+        createdActor: _actor,
+        toolsAllowProvenance: _provenance,
+        ...row
+      } = readRow(id);
+      openOpenClawStateDatabase()
+        .db.prepare("UPDATE cron_jobs SET job_json = ? WHERE job_id = ?")
+        .run(
+          JSON.stringify({
+            ...row,
+            streamOperatorSource: {
+              kind: "channel-owner",
+              sender: { channelId: "telegram", accountId: "default", senderId: "100" },
+            },
+          }),
+          id,
+        );
+
+      const after = start();
+      try {
+        await after.run(id, "force");
+        const job = after.getJob(id) as CronStoredJob;
+        expect(job).toMatchObject({ enabled: true, state: { lastRunStatus: "ok" } });
+        expect(runs).toEqual([{ owner: true, scopes: expect.arrayContaining(["operator.write"]) }]);
+        config.commands = { ownerAllowFrom: ["telegram:200"] };
+        await expect(admitCronHostRun({ job, context })).rejects.toThrow();
+      } finally {
+        after.stop();
+        await after.waitForIdle();
+      }
+    },
+  );
+});
+
 it("stores a guest's old job as switched off and leaves the others alone", async () => {
   await withOpenClawTestState(
     { scenario: "minimal", prepareProfileCatalog: true },

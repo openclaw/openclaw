@@ -62,6 +62,34 @@ it("keeps a job that records its chat sender", () => {
   ).toEqual({ config: { ...job, toolsAllowProvenance } });
 });
 
+it("keeps a chat owner's command stream with its sender", () => {
+  const stream = {
+    ...job,
+    schedule: { kind: "stream", command: ["watch"] },
+    payload: { kind: "command", argv: ["report"] },
+    streamOperatorSource: {
+      kind: "channel-owner",
+      sender: { channelId: "telegram", accountId: "default", senderId: "42" },
+    },
+  };
+  const { streamOperatorSource: _source, ...rest } = stream;
+  const channelRequester = {
+    version: 1,
+    channel: "telegram",
+    accountId: "default",
+    senderId: "42",
+  };
+  expect(retireSavedCronLogin(stream)).toEqual({
+    config: {
+      ...rest,
+      toolsAllowProvenance: { version: 1, source: "authenticated-requester", channelRequester },
+    },
+  });
+  expect(
+    retireSavedCronLogin({ ...stream, ownerProfileId: "alice" }).config.toolsAllowProvenance,
+  ).toBeUndefined();
+});
+
 it("remembers that a limited sign-in was not an owner", () => {
   expect(
     retireSavedCronLogin({
