@@ -131,6 +131,7 @@ export function createKnowledgeService(
       scope: string;
       plan: ConversationPlan & {
         segments?: PlannedSegment[];
+        filteredCount?: number;
       };
     }
   >();
@@ -444,7 +445,7 @@ export function createKnowledgeService(
             return {
               pending: [...(batch.outstanding ?? []), ...pending],
               covered: [],
-              coveredCount: plan.covered.length,
+              coveredCount: plan.covered.length + (plan.filteredCount ?? 0),
               remaining: plan.pending.length - offset - pending.length,
               unavailable: batch.unavailable ?? 0,
               previousCursors: [

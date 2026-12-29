@@ -480,16 +480,13 @@ async function readIncrementalChatHistoryTailAttempt(params: {
   }
   const sessionStartedAt =
     typeof params.entry?.sessionStartedAt === "number" ? params.entry.sessionStartedAt : undefined;
-  let rawPageMessages = Math.min(
-    initialMessages,
-    Math.max(readPage.messages.length, availableMessages > 0 ? 1 : 0),
-  );
   let overreadContextMessage =
     readPage.messages.length > initialMessages ? readPage.messages[0] : undefined;
   let rawMessages = dropChatHistoryOverreadContextMessage(
     readPage.messages,
     overreadContextMessage,
   );
+  let rawPageMessages = readPage.omittedOversized ? 1 : rawMessages.length;
   const newestPageSeq = readSequence(rawMessages.at(-1));
   const filterWindowMessages = (messages: unknown[], contextMessage: unknown) =>
     sessionStartedAt === undefined

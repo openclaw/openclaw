@@ -209,7 +209,7 @@ type HistoryPage = Pick<ChatHistoryDeltaResult, "messages" | "pendingInputs" | "
     | "olderCursor"
     | "newerCursor"
     | "rawWindow"
-    | "omission"
+    | "historySource"
   > & { offset?: number; windowReset?: boolean; sessionId?: string };
 
 function sanitizeHistoryMessage(
@@ -831,16 +831,44 @@ export function createSessionsHistoryTool(opts?: {
               readOffset = 0;
             }
           };
-          for (;;) {
+          let restarted = false;
+          const moved = () => {
+            if (!restarted && paginationOffset === 0) {
+              restarted = true;
+              initialVisibleCount = undefined;
+              if (segment) {
+                delete segment.historySource;
+                delete segment.offsetOnly;
+                delete segment.hasEligible;
+              }
+              return;
+            }
+            opts?.recoveryExhausted?.(displayKey, paginationOffset ?? 0);
+            throw new Error("Current window moved; replan");
+          };
+          scan: for (;;) {
             if (segment) {
               delete segment.next;
               delete segment.through;
               delete segment.retire;
             }
             let page = await readPage(segment?.from && !segment.offsetOnly ? 1 : pageLimit, cursor);
+            const source = page.historySource;
+            if (pendingSegment && conversationPage) {
+              if (paginationOffset === 0) {
+                pendingSegment.historySource = source;
+                pendingSegment.hasEligible = false;
+              } else if (source !== pendingSegment.historySource) {
+                moved();
+              }
+            }
             if (segment?.from && page.rawWindow === "offset" && !segment.offsetOnly) {
               segment.offsetOnly = true;
               page = await readPage(pageLimit, cursor);
+              if (!source || page.historySource !== source || page.windowReset) {
+                moved();
+                continue;
+              }
             }
             if (
               segment?.from &&
@@ -874,8 +902,15 @@ export function createSessionsHistoryTool(opts?: {
                 const result = await currentSlice(total, start, width);
                 const window = result.rawWindow;
                 if (
+                  !source ||
+                  result.historySource !== source ||
                   result.totalMessages !== total ||
-                  result.windowReset ||
+                  result.windowReset
+                ) {
+                  moved();
+                  return undefined;
+                }
+                if (
                   !window ||
                   window === "offset" ||
                   window.end !== Math.min(start + width, total) ||
@@ -893,16 +928,15 @@ export function createSessionsHistoryTool(opts?: {
                 pos > 0 &&
                 pos <= total
               ) {
-                const { window } = await slice(pos - 1, 1);
+                const probe = await slice(pos - 1, 1);
+                if (!probe) {
+                  continue;
+                }
+                const { window } = probe;
                 if (!window.cursor) {
                   return unavailable("Cannot verify the saved message");
                 }
-                const anchor = decodeChatHistoryPageCursor(window.cursor);
-                if (
-                  anchor?.source === saved.source &&
-                  anchor.sessionId === saved.sessionId &&
-                  anchor.messageId === saved.messageId
-                ) {
+                if (window.cursor === token) {
                   start = pos;
                 }
               }
@@ -914,11 +948,12 @@ export function createSessionsHistoryTool(opts?: {
               for (let count = 0; start < total && count < 9; count++) {
                 let width = Math.min(size, total - start);
                 for (;;) {
-                  const { result, window } = await slice(start, width);
-                  const boundary = decodeChatHistoryPageCursor(window.cursor);
-                  if (resumed && boundary && boundary.source !== saved?.source) {
-                    return unavailable("Current window moved; replan");
+                  const part = await slice(start, width);
+                  if (!part) {
+                    continue scan;
                   }
+                  const { result, window } = part;
+                  const boundary = decodeChatHistoryPageCursor(window.cursor);
                   if (
                     window.start > start ||
                     window.clipped ||
@@ -942,11 +977,10 @@ export function createSessionsHistoryTool(opts?: {
                         });
                   const visible = stripToolMessages(messages, { allResultRoles: true });
                   if (
-                    result.omission &&
                     visible.some(
                       (message) =>
-                        asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.truncated ===
-                        true,
+                        asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.reason ===
+                        "oversized",
                     )
                   ) {
                     return unavailable("Current history message was clipped");
@@ -1028,6 +1062,18 @@ export function createSessionsHistoryTool(opts?: {
                 : reachedCheckpoint
                   ? false
                   : page.hasMore;
+            if (pendingSegment?.offsetOnly && conversationPage) {
+              pendingSegment.hasEligible ||= visible.length > 0;
+              if (
+                !pendingSegment.hasEligible &&
+                hasMore === false &&
+                !contentTruncated &&
+                !droppedMessages
+              ) {
+                pendingSegment.retire = true;
+                pendingSegment.through = pendingSegment.previous;
+              }
+            }
             const payload = {
               sessionKey: displayKey,
               ...(view ? { view } : {}),
@@ -1038,8 +1084,8 @@ export function createSessionsHistoryTool(opts?: {
               contentRedacted: false,
               bytes: 0,
               ...(windowReset ? { windowReset: true } : {}),
-              ...(segment?.through !== undefined && !visible.length
-                ? { finishThrough: segment.through }
+              ...(pendingSegment?.through !== undefined && !visible.length
+                ? { finishThrough: pendingSegment.through }
                 : {}),
               ...(pending ? { pendingInputs: pending.pendingInputs } : {}),
               ...(opts?.sessionLinkBase

@@ -357,6 +357,7 @@ export function prepareChatHistoryResponsePage(
       : {}),
     responseHistoryBytes,
     ...cursors,
+    ...(pagination && historyPage.anchor ? { historySource: historyPage.anchor.source } : {}),
     ...(pagination?.messageSequences
       ? { rawWindow: "offset" as const }
       : pagination && historyPage.anchor

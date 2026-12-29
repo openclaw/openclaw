@@ -131,3 +131,94 @@ it("moves a reset checkpoint back to a published segment without publishing less
   ]);
   expect((await save(200, reset, t + 3000)).checkpointReceipt).toBeUndefined();
 });
+
+it.each(["same", "separate"])(
+  "uses a published rollback completion and replaces stale progress on %s pages",
+  async (pages) => {
+    const { config, db, first, note, save } = await fixture();
+    const partial = (await readFile(note, "utf8"))
+      .split("\n")
+      .find((line) => line.startsWith("segment-v1:"));
+    const completed = await save(500, { from: "200|A", expectedRequestId: first.requestId });
+    const text = await readFile(note, "utf8");
+    const row = `${sessionKey}\t${new Date(t + 500).toISOString()}\t${source.updatedAt}\t${completed.requestId}`;
+    expect(text).toContain(row);
+    if (pages === "same") {
+      const forged = `${sessionKey}\t${new Date(t + 200).toISOString()}\t${source.updatedAt}\t${first.requestId}`;
+      await writeFile(note, text.replace(row, `${partial}\n${forged}`));
+      expect(
+        (await new KnowledgeStorage(config).planConversations({ sources: [source] }, access))
+          .segments,
+      ).toMatchObject([{ sessionKey, invalid: true }]);
+      await writeFile(note, text.replace(row, `${partial}\n${row}`));
+    } else {
+      await db.save(
+        {
+          requestId: "00000000-0000-4000-a000-000000000001",
+          title: "Knowledge scribe checkpoint · Learn from conversations · Part 2",
+          type: "note",
+          body: `${partial}\n`,
+        },
+        access,
+        "agent",
+      );
+    }
+    const reopened = new KnowledgeStorage(config);
+    const plan = (updatedAt: number) =>
+      reopened.planConversations({ sources: [{ sessionKey, updatedAt }], batchLimit: 1 }, access);
+    expect((await plan(source.updatedAt)).covered).toMatchObject([
+      { sessionKey, through: t + 500, requestId: completed.requestId },
+    ]);
+    const later = source.updatedAt + 1;
+    expect((await plan(later)).previousCursors).toEqual([
+      { sessionKey, through: t + 500, recoverBoundary: true },
+    ]);
+    await reopened.finishConversation(
+      { sessionKey, through: t + 600, lessons: [] },
+      access,
+      later,
+      false,
+      { next: "600|C" },
+    );
+    expect((await plan(later)).segments).toMatchObject([
+      { sessionKey, forward: "600|C", through: t + 600 },
+    ]);
+  },
+);
+
+it("replays an acknowledged empty retirement without retiring newer progress", async () => {
+  const { first, save, note } = await fixture();
+  const retire = { from: "200|A", expectedRequestId: first.requestId, retire: true } as const;
+  const result = await save(200, retire);
+  const text = await readFile(note, "utf8");
+  expect(await save(200, retire)).toEqual({ ...result, alreadyPublished: true });
+  expect(await readFile(note, "utf8")).toBe(text);
+  await save(400, { next: "400|B" });
+  await expect(save(200, retire)).rejects.toThrow("Segment boundary changed");
+});
+
+it("remembers a completed filtered scan without a message cutoff and reopens it on arrival", async () => {
+  const { config, save, first } = await fixture();
+  const partial = await save(-t, {
+    from: "200|A",
+    expectedRequestId: first.requestId,
+    next: "1800|B",
+  });
+  const finish = { from: "1800|B", expectedRequestId: partial.requestId, retire: true } as const;
+  const retired = await save(-t, finish);
+  const reopened = new KnowledgeStorage(config);
+  const plan = (updatedAt: number) =>
+    reopened.planConversations({ sources: [{ sessionKey, updatedAt }], batchLimit: 1 }, access);
+  expect(await plan(source.updatedAt)).toMatchObject({
+    pending: [],
+    covered: [],
+    filteredCount: 1,
+  });
+  expect((await save(-t, finish)).requestId).toBe(retired.requestId);
+  const changed = await plan(source.updatedAt + 1);
+  expect(changed.pending).toEqual([sessionKey]);
+  expect(changed.previousCursors).toBeUndefined();
+  const next = changed.segments?.[0];
+  await save(1, { from: next?.forward, expectedRequestId: next?.requestId }, source.updatedAt + 1);
+  expect((await plan(source.updatedAt + 1)).covered).toHaveLength(1);
+});

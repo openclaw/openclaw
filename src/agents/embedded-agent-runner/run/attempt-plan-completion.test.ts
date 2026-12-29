@@ -515,8 +515,9 @@ it("isolates an unverifiable segment without blocking its sibling", () => {
   expect(work.formatReport("Scribe status: on")).toContain("1 learned, 0 skipped, 1 incomplete");
 });
 
-it.each(["replay", "retirement"])("uses the new plan after segment %s", (mode) => {
+it.each(["replay", "move", "retirement"])("uses the new plan after segment %s", (mode) => {
   const retired = mode === "retirement";
+  const next = mode === "move" ? "B" : "A";
   const key = "agent:main:source";
   const work = ConversationScribeWork.fromPrompt(
     "agent:main:scribe",
@@ -547,7 +548,7 @@ it.each(["replay", "retirement"])("uses the new plan after segment %s", (mode) =
   work.historyAfter(key, page);
   Object.assign(
     conversationReadActivity.get(page)!.segment!,
-    retired ? { through: 1000, retire: true } : { next: "A" },
+    retired ? { through: 1000, retire: true } : { next },
   );
   observe("sessions_history", page);
   expect(work.publicationWindow(key, 1000)).toMatchObject({ segment: { from: "A" } });
@@ -557,17 +558,20 @@ it.each(["replay", "retirement"])("uses the new plan after segment %s", (mode) =
     state: "published",
     items: [{ key: "checkpoint" }],
     alreadyPublished: !retired,
+    ...(mode === "move"
+      ? { checkpointReceipt: { state: "published", items: [{ key: "checkpoint" }] } }
+      : {}),
   });
   const progress = {};
   learningProgress.run(progress, () => work.formatReport("Scribe status: on"));
   expect(progress).toMatchObject(
-    retired ? { advanced: true, remaining: 0 } : { advanced: false, remaining: 1 },
+    retired ? { advanced: true, remaining: 0 } : { advanced: mode === "move", remaining: 1 },
   );
-  plan(3000, retired ? undefined : "A");
+  plan(3000, retired ? undefined : next);
   const tail = { sessionKey: key, offset: 0, hasMore: false, messages: [{ timestamp: 3000 }] };
   work.historyAfter(key, tail);
   expect(conversationReadActivity.get(tail)?.segment).toEqual(
-    retired ? {} : { from: "A", previous: 1000 },
+    retired ? {} : { from: next, previous: 1000 },
   );
   observe("sessions_history", tail);
   if (retired) {

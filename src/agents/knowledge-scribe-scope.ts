@@ -21,6 +21,8 @@ export type ConversationSegment = {
   from?: string;
   expectedRequestId?: string;
   offsetOnly?: boolean;
+  historySource?: string;
+  hasEligible?: boolean;
   next?: string;
   previous?: number;
   through?: number;

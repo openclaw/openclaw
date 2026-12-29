@@ -243,9 +243,16 @@ export async function readChatHistoryPageKernel(
   const currentOffset = incrementalTail.windowReset ? 0 : offset;
   const { projection, projected, rawPageMessages } = incrementalTail;
   const end = readPage.totalMessages - (currentOffset ?? 0);
-  let coveredAfter = readPage.omittedOversized ? end : end - rawPageMessages;
-  for (let i = 0; i < projection.messages.length - projected.length; i++) {
-    coveredAfter = Math.max(coveredAfter, readSequence(projection.messages[i]) ?? end);
+  const start = end - rawPageMessages;
+  let coveredAfter = start;
+  if (!options.readMessageSequence) {
+    coveredAfter = readPage.omittedOversized ? end : start;
+    for (let i = 0; i < projection.messages.length - projected.length; i++) {
+      coveredAfter = Math.max(
+        coveredAfter,
+        readChatHistoryMessageSeq(projection.messages[i]) ?? end,
+      );
+    }
   }
   const isOffsetPage = currentOffset !== undefined;
   const includeActiveLeaf = !isOffsetPage || currentOffset === 0;
@@ -290,7 +297,7 @@ export async function readChatHistoryPageKernel(
       offset: currentOffset ?? 0,
       totalMessages: readPage.totalMessages,
       rawPageMessages,
-      coveredAfter,
+      ...(coveredAfter > start ? { coveredAfter } : {}),
     },
   };
 }

@@ -14,6 +14,7 @@ type ConversationWindow = {
   state: "pending" | "covered" | "published" | "empty" | "missing" | "incomplete";
   cursor?: { through: number; recoverBoundary?: true };
   plannedSegment?: ConversationSegment;
+  historySource?: string;
   segment?: ConversationSegment;
   through?: number;
   nextOffset?: number;
@@ -344,6 +345,7 @@ export class ConversationScribeWork {
         }
       }
       if (this.batch) {
+        window.historySource = read?.segment?.historySource;
         window.segment = read?.segment?.next || read?.segment?.from ? read.segment : undefined;
       } else {
         window.segment = window.plannedSegment;
@@ -391,13 +393,13 @@ export class ConversationScribeWork {
           this.invalidatePlan();
         }
         this.published++;
+        const advanced =
+          !data.alreadyPublished || asOptionalRecord(data.checkpointReceipt)?.state === "published";
         if (window.segment?.next) {
-          this.advancedPartial ||= !data.alreadyPublished;
-        } else if (!data.alreadyPublished && !window.hasMessages) {
-          this.refreshed++;
-        } else if (!data.alreadyPublished) {
+          this.advancedPartial ||= advanced;
+        } else if (!data.alreadyPublished && window.hasMessages) {
           this.learned++;
-        } else if (asOptionalRecord(data.checkpointReceipt)?.state === "published") {
+        } else if (advanced) {
           this.refreshed++;
         }
       }
@@ -438,7 +440,10 @@ export class ConversationScribeWork {
           ? {
               segment: {
                 ...window.plannedSegment,
-                ...(window.segment?.offsetOnly ? { offsetOnly: true } : {}),
+                ...(window.historySource ? { historySource: window.historySource } : {}),
+                ...(window.segment?.offsetOnly
+                  ? { offsetOnly: true, hasEligible: window.hasMessages }
+                  : {}),
               },
             }
           : {}),

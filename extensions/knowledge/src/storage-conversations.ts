@@ -37,7 +37,11 @@ function segmentKey(key: string) {
   return partialPrefix + Buffer.from(key).toString("base64url");
 }
 const partPrefix = `${conversationCheckpointTitle} · Part `;
-function checkpointParts(data: Parameters<typeof exactLookup>[0], withdrawn: Set<string>) {
+function checkpointParts(
+  data: Parameters<typeof exactLookup>[0],
+  withdrawn: Set<string>,
+  verifiedCompletion: (key: string, cursor: ConversationCursor) => boolean,
+) {
   const root = conversationCheckpoint(data, withdrawn);
   const parts = new Map<number, NonNullable<typeof root>>();
   if (root) {
@@ -106,6 +110,15 @@ function checkpointParts(data: Parameters<typeof exactLookup>[0], withdrawn: Set
         }
       }
       if (match && partial) {
+        if (!partial.cursor.invalid && verifiedCompletion(key, match.cursor)) {
+          if (match.page !== partial.page) {
+            return { ...match, obsolete: partial };
+          }
+          match.cursor.rows = [...match.cursor.rows, ...partial.cursor.rows].toSorted(
+            (a, b) => a - b,
+          );
+          return match;
+        }
         partial.cursor.invalid = true;
       }
       return partial ?? match;
@@ -304,6 +317,21 @@ export class StorageConversations extends StorageIngestion {
     );
   }
 
+  private checkpointParts(
+    data: Parameters<typeof exactLookup>[0],
+    withdrawn: Set<string>,
+    access: VaultAccess,
+  ) {
+    return checkpointParts(
+      data,
+      withdrawn,
+      (key, cursor) =>
+        cursor.requestId ===
+          conversationRequestId(this.config.vaultId, access.agentId, key, cursor.through) &&
+        this.verifiedCursor(access, key, cursor),
+    );
+  }
+
   async planConversations(
     input: ConversationPlanInput | import("typebox").Static<typeof ConversationInventory>,
     access: VaultAccess,
@@ -321,7 +349,7 @@ export class StorageConversations extends StorageIngestion {
       const withdrawn = this.store.withDatabase((db) =>
         withdrawnIds(db, this.retrievalBinding(access)),
       );
-      const parts = checkpointParts(data, withdrawn);
+      const parts = this.checkpointParts(data, withdrawn, access);
       const segments: {
         sessionKey: string;
         forward: string;
@@ -332,6 +360,7 @@ export class StorageConversations extends StorageIngestion {
       const previousCursors: NonNullable<ConversationPlan["previousCursors"]> = [];
       const pending: string[] = [],
         covered: ConversationPlan["covered"] = [];
+      let filteredCount = 0;
       const priority = new Map<string, number>();
       for (const source of input.sources) {
         const { sessionKey, updatedAt } = source;
@@ -342,6 +371,15 @@ export class StorageConversations extends StorageIngestion {
           throw new Error("A selected source belongs to another agent.");
         }
         const cursor = parts.locate(sessionKey)?.cursor;
+        if (
+          scheduled &&
+          cursor?.through === 0 &&
+          cursor.forward === `filtered:${updatedAt}` &&
+          this.verifiedCursor(access, sessionKey, cursor)
+        ) {
+          filteredCount++;
+          continue;
+        }
         if (
           cursor &&
           cursor.forward === undefined &&
@@ -389,6 +427,7 @@ export class StorageConversations extends StorageIngestion {
         : pending;
       return {
         pending: ordered,
+        ...(filteredCount ? { filteredCount } : {}),
         covered,
         ...(segments.length ? { segments } : {}),
         ...(previousCursors.length ? { previousCursors } : {}),
@@ -423,12 +462,21 @@ export class StorageConversations extends StorageIngestion {
       segment?.through !== undefined && segment.through > request.through
         ? { ...request, through: segment.through }
         : request;
+    const filtered =
+      segment?.retire &&
+      input.through === 0 &&
+      listedAt !== undefined &&
+      !segment.next &&
+      !input.lessons.length
+        ? `filtered:${listedAt}`
+        : undefined;
+    const next = filtered ?? segment?.next;
     const requestId = conversationRequestId(
       this.config.vaultId,
       access.agentId,
       input.sessionKey,
       input.through,
-      segment,
+      filtered ? { next: filtered } : segment,
     );
     const intent = digest(canonical({ operation: "finishConversation", input }));
     await this.initialize(access);
@@ -481,7 +529,7 @@ export class StorageConversations extends StorageIngestion {
           ];
         });
         return {
-          parts: checkpointParts(data, withdrawn),
+          parts: this.checkpointParts(data, withdrawn, access),
           excerpts: pendingExcerpts,
           fingerprint: data.ontology?.fingerprint,
         };
@@ -500,8 +548,18 @@ export class StorageConversations extends StorageIngestion {
     }
     if (
       published &&
+      !cursor &&
+      segment?.retire &&
+      segment.from &&
+      !segment.next &&
+      prior?.intent === intent
+    ) {
+      return published;
+    }
+    if (
+      published &&
       cursor?.requestId === requestId &&
-      cursor.forward === segment?.next &&
+      cursor.forward === next &&
       (cursor.forward !== undefined || cursor.listedAt === listedAt || listedAt === undefined)
     ) {
       return published;
@@ -534,20 +592,20 @@ export class StorageConversations extends StorageIngestion {
     ) {
       throw new Error("Empty replacement does not match the unfinished segment. Replan.");
     }
-    const row = segment?.next
+    const row = next
       ? [
           segmentKey(input.sessionKey),
           `segment:${input.through.toString(36)}`,
           "",
           requestId,
-          segment.next,
+          next,
         ].join("\t")
       : [input.sessionKey, when, listedAt ?? "", requestId].join("\t");
     if (cursor) {
       for (const index of cursor.rows.slice(1).toReversed()) {
         lines.splice(index, 1);
       }
-      if (segment?.retire) {
+      if (segment?.retire && !filtered) {
         lines.splice(cursor.rows[0]!, 1);
       } else {
         lines[cursor.rows[0]!] = row;
@@ -557,7 +615,8 @@ export class StorageConversations extends StorageIngestion {
       ? lines.join("\n")
       : previous + (previous && !previous.endsWith("\n") ? "\n" : "") + row + "\n";
     let title = checkpoint?.title ?? conversationCheckpointTitle;
-    if (!cursor?.forward && body.length > 10_000 && body.length > previous.length) {
+    const obsolete = match && "obsolete" in match ? match.obsolete : undefined;
+    if (!cursor?.forward && !obsolete && body.length > 10_000 && body.length > previous.length) {
       const last = parts.last;
       const tail = last?.note.body.trimEnd() ?? "";
       if (last && last.note !== checkpoint && tail.length + row.length + 2 <= 10_000) {
@@ -588,6 +647,23 @@ export class StorageConversations extends StorageIngestion {
         },
       },
     ];
+    if (obsolete) {
+      const { page, cursor: stale } = obsolete;
+      const note = page.note;
+      page.lines.splice(stale.rows[0]!, 1);
+      items.push({
+        key: "obsolete-segment",
+        kind: "page",
+        input: {
+          title: note.title,
+          type: "note",
+          body: page.lines.join("\n"),
+          id: note.id,
+          expectedRevision: note.revision,
+          expectedHash: note.hash,
+        },
+      });
+    }
     if (published) {
       const refreshed = await this.batch(
         {

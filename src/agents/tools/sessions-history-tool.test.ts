@@ -173,8 +173,10 @@ afterAll(async () => {
 function forwardHistory({
   total = 2001,
   saved = 0,
-  previous = saved,
+  noEligible = false,
   filtered = 0,
+  replaceAt = 0,
+  churn = false,
   hidden = 0,
   indexed = false,
   grouped = false,
@@ -186,8 +188,10 @@ function forwardHistory({
 } = {}) {
   const sessionKey = "agent:main:example";
   const id = (seq: number) => (seq === 2 ? "b".repeat(idLength) : String(seq));
+  let revision = 0;
+  let pages = 0;
   const row = (seq: number) => ({
-    role: seq <= filtered ? "toolResult" : "user",
+    role: !revision && seq <= filtered ? "toolResult" : "user",
     timestamp: seq,
     content: oversized && seq === total ? "界".repeat(50_000) : "synthetic",
     __openclaw: { id: id(seq), ...(indexed ? {} : { seq }) },
@@ -199,7 +203,9 @@ function forwardHistory({
     [anchor],
     [anchor],
   ).newerCursor;
-  const segment: ConversationSegment = saved ? { from: `${saved}|${token}`, previous } : {};
+  const segment: ConversationSegment = saved
+    ? { from: `${saved}|${token}`, previous: noEligible ? 0 : saved }
+    : {};
   const exhausted: number[] = [];
   const { tool, requests } = historyFixture(
     ({ method, params }) => {
@@ -212,6 +218,9 @@ function forwardHistory({
         cursor?: string;
       };
       expect(cursor).toBeUndefined();
+      if (++pages === replaceAt || churn) {
+        revision++;
+      }
       const end = total - offset;
       const start = Math.max(0, end - limit - (backfill ? 2 : 0));
       const messages = Array.from({ length: end - start }, (_, i) => start + i + 1)
@@ -223,36 +232,38 @@ function forwardHistory({
       if (backfill) {
         messages.reverse();
       }
-      return {
-        sessionId: source.sessionId,
-        offset,
-        ...prepareChatHistoryResponsePage(
-          {
-            messages,
-            anchor: {
-              ...source,
-              source: reset ? "other" : source.source,
-              hasOlder: start > 0,
-              hasNewer: offset > 0,
-              oldestMessageId: id(start + 1),
-              newestMessageId: id(end),
-            },
-            pagination: {
-              offset,
-              totalMessages: total,
-              rawPageMessages: end - start,
-              ...(indexed
-                ? {
-                    messageSequences: Object.fromEntries(
-                      messages.map((m) => [`id:${id(m.timestamp)}`, m.timestamp]),
-                    ),
-                  }
-                : {}),
-            },
+      const {
+        omission: _omission,
+        messagesBytes: _bytes,
+        responseHistoryBytes: _budget,
+        ...wire
+      } = prepareChatHistoryResponsePage(
+        {
+          messages,
+          anchor: {
+            ...source,
+            source: revision ? `new-${revision}` : reset ? "other" : source.source,
+            hasOlder: start > 0,
+            hasNewer: offset > 0,
+            oldestMessageId: id(start + 1),
+            newestMessageId: id(end),
           },
-          { entry: undefined, messageId: undefined, maxHistoryBytes },
-        ),
-      };
+          pagination: {
+            offset,
+            totalMessages: total,
+            rawPageMessages: end - start,
+            ...(indexed
+              ? {
+                  messageSequences: Object.fromEntries(
+                    messages.map((m) => [`id:${id(m.timestamp)}`, m.timestamp]),
+                  ),
+                }
+              : {}),
+          },
+        },
+        { entry: undefined, messageId: undefined, maxHistoryBytes },
+      );
+      return { sessionId: source.sessionId, offset, ...wire };
     },
     {
       agentSessionKey: sessionKey,
@@ -272,6 +283,30 @@ function forwardHistory({
       readHistory(tool, { sessionKey, conversationOnly: true, offset, limit }),
   };
 }
+
+it.each([2, 3, 6, 10])(
+  "discards same-length replacement at history request %i",
+  async (replaceAt) => {
+    const { read, segment, requests } = forwardHistory({
+      filtered: (replaceAt - 2) * 200,
+      replaceAt,
+    });
+    const page = await read();
+    expect(page.messages).toMatchObject(
+      Array.from({ length: 200 }, (_, i) => ({ timestamp: i + 1 })),
+    );
+    expect(requests.filter((x) => x.method === "chat.history").length).toBeGreaterThan(replaceAt);
+    expect(segment.next).toMatch(/^200\|/);
+  },
+);
+
+it("defers a constantly changing transcript without advancing a position", async () => {
+  const { read, segment, exhausted, requests } = forwardHistory({ churn: true });
+  await expect(read()).rejects.toThrow(/window moved/i);
+  expect(segment.next).toBeUndefined();
+  expect(exhausted).toEqual([0]);
+  expect(requests.length).toBeLessThan(10);
+});
 
 it.each([1024, 1025])(
   "does not finish mid-history after a filtered page (ID length %i)",
@@ -332,7 +367,7 @@ it("retires an entirely filtered replacement after a partial scan", async () => 
   const first = forwardHistory({ total: 2001, saved: 200, reset: true, filtered: 2001 });
   expect(await first.read()).toMatchObject({ messages: [], finishThrough: 0 });
   expect(first.segment.next).toMatch(/^1800\|/);
-  const last = forwardHistory({ saved: 1800, previous: 0, filtered: 2001 });
+  const last = forwardHistory({ saved: 1800, noEligible: true, filtered: 2001 });
   expect(await last.read()).toMatchObject({ messages: [], finishThrough: 0 });
   expect(last.segment.retire).toBe(true);
 });
@@ -354,6 +389,41 @@ it.each([100, 300, 2001])("uses ordinary offsets for indexed history of %i rows"
   if (total === 300) {
     expect((await read(200, 200)).messages).toHaveLength(100);
   }
+});
+
+it("rejects an indexed source replacement between offset calls", async () => {
+  const { read, exhausted, segment } = forwardHistory({
+    total: 300,
+    indexed: true,
+    saved: 200,
+    replaceAt: 3,
+  });
+  expect(await read()).toMatchObject({ hasMore: true });
+  await expect(read(200, 200)).rejects.toThrow(/window moved/i);
+  expect(exhausted).toEqual([200]);
+  expect(segment.next).toBeUndefined();
+});
+
+it("retires a fully filtered indexed replacement only after the last page", async () => {
+  const { read, segment } = forwardHistory({
+    indexed: true,
+    total: 300,
+    saved: 200,
+    filtered: 300,
+  });
+  expect(await read()).toMatchObject({ hasMore: true });
+  expect(segment.retire).toBeUndefined();
+  expect(await read(200, 200)).toMatchObject({ hasMore: false, finishThrough: 200 });
+  expect(segment.retire).toBe(true);
+});
+
+it("discards a replaced transcript after reopening a saved position", async () => {
+  const { read, segment } = forwardHistory({ saved: 200, filtered: 400, replaceAt: 4 });
+  const page = await read();
+  expect(page.messages).toMatchObject(
+    Array.from({ length: 200 }, (_, i) => ({ timestamp: i + 1 })),
+  );
+  expect(segment.next).toMatch(/^200\|/);
 });
 
 it("narrows byte-clipped windows without skipping eligible rows", async () => {

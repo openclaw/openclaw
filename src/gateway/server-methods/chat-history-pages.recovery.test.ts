@@ -1,3 +1,4 @@
+import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { installSessionToolResultGuard } from "../../agents/session-tool-result-guard.js";
@@ -22,7 +23,7 @@ import * as historySanitize from "../chat-display-projection.sanitize.js";
 import { createChatHistoryActivityProjection } from "../chat-history-budget.js";
 import { readChatHistoryPageKernel } from "../chat-history-page-kernel.js";
 import { resolveCurrentUserProfileDisplay } from "../current-user-profile-display.js";
-import { readChatHistoryMessageId } from "../session-history-tail.js";
+import { readChatHistoryMessageId, readChatHistoryMessageSeq } from "../session-history-tail.js";
 import * as anchorReader from "../session-transcript-readers.js";
 import { readSessionMessagesAsync } from "../session-transcript-readers.js";
 import { readChatHistoryPage } from "./chat-history-pages.js";
@@ -84,7 +85,10 @@ async function withTranscript(
   use: (fixture: {
     scope: SessionTranscriptRuntimeScope;
     append: (id: string, message: Record<string, unknown>) => Promise<unknown>;
-    read: (options?: PageOptions) => ReturnType<typeof readChatHistoryPageKernel>;
+    read: (
+      options?: PageOptions,
+      readMessageSequence?: typeof readChatHistoryMessageSeq,
+    ) => ReturnType<typeof readChatHistoryPageKernel>;
     readPage: () => ReturnType<typeof readChatHistoryPage>;
     raw: () => ReturnType<typeof readSessionMessagesAsync>;
     fail: (runId: string) => Promise<void>;
@@ -135,9 +139,10 @@ async function withTranscript(
     await use({
       scope,
       append: (id, message) => appendTranscriptMessage(scope, { eventId: id, message }),
-      read: (options = {}) =>
+      read: (options, readMessageSequence) =>
         readChatHistoryPageKernel(pageParams(options), {
           readers: anchorReader,
+          readMessageSequence,
           resolveCurrentUserProfileDisplay,
         }),
       readPage: () =>
@@ -167,6 +172,53 @@ async function withTranscript(
 }
 
 describe("historical page recovery context", () => {
+  it("backfills the actual reset archive tail when recent lines contain no messages", async () => {
+    await withTranscript([], async ({ scope, read }) => {
+      const records = [
+        { type: "session", version: 3, id: scope.sessionId },
+        { type: "message", id: "first", message: user },
+        { type: "message", id: "last", parentId: "first", message: { ...user, content: "Last" } },
+        ...Array.from({ length: 4 }, () => ({ type: "model_change" })),
+      ];
+      assert(scope.storePath);
+      const dir = path.dirname(scope.storePath);
+      await mkdir(dir, { recursive: true });
+      await writeFile(
+        path.join(dir, `${scope.sessionId}.jsonl.reset.2026-07-12T18-00-00.000Z`),
+        records.map((record) => JSON.stringify(record)).join("\n") + "\n",
+      );
+      const page = await read({ offset: 0 });
+      expect(page.messages.map(readChatHistoryMessageId)).toEqual(["last"]);
+      expect(page.pagination).toEqual({
+        offset: 0,
+        totalMessages: 2,
+        rawPageMessages: 2,
+        coveredAfter: 1,
+      });
+    });
+  });
+
+  it("does not repeat indexed sequence lookups for discarded rows to compute raw coverage", async () => {
+    await withTranscript(
+      [
+        ["first", user],
+        ["second", user],
+        ["last", user],
+      ],
+      async ({ read }) => {
+        const sequence = vi.fn(readChatHistoryMessageSeq);
+        const page = await read({ offset: 0 }, sequence);
+        expect(page.messages.map(readChatHistoryMessageId)).toEqual(["last"]);
+        expect(
+          sequence.mock.calls
+            .map(([row]) => readChatHistoryMessageId(row))
+            .filter((id) => id === "first"),
+        ).toHaveLength(1);
+        expect(page.pagination).not.toHaveProperty("coveredAfter");
+      },
+    );
+  });
+
   it.each([
     ["server_error", "retry"],
     ["model_not_found", "choose_model"],
