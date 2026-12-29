@@ -316,6 +316,11 @@ export function coalesceAgentRunFrames(
       runId = candidateRunId;
       resuming = false;
     }
+    if (runId && candidateRunId && runId !== candidateRunId) {
+      flush();
+      boundaryId = candidateBoundaryId;
+      segmentId = undefined;
+    }
     if (candidateBoundaryId) {
       const effectiveBoundaryId = boundaryId ?? (runId ? `send:${runId}` : undefined);
       if (candidateBoundaryId !== effectiveBoundaryId) {
@@ -348,11 +353,6 @@ export function coalesceAgentRunFrames(
     const failed =
       !(item.kind === "work-group" && item.replyRunId) &&
       chatItemGroups(item).some(groupEndsRunInFailure);
-    if (runId && runId !== candidateRunId) {
-      flush();
-      boundaryId = candidateBoundaryId;
-      segmentId = undefined;
-    }
     runId = candidateRunId;
     addPart(item);
     if (failed) {

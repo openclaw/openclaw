@@ -383,17 +383,22 @@ describe("coalesceAgentRunFrames", () => {
     ];
     const running = coalesceAgentRunFrames(run, { activeRunId: "run-2" });
     const paused = coalesceAgentRunFrames(run);
-    const withOlderHistory = coalesceAgentRunFrames([
+    const older: Parameters<typeof coalesceAgentRunFrames>[0] = [
       userBoundary(),
       { kind: "notice", key: "notice:resumed", text: "Resumed", timestamp: 1 },
       group("assistant", "older-answer", "run-1"),
-      ...run,
+    ];
+    const withOlderHistory = coalesceAgentRunFrames([...older, ...run]);
+    const streaming = coalesceAgentRunFrames([
+      ...older,
+      streamRun("run-2", "send:run-2", "stream:first-note", 1, "first-note"),
     ]);
 
     expect(paused).toHaveLength(1);
     expect(requireFrame(paused[0]).parts).toEqual(run);
     expect(requireFrame(paused[0]).key).toBe(requireFrame(running[0]).key);
     expect(requireFrame(withOlderHistory.at(-1)).key).toBe(requireFrame(paused[0]).key);
+    expect(requireFrame(streaming.at(-1)).key).toBe(requireFrame(paused[0]).key);
   });
 
   it("leaves active search projections uncomposed", () => {
