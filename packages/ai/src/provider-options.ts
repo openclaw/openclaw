@@ -56,6 +56,7 @@ export type ProviderRequestObservation = {
   allowsToolTiming?: ToolAdmission;
   admittedToolAt?: (index: number) => ToolCall | undefined;
   requireToolAdmission?: boolean;
+  deferredToolIndices?: Set<number>;
   retainedTextEndAt?: number;
   toolSnapshots?: { contentIndex: number; ordinal: number; timestamp: number }[];
   snapshotOrdinal?: number;

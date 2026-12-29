@@ -722,7 +722,7 @@ export function createModelObserver(params: {
         if (index === undefined) {
           return true;
         }
-        if (!settled && request.requireToolAdmission) {
+        if (!settled && (request.requireToolAdmission || request.deferredToolIndices?.has(index))) {
           return request.allowsToolTiming?.(index) === true;
         }
         if (!state.retainedTools) {

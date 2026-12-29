@@ -1136,10 +1136,19 @@ describe("model diagnostic lifecycle", () => {
             : [...(prefix === "keep" ? ["prefix"] : []), ...(delta === "none" ? [] : ["live"])],
         );
         if (end !== "early") {
-          await stream.result();
+          const result = await stream.result();
+          if (end === "failure") {
+            expect(result.stopReason).toBe("error");
+            expect(result.content).toMatchObject([{ type: "text", text: "" }]);
+          }
         }
       });
-      if (prefix === "keep") {
+      if (end === "failure") {
+        expect(events[1]).toMatchObject({ type: "model.call.error" });
+        expect(events[1]).not.toHaveProperty("timeToFirstTokenUpperBoundMs");
+        expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
+        expect(events[1]).not.toHaveProperty("generationDurationMs");
+      } else if (prefix === "keep") {
         expect(events[1]).toMatchObject({ timeToFirstTokenMs: 20, generationDurationMs: 80 });
         expect(events[1]).not.toHaveProperty("timeToFirstTokenUpperBoundMs");
       } else {
@@ -1179,7 +1188,10 @@ describe("model diagnostic lifecycle", () => {
           yield { type: "response.output_item.added", output_index: 0, item };
           if (scenario === "early") {
             const reader = stream[Symbol.asyncIterator]();
-            expect((await reader.next()).value).toMatchObject({ type: "text_start" });
+            expect((await reader.next()).value).toMatchObject({
+              type: "text_start",
+              partial: { content: [{ type: "text", text: "" }] },
+            });
             await reader.return?.();
           }
           now += 40;
@@ -1225,11 +1237,8 @@ describe("model diagnostic lifecycle", () => {
         expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
         expect(events[1]).not.toHaveProperty("generationDurationMs");
       }
-      if (scenario === "early" || scenario === "interleaved") {
-        expect(events[1]).toHaveProperty(
-          "timeToFirstTokenUpperBoundMs",
-          scenario === "early" ? 20 : 60,
-        );
+      if (scenario === "interleaved") {
+        expect(events[1]).toHaveProperty("timeToFirstTokenUpperBoundMs", 60);
       } else {
         expect(events[1]).not.toHaveProperty("timeToFirstTokenUpperBoundMs");
       }
@@ -1360,7 +1369,10 @@ describe("model diagnostic lifecycle", () => {
           yield { type: "response.output_item.added", output_index: 0, item: seeded };
           if (scenario === "early") {
             const reader = stream[Symbol.asyncIterator]();
-            expect((await reader.next()).value).toMatchObject({ type: "thinking_start" });
+            expect((await reader.next()).value).toMatchObject({
+              type: "thinking_start",
+              partial: { content: [{ type: "thinking", thinking: "" }] },
+            });
             await reader.return?.();
           }
           now += 40;
@@ -1403,7 +1415,7 @@ describe("model diagnostic lifecycle", () => {
         expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
         expect(events[1]).not.toHaveProperty("generationDurationMs");
       }
-      if (scenario === "retained" || scenario === "early" || scenario === "later-summary") {
+      if (scenario === "retained" || scenario === "later-summary") {
         expect(events[1]).toHaveProperty(
           "timeToFirstTokenUpperBoundMs",
           scenario === "later-summary" ? 60 : 20,

@@ -1321,10 +1321,17 @@ it.each(
 });
 
 it.each(
-  [false, true].flatMap((projected) => [false, true].map((admitted) => ({ projected, admitted }))),
+  ["failed", "eof", "abort", "disconnect"].flatMap((ending) =>
+    [false, true].flatMap((projected) =>
+      [false, true].flatMap((admitted) =>
+        [false, true].map((live) => ({ ending, projected, admitted, live })),
+      ),
+    ),
+  ),
 )(
-  "interrupted deferred Responses tool: projected=$projected admitted=$admitted",
-  async ({ projected, admitted }) => {
+  "interrupted deferred Responses tool: $ending projected=$projected admitted=$admitted live=$live",
+  async ({ ending, projected, admitted, live }) => {
+    const controller = new AbortController();
     const start = 1_800_000_000_000;
     const clock = vi.spyOn(Date, "now").mockReturnValue(start);
     const { model, source, stream, requestObservation } = await observeInterruptedResponses();
@@ -1360,7 +1367,26 @@ it.each(
       };
       clock.mockReturnValue(start + 80);
       yield { type: "response.output_item.done", output_index: 0, item: pending };
+      if (live) {
+        yield {
+          type: "response.output_text.delta",
+          output_index: 1,
+          item_id: "seed",
+          content_index: 0,
+          delta: "live",
+        };
+      }
       clock.mockReturnValue(start + 100);
+      if (ending === "abort") {
+        controller.abort();
+        return;
+      }
+      if (ending === "eof") {
+        return;
+      }
+      if (ending === "disconnect") {
+        throw new Error("interrupted");
+      }
       yield {
         type: "response.failed",
         response: {
@@ -1377,13 +1403,29 @@ it.each(
     });
     const failure = await processResponsesStream(wire(), message, source, model, {
       requestObservation,
+      signal: controller.signal,
       asyncToolExecution: true,
       projectSnapshotText: projected ? (text) => text : undefined,
     }).catch((error: unknown) => error);
-    expect(String(failure)).toContain("interrupted");
-    failTransportStream({ stream: source, output: message, error: failure });
+    expect(failure).toBeInstanceOf(Error);
+    expect(String(failure)).toMatch(
+      ending === "eof"
+        ? /before a terminal response/
+        : ending === "abort"
+          ? /abort/i
+          : /interrupted/,
+    );
+    failTransportStream({
+      stream: source,
+      output: message,
+      error: failure,
+      signal: controller.signal,
+    });
     const delivered = [];
     for await (const event of stream) {
+      if (event.type === "text_delta") {
+        delivered.push(event.delta);
+      }
       if (event.type === "toolcall_end") {
         delivered.push([event.contentIndex, event.toolCall.arguments]);
       }
@@ -1391,11 +1433,11 @@ it.each(
         delivered.push(event.content);
       }
     }
-    expect(delivered).toEqual(["", [2, { q: "read" }]]);
-    expect((await stream.result()).stopReason).toBe("error");
+    expect(delivered).toEqual(["", ...(live ? ["live"] : []), [2, { q: "read" }]]);
+    expect((await stream.result()).stopReason).toBe(ending === "abort" ? "aborted" : "error");
     expect(await exportedTiming()).toEqual({
       bound: admitted ? 60 : undefined,
-      first: undefined,
+      first: live && !admitted ? 80 : undefined,
       generation: undefined,
     });
   },

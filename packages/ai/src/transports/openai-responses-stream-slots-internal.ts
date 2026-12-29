@@ -428,7 +428,11 @@ export function createResponsesOutputTracker(
     },
     observeDeferredTool(contentIndex: number) {
       const request = options?.requestObservation;
-      if (!request || snapshot?.confirmed) {
+      if (!request) {
+        return;
+      }
+      (request.deferredToolIndices ??= new Set()).add(contentIndex);
+      if (snapshot?.confirmed) {
         return;
       }
       const timestamp = Date.now();
