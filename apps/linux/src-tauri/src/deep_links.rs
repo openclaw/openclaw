@@ -1,6 +1,23 @@
 //! External links carry package identity only, never Gateway or install authority.
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+#[cfg(target_os = "linux")]
+use std::{ffi::OsStr, path::Path};
 use tauri::Url;
+
+#[cfg(target_os = "linux")]
+fn generated_target<'a>(command: &'a Path, binary: &OsStr) -> Option<&'a Path> {
+    // Tauri writes exactly one quoted executable followed by %u. A user
+    // can keep the desktop ID and replace the command with a wrapper.
+    let value = command.to_str()?.strip_prefix('"')?.strip_suffix("\" %u")?;
+    let path = Path::new(value);
+    if !path.is_absolute() || value.contains('"') {
+        return None;
+    }
+    let appimage = path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("AppImage"));
+    (path.file_name() == Some(binary) || appimage).then_some(path)
+}
 
 #[cfg(target_os = "linux")]
 pub(crate) fn register_linux(
@@ -41,7 +58,7 @@ pub(crate) fn register_linux(
         // command drops the URL. A customized launcher must keep its choice.
         let bare_launcher = |info: &AppInfo| {
             info.id().as_deref() == Some(launcher.as_str())
-                && info.commandline().as_deref() == Some(std::path::Path::new(name))
+                && info.commandline().as_deref() == Some(Path::new(name))
         };
         let repair = match current {
             None => default == generated,
@@ -49,15 +66,13 @@ pub(crate) fn register_linux(
                 if default == launcher && !AppInfo::all_for_type(&mime).iter().any(bare_launcher) {
                     return Ok(());
                 }
-                // A previous AppImage may still exist. Refresh only Tauri's
-                // two-argument command, keeping customized launchers intact.
-                let target = app.env().appimage.unwrap_or_else(|| exe.into_os_string());
-                let args = info
-                    .commandline()
-                    .and_then(|line| gtk::glib::shell_parse_argv(line).ok());
+                // The previously selected AppImage may still be executable.
+                let appimage = app.env().appimage;
+                let target = appimage.as_deref().map(Path::new).unwrap_or(&exe);
                 info.name().as_str() == app.package_info().name
-                    && matches!(args.as_deref(), Some([path, url])
-                        if url == "%u" && std::path::Path::new(path).is_absolute() && *path != target)
+                    && info.commandline().is_some_and(|command| {
+                        generated_target(&command, name).is_some_and(|old| old != target)
+                    })
             }
             Some(info) => bare_launcher(&info),
         };
@@ -178,6 +193,28 @@ fn valid_package_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn generated_targets_exclude_custom_commands_under_the_same_desktop_id() {
+        let binary = OsStr::new("openclaw-desktop");
+        for target in ["/opt/openclaw-desktop", "/opt/Previous OpenClaw.AppImage"] {
+            let command = format!("\"{target}\" %u");
+            assert_eq!(
+                generated_target(Path::new(&command), binary),
+                Some(Path::new(target))
+            );
+        }
+        for command in [
+            "/opt/openclaw-wrapper %u",
+            "\"/opt/openclaw-wrapper\" %u",
+            "\"/opt/openclaw-desktop\" --preview %u",
+            "\"/opt/launcher\" \"/opt/OpenClaw.AppImage\" %u",
+            "\"openclaw-desktop\" %u",
+        ] {
+            assert_eq!(generated_target(Path::new(command), binary), None);
+        }
+    }
 
     #[test]
     fn package_links_select_review_not_install_authority() {
