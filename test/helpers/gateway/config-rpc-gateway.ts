@@ -137,6 +137,7 @@ async function startConfigRpcGateway(
       return {
         start: async () => {},
         whenSettled: async () => {},
+        getProfile: () => undefined,
         observePaths: async () => {},
         acceptPaths: async () => {},
         stop: async () => {},

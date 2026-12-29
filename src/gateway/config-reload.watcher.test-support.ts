@@ -22,6 +22,7 @@ export function createWatcherMock() {
       active = true;
     }),
     whenSettled: vi.fn(async () => {}),
+    getProfile: () => undefined,
     observePaths: vi.fn(async (includes: readonly string[]) =>
       reconcile([...accepted, ...includes]),
     ),
