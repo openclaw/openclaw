@@ -153,6 +153,7 @@ export async function runEmbeddedFallbackCandidate(
               run: { ...candidateRun, ...recovery },
             },
             recoveryContextTokenBudget: recovery.contextTokenBudget,
+            attemptedCycles: (turn.recoveryFlushCycles ??= new Set()),
             defaultModel: recovery.model,
             resolvedVerboseLevel: turn.resolvedVerboseLevel,
             sessionEntry: entry,

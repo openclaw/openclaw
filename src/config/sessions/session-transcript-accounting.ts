@@ -122,6 +122,10 @@ export function readSessionTranscriptAccountingFromProjection(
   onStats?: (seed: SessionTranscriptAccountingSeed) => void,
 ): SessionTranscriptAccountingSnapshot {
   const snapshot: SessionTranscriptAccountingSnapshot = {};
+  if (params.includeContextBoundary) {
+    const boundary = readLatestActiveBoundaryMetadata(projection, "context");
+    snapshot.contextBoundary = boundary && (boundary.event_id ?? String(boundary.seq));
+  }
   try {
     if (params.includeByteSize) {
       const stats = readVisibleTranscriptStats(projection);
@@ -130,10 +134,6 @@ export function readSessionTranscriptAccountingFromProjection(
       if (!projection.contextStats && !projection.readColdPayload) {
         onStats?.({ sessionId: projection.resolved.sessionId, version: projection.version, stats });
       }
-    }
-    if (params.includeContextBoundary) {
-      const boundary = readLatestActiveBoundaryMetadata(projection, "context");
-      snapshot.contextBoundary = boundary && (boundary.event_id ?? String(boundary.seq));
     }
     if (params.includeUsage || params.includeTurnTaint) {
       Object.assign(snapshot, readAccountingTail(projection, params));

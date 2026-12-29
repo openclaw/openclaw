@@ -37,7 +37,7 @@ beforeEach(() => {
 });
 afterEach(() => clearMemoryPluginState());
 
-function runAccounting(alreadyFlushed: boolean) {
+function runAccounting(alreadyFlushed: boolean, recoveryContextTokenBudget?: number) {
   const followupRun = createTestFollowupRun();
   const params = {
     followupRun,
@@ -61,12 +61,13 @@ function runAccounting(alreadyFlushed: boolean) {
     ...params,
     cfg: withTestModelContextTokens({ ...params, contextTokens: 100000 }),
     resolvedVerboseLevel: "off",
+    recoveryContextTokenBudget,
   });
 }
 
 it.each([
   { state: "unavailable accounting", alreadyFlushed: false, reads: 2 },
-  { state: "already flushed", alreadyFlushed: true, reads: 1 },
+  { state: "already flushed", alreadyFlushed: true, reads: 2 },
 ])("skips memory flush with $state without retrying history", async ({ alreadyFlushed, reads }) => {
   accounting.mockRejectedValue(new Error("accounting worker unavailable"));
   const result = await runAccounting(alreadyFlushed);
@@ -74,4 +75,13 @@ it.each([
   expect(result).toMatchObject({ outcome: "skipped" });
   expect(flush).not.toHaveBeenCalled();
   expect(runEntry).not.toHaveBeenCalled();
+});
+
+it("does not take a failed history read for an already saved cycle", async () => {
+  accounting
+    .mockReset()
+    .mockRejectedValueOnce(new Error("accounting worker unavailable"))
+    .mockResolvedValue({});
+  await runAccounting(true, 8_192);
+  expect(runEntry).toHaveBeenCalledOnce();
 });

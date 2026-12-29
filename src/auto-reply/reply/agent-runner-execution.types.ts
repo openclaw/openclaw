@@ -126,6 +126,7 @@ export type ReplyAgentTurnContext = {
 export type AgentTurnParams = ReplyAgentTurnContext & {
   goalUsage?: RunEntryGoalUsage;
   resumedCollector?: Pick<SessionEntry, "swarmCollector" | "swarmOutputSchema">;
+  recoveryFlushCycles?: Set<number>;
   implicitChildSettlement?: "turn-end";
   completionSource?: "reply-dispatch";
   replyThreading?: TemplateContext["ReplyThreading"];
