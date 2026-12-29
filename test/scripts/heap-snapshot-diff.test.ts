@@ -1,7 +1,8 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -123,6 +124,242 @@ function run(
     }),
   );
 }
+
+it("counts run tools by property shape and the first shortest strong owner path", () => {
+  const directory = tempDirs.make("run-tool-retention-");
+  const file = path.join(directory, "settled.heapsnapshot");
+  const marker = "synthetic-only Symbol(openclaw.beforeToolCallWrapped)";
+  const ephemeron = "synthetic-only part of key in WeakMap";
+  const tool = (id: number): FixtureNode => [id, "synthetic-only tool", 10, [[0, 11, marker]]];
+  for (const firstOwner of [1, 2]) {
+    const roots: Edges = [
+      ...refs(firstOwner, 3 - firstOwner),
+      [1, 6],
+      [2, 7],
+      [3, 8, ephemeron],
+      [4, 9, ephemeron],
+      [5, 10, ephemeron],
+    ];
+    writeFileSync(
+      file,
+      snapshot([
+        [0, "root", 0, roots],
+        [1, "AsyncContextFrame", 0, refs(3, 4)],
+        [2, "AgentSession", 0, refs(3, 5)],
+        ...Array.from({ length: 8 }, (_, index) => tool(index + 3)),
+        [11, "synthetic-only marker target", 0],
+        [12, "assertCurrent", 0, [], "closure"],
+        [13, "rejectClosedToolExecutionValidation", 0, [], "closure"],
+        [14, "live", 0, properties({ 12: "validate", 11: "toolCallId" })],
+        [15, "closed", 0, properties({ 13: "validate", 11: "toolCallId" })],
+        [16, "attempt", 0, properties({ 1: "runId", 11: "continuation" })],
+        [17, "active", 0, properties({ 12: "onRateLimitWait", 11: "requestId" })],
+        [18, "inactive", 0, properties({ 11: "onRateLimitWait", 12: "requestId" })],
+        [19, "false marker", 0, [[3, 11, marker]]],
+      ]),
+    );
+    const output = execFileSync(
+      process.execPath,
+      ["scripts/perf/run-tool-retention-counts.mjs", file],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PATH: directory },
+      },
+    );
+    expect(output).not.toContain("synthetic-only");
+    const report = JSON.parse(output);
+    expect(report).toMatchObject({
+      nodes: 20,
+      snapshotShallowMiB: 80 / 1048576,
+      wrappedToolObjects: 8,
+      toolMetadataMarkerKeys: 1,
+      validationScopeFrames: 2,
+      liveValidatorStores: 1,
+      closedValidationScopes: 1,
+      attemptsWithContinuation: 1,
+      modelTransportScopes: 2,
+      liveModelTransportCallbacks: 1,
+      strongReachableToolsExcludingEphemerons: 5,
+      toolRetainingAsyncContextFramesOnSelectedPaths: 1,
+      knownTypes: {
+        "object:AsyncContextFrame": 1,
+        "object:AgentSession": 1,
+        "closure:assertCurrent": 1,
+        "closure:rejectClosedToolExecutionValidation": 1,
+      },
+    });
+    const first = firstOwner === 1 ? "AsyncContextFrame" : "AgentSession";
+    const second = firstOwner === 1 ? "AgentSession" : "AsyncContextFrame";
+    expect(report.toolRootPathKnownOwners).toEqual([
+      { owners: [first], tools: 2 },
+      { owners: [], tools: 2 },
+      { owners: [second], tools: 1 },
+    ]);
+  }
+});
+
+it("counts a wrapped tool retained at a sparse V8 array index", () => {
+  const directory = tempDirs.make("run-tool-retention-");
+  const file = "settled.heapsnapshot";
+  const node = resolveTestNodeExecPath();
+  const capture = `
+    if (process.release.name !== "node" || process.versions.bun || !process.versions.v8) {
+      throw new Error("Sparse V8 capture requires Node");
+    }
+    const list = [];
+    list[2 ** 31] = { [Symbol("openclaw.beforeToolCallWrapped")]: {} };
+    globalThis.syntheticSparseRoot = list;
+    require("node:v8").writeHeapSnapshot(process.argv[1]);
+  `;
+  execFileSync(node, ["-e", capture, file], { cwd: directory, env: {} });
+  const saved = JSON.parse(readFileSync(path.join(directory, file), "utf8"));
+  const { edge_fields: fields, edge_types: types } = saved.snapshot.meta;
+  const typeOffset = fields.indexOf("type");
+  const nameOffset = fields.indexOf("name_or_index");
+  const element = types[typeOffset].indexOf("element");
+  expect(
+    saved.edges.some(
+      (value: number, offset: number) =>
+        value === -(2 ** 31) &&
+        offset % fields.length === nameOffset &&
+        saved.edges[offset - nameOffset + typeOffset] === element,
+    ),
+  ).toBe(true);
+  const output = execFileSync(
+    node,
+    ["scripts/perf/run-tool-retention-counts.mjs", path.join(directory, file)],
+    { encoding: "utf8" },
+  );
+  expect(JSON.parse(output)).toMatchObject({
+    wrappedToolObjects: 1,
+    toolMetadataMarkerKeys: 1,
+    strongReachableToolsExcludingEphemerons: 1,
+  });
+});
+
+it("rejects missing or malformed run-tool snapshots without disclosing their contents", () => {
+  const directory = tempDirs.make("run-tool-retention-");
+  const file = path.join(directory, "settled.heapsnapshot");
+  writeFileSync(file, '{"synthetic-only invalid snapshot": "nodes"');
+  for (const args of [[], [file, file], [path.join(directory, "absent")], [file]]) {
+    const result = spawnSync(
+      process.execPath,
+      ["scripts/perf/run-tool-retention-counts.mjs", ...args],
+      { encoding: "utf8" },
+    );
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("FAILED (exit 1)");
+    expect(result.stderr).not.toContain("synthetic-only");
+  }
+});
+
+it("reads owner paths across dense node, edge and string column pages", () => {
+  const directory = tempDirs.make("run-tool-retention-");
+  const file = path.join(directory, "settled.heapsnapshot");
+  const data = JSON.parse(snapshot([[1, "root", 0]]));
+  const owner = 14000;
+  const weakEdges = 22000;
+  data.strings = Array(66000).fill("");
+  const agent = data.strings.push("AgentSession") - 1;
+  const marker = data.strings.push("openclaw.beforeToolCallWrapped") - 1;
+  data.nodes = [0, 0, 1, 0, weakEdges + 1];
+  for (let index = 1; index < owner; index++) {
+    data.nodes.push(1, 0, index + 1, 0, 0);
+  }
+  data.nodes.push(0, agent, owner + 1, 64, 1, 0, 0, owner + 2, 32, 1);
+  data.edges = [];
+  for (let edge = 0; edge < weakEdges; edge++) {
+    data.edges.push(1, 0, 0);
+  }
+  data.edges.push(0, 0, owner * 5, 0, 0, (owner + 1) * 5, 0, marker, 0);
+  data.snapshot.node_count = owner + 2;
+  data.snapshot.edge_count = weakEdges + 3;
+  writeFileSync(file, JSON.stringify(data));
+  const report = JSON.parse(
+    execFileSync(process.execPath, ["scripts/perf/run-tool-retention-counts.mjs", file], {
+      encoding: "utf8",
+    }),
+  );
+  expect(report).toMatchObject({
+    nodes: owner + 2,
+    snapshotShallowMiB: 96 / 1048576,
+    toolMetadataMarkerKeys: 1,
+    strongReachableToolsExcludingEphemerons: 1,
+    toolRootPathKnownOwners: [{ owners: ["AgentSession"], tools: 1 }],
+  });
+});
+
+it("validates the whole saved JSON document across array batches and property order", () => {
+  const directory = tempDirs.make("run-tool-retention-");
+  const file = path.join(directory, "settled.heapsnapshot");
+  const data = JSON.parse(snapshot([[1, "root", 32]]));
+  // The island of escaped punctuation is inside a string at the batch boundary.
+  const padding = 'synthetic-only ], {" \\ 🦞'.repeat(64000);
+  const reordered = JSON.stringify({
+    strings: [...data.strings, padding, "last"],
+    metadata: [{ nested: ["unused", "format"] }],
+    edges: data.edges,
+    nodes: data.nodes,
+    snapshot: data.snapshot,
+  });
+  const analyzeSnapshot = (contents: string | Buffer) => {
+    writeFileSync(file, contents);
+    return spawnSync(process.execPath, ["scripts/perf/run-tool-retention-counts.mjs", file], {
+      encoding: "utf8",
+    });
+  };
+  const valid = analyzeSnapshot(reordered);
+  expect(valid.status).toBe(0);
+  expect(JSON.parse(valid.stdout)).toMatchObject({
+    nodes: 1,
+    snapshotShallowMiB: 32 / 1048576,
+    wrappedToolObjects: 0,
+  });
+  expect(valid.stdout).not.toContain("synthetic-only");
+  const withoutTotals = analyzeSnapshot(
+    JSON.stringify({ ...data, snapshot: { meta: data.snapshot.meta } }),
+  );
+  expect(withoutTotals.status).toBe(0);
+  expect(JSON.parse(withoutTotals.stdout)).toEqual(JSON.parse(valid.stdout));
+  const oneEdge = JSON.parse(
+    snapshot([[1, "synthetic-only root", 32, properties({ 0: "openclaw.beforeToolCallWrapped" })]]),
+  );
+  const ignored = JSON.parse(snapshot([[1, "synthetic-only root", 32, refs(0)]]));
+  for (const invalid of [
+    reordered.slice(0, -1),
+    reordered.replace(',"last"]', ",]"),
+    reordered.replace('"unused","format"', '"unused" "format"'),
+    JSON.stringify({ ...oneEdge, edges: [] }),
+    JSON.stringify({ ...oneEdge, snapshot: { ...oneEdge.snapshot, edge_count: 0 }, edges: [] }),
+    JSON.stringify({ ...oneEdge, nodes: oneEdge.nodes.slice(0, -1) }),
+    JSON.stringify({ ...oneEdge, edges: oneEdge.edges.slice(0, -1) }),
+    JSON.stringify({ ...oneEdge, edges: [0, oneEdge.edges[1], 1] }),
+    JSON.stringify({ ...oneEdge, edges: [0, oneEdge.edges[1], null] }),
+    JSON.stringify({ ...ignored, edges: [0, ignored.edges[1], null] }),
+    JSON.stringify({ ...ignored, edges: [1, ignored.strings.length, 0] }),
+    JSON.stringify({ ...ignored, nodes: [1, 1, 1, 32, 1], edges: [4, null, 0] }),
+    JSON.stringify({ ...oneEdge, edges: [0, oneEdge.edges[1], oneEdge.nodes.length] }),
+    JSON.stringify({ ...oneEdge, edges: [edgeTypes.length, oneEdge.edges[1], 0] }),
+    JSON.stringify({ ...oneEdge, nodes: [nodeTypes.length, 1, 1, 32, 1] }),
+    JSON.stringify({ ...oneEdge, nodes: [0, oneEdge.strings.length, 1, 32, 1] }),
+    JSON.stringify({ ...oneEdge, nodes: [0, 1, 1, null, 1] }),
+    JSON.stringify({ ...oneEdge, nodes: [0, 1, 1, "32", 1] }),
+    JSON.stringify({ ...oneEdge, nodes: [0, 1, 1, 32, 0] }),
+    JSON.stringify({ ...oneEdge, snapshot: { ...oneEdge.snapshot, node_count: 2 } }),
+    JSON.stringify({ ...oneEdge, strings: undefined }),
+    Buffer.concat([
+      Buffer.from('{"invalid":"'),
+      Buffer.from([0xff]),
+      Buffer.from('",' + reordered.slice(1)),
+    ]),
+  ]) {
+    const failed = analyzeSnapshot(invalid);
+    expect(failed.status).toBe(1);
+    expect(failed.stdout).toBe("");
+    expect(failed.stderr).not.toContain("synthetic-only");
+  }
+});
 
 function retained(id: number, name: string, bytes: number, edge?: string) {
   return {

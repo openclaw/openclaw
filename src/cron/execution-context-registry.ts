@@ -26,6 +26,7 @@ export type ScheduledToolTargets = Readonly<{
   boardSessionKey: string;
   assertCurrent: () => void;
   assertOwnerCurrent?: () => void;
+  verifiedJobOwner?: boolean;
   placement?: ScheduledExecutionFacts["placement"];
   execTarget?: ScheduledExecutionFacts["toolPolicy"]["execTarget"];
   sessionReadAgentOnly?: true;
@@ -47,7 +48,9 @@ export function readScheduledToolTargets(
     boardSessionKey: context.resources.boardSessionKey,
     telegramPostingRestrictions: context.telegramPostingRestrictions,
     assertCurrent: context.assertCurrent,
-    ...(ownerRecheck ? { assertOwnerCurrent: ownerRecheck } : {}),
+    ...(ownerRecheck
+      ? { assertOwnerCurrent: ownerRecheck, verifiedJobOwner: context.verifiedJobOwner }
+      : {}),
     ...(context.principal.kind === "ingress" ? {} : { placement: context.placement }),
     ...(execTarget ? { execTarget } : {}),
     ...(sessionReadAgentOnly ? { sessionReadAgentOnly } : {}),

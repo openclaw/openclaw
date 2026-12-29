@@ -5,11 +5,16 @@ import {
   fixtureReceiptClientSource,
   openFixtureReceiptChannel,
 } from "../../../test/helpers/fixture-receipts.js";
-import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { NODE_WORKER_ENVIRONMENT_STOP_COMMAND as STOP_ENVIRONMENT } from "../../infra/node-commands.js";
 import { NodeWorkerWorkspaceRuntime } from "../../node-host/node-worker-workspace.js";
 import { runWithProcessCleanupBudget } from "../../process/supervisor/cleanup-budget.js";
+import { getProcessSupervisor } from "../../process/supervisor/index.js";
 import { parseNodeWorkerEnvironmentStopInput } from "../../worker/node-supervisor-protocol.js";
 import {
   NODE_WORKSPACE_DRAIN_COMMAND as DRAIN_WORKSPACE,
@@ -393,11 +398,20 @@ describe("attached app process lifetime", () => {
   }) => {
     enableTransferCleanup();
     const root = tempDirs.make("retained-workspace-shutdown-");
+    const pending: Promise<unknown>[] = [];
+    // Stop the workspace, then close its receipt channel before joining both operations.
+    // The stack still runs every step and preserves separate shutdown failures.
+    await using cleanup = new AsyncDisposableStack();
+    cleanup.defer(async () => {
+      await Promise.allSettled(pending);
+    });
     const receipts = await openFixtureReceiptChannel();
+    cleanup.defer(() => receipts.close());
     const workspace = new NodeWorkerWorkspaceRuntime({
       root,
       env: { PATH: path.dirname(process.execPath), HOME: root, NODE_DISABLE_COMPILE_CACHE: "1" },
     });
+    cleanup.defer(() => workspace.processes.close());
     const identity = {
       gatewayNamespace: nodeWorkerGatewayNamespace("gateway-device-1"),
       environmentId: record.environmentId,
@@ -415,33 +429,47 @@ describe("attached app process lifetime", () => {
       }
     });
     const manager = createManager();
-    const foreground = workspace.exec({
-      ...identity,
-      nativeProcessOwner: true,
-      argv: [
-        path.basename(process.execPath),
-        "--input-type=module",
-        "-e",
-        `${fixtureReceiptClientSource(receipts.endpoint)}\nsendReceipt(${JSON.stringify(root)}, "ready"); await awaitRelease(${JSON.stringify(root)}, "finish");`,
-      ],
-    });
-    let stopping: Promise<void> | undefined;
-    try {
-      await withinTest(receipts.waitFor(root, "ready"), signal);
-      const first = Promise.race([
-        foreground.then(() => "foreground"),
-        drainReached.promise.then(() => "drain"),
-      ]);
-      stopping = manager.stopAll();
-      expect(await withinTest(first, signal)).toBe("foreground");
-      await withinTest(stopping, signal);
-      expect(await foreground).toMatchObject({ killed: true });
-    } finally {
-      await workspace.processes.close();
-      await foreground.catch(() => undefined);
-      await stopping?.catch(() => undefined);
-      await receipts.close();
+    const script = `${fixtureReceiptClientSource(receipts.endpoint)}\nsendReceipt(${JSON.stringify(root)}, "ready"); await awaitRelease(${JSON.stringify(root)}, "finish");`;
+    let foreground: ReturnType<typeof workspace.exec>;
+    {
+      using spawned = vi.spyOn(getProcessSupervisor(), "spawn");
+      foreground = workspace.exec({
+        ...identity,
+        nativeProcessOwner: true,
+        argv: [path.basename(process.execPath), "--input-type=module", "-e", script],
+      });
+      pending.push(foreground);
+      await withinTest(
+        awaitGateBeforeSettlement(
+          receipts.waitFor(root, "ready"),
+          foreground,
+          "Foreground process exited before sending its receipt",
+        ),
+        signal,
+      );
+      // The child's socket can beat the supervisor's startup acknowledgement. Stopping
+      // during construction exercises startup cancellation instead of retained shutdown.
+      const index = spawned.mock.calls.findIndex(
+        ([input]) => input.mode === "child" && input.argv.includes(script),
+      );
+      const launch = spawned.mock.results[index];
+      if (launch?.type !== "return") {
+        throw new Error("Missing supervised launch for the foreground fixture");
+      }
+      const run = await withinTest(launch.value, signal);
+      expect(run.activity.resultSettled).toBe(false);
     }
+    const first = Promise.race([
+      foreground.then(() => "foreground"),
+      drainReached.promise.then(() => "drain"),
+    ]);
+    const stopping = manager.stopAll();
+    pending.push(stopping);
+    await Promise.all([
+      expect(withinTest(first, signal)).resolves.toBe("foreground"),
+      withinTest(stopping, signal),
+    ]);
+    expect(await foreground).toMatchObject({ killed: true, termination: "signal" });
   });
 
   it("preserves attached app processes through Gateway shutdown and same-epoch reconnect", async () => {

@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import { afterEach, expect, vi } from "vitest";
 import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import {
@@ -8,7 +9,11 @@ import {
 import { addSession, markExited } from "../agents/bash-process-registry.js";
 import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
 import { resetProcessRegistryForTests } from "../agents/bash-process-registry.test-support.js";
-import { createExecRequestOwner } from "../infra/exec-request-context.js";
+import {
+  createExecRequestOwner,
+  holdExecRequestOwners,
+  retainExecRequestProcess,
+} from "../infra/exec-request-context.js";
 import { stateTest } from "../plugin-state/plugin-state-fixtures.test-support.js";
 import {
   ensureCanonicalUserProfileForEmail,
@@ -217,4 +222,266 @@ it("stops nobody else's commands when the profile is merged into another one dur
   expect(removed).toHaveBeenCalledOnce();
   expect(other).not.toHaveBeenCalled();
   expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("merged into another one"));
+});
+
+it("stops a retired claw's running work without a connection, and leaves other work alone", async () => {
+  const running = (id: string, generation?: string) => {
+    const session = createProcessSessionFixture({ id, backgrounded: true });
+    const owner = createExecRequestOwner({
+      initiatingPersonalOperator: createTestOperatorAuthority({
+        profileId: "person",
+        scopes: [],
+        ...(generation
+          ? {
+              openclawIdPrincipal: {
+                kind: "owner" as const,
+                peerKey: `iroh:${"ab".repeat(32)}`,
+                authority: { v: 2 as const, clawId: "claw", generation, grantId: "grant" },
+              },
+            }
+          : {}),
+      }),
+    });
+    Object.assign(session, { accessLossOwners: [owner] });
+    addSession(session);
+    return { session, signal: owner.signal };
+  };
+  const retired = running("from-a-removed-device", "g1");
+  const current = running("after-the-reset", "g2");
+  const local = running("on-this-computer");
+  // SAFETY: a stop with no active reply reads only these members of the Gateway context.
+  const context = {
+    resolveGatewayContext: () => undefined,
+    logGateway: { warn: vi.fn(), info: vi.fn() },
+  } as unknown as GatewayRequestContext;
+  const effects = createOpenClawIdRemovalEffects({
+    clients: () => [],
+    context: () => context,
+    log: { warn: vi.fn() },
+  });
+  finishRestoringServices();
+  const stopping = effects.stopPredecessorWork!({ v: 2, clawId: "claw", generation: "g1" });
+  await vi.waitFor(() => expect(retired.signal.aborted).toBe(true));
+  markExited(retired.session, null, "SIGTERM", "killed");
+  expect((await stopping).status).toBe("stopped");
+  expect(current.signal.aborted).toBe(false);
+  expect(local.signal.aborted).toBe(false);
+});
+
+it.each(["known", "legacy", "unavailable"] as const)(
+  "stops a retired claw's restored work and leaves unknown commands running (%s)",
+  async (source) => {
+    const restored = (id: string, authority?: object) => {
+      const session = createProcessSessionFixture({ id, backgrounded: true });
+      const cancel = vi.fn(async () => markExited(session, null, "SIGTERM", "killed"));
+      // SAFETY: stopping reads only the requester and these durable functions.
+      Object.assign(session, {
+        durable: { cancel, observe: async () => {} },
+        operatorSource: {
+          kind: "gateway",
+          snapshot: {
+            profileId: "person",
+            ...(authority ? { openclawIdPrincipal: { authority } } : {}),
+          },
+        },
+      });
+      addSession(session);
+      return cancel;
+    };
+    const retired = restored("retired", {
+      v: 2,
+      clawId: "claw",
+      generation: "g1",
+      grantId: "grant",
+    });
+    const current = restored("current", {
+      v: 2,
+      clawId: "claw",
+      generation: "g2",
+      grantId: "grant",
+    });
+    const local = restored("local");
+    const unknownCancel = vi.fn();
+    const observed = Promise.withResolvers<void>();
+    if (source !== "known") {
+      const unknown = createProcessSessionFixture({
+        id: "unattributable",
+        backgrounded: true,
+        command: "private-command-marker",
+      });
+      Object.assign(unknown, {
+        unitWithoutRequester: "unattributable-unit",
+        durable: { cancel: unknownCancel, observe: () => observed.promise },
+        ...(source === "unavailable"
+          ? { operatorSource: { kind: "unavailable", reason: "no-source" } }
+          : {}),
+      });
+      addSession(unknown);
+    }
+    // SAFETY: a stop with no active reply reads only these members of the Gateway context.
+    const logGateway = { warn: vi.fn(), info: vi.fn() };
+    const context = {
+      resolveGatewayContext: () => undefined,
+      logGateway,
+    } as unknown as GatewayRequestContext;
+    const effects = createOpenClawIdRemovalEffects({
+      clients: () => [],
+      context: () => context,
+      log: { warn: vi.fn() },
+    });
+    const stopping = effects.stopPredecessorWork!({ v: 2, clawId: "claw", generation: "g1" });
+    finishRestoringServices();
+    expect((await stopping).status).toBe("stopped");
+    expect(retired).toHaveBeenCalledOnce();
+    expect(current).not.toHaveBeenCalled();
+    expect(local).not.toHaveBeenCalled();
+    expect(unknownCancel).not.toHaveBeenCalled();
+    expect(effects.countUnknownCommands!()).toBe(source === "known" ? 0 : 1);
+    observed.resolve();
+    if (source !== "known") {
+      await vi.waitFor(() =>
+        expect(logGateway.warn).toHaveBeenCalledWith(
+          expect.stringContaining("unattributable-unit"),
+        ),
+      );
+    }
+    expect(JSON.stringify(logGateway.warn.mock.calls)).not.toContain("private-command-marker");
+    expect(
+      (await effects.stopPredecessorWork!({ v: 2, clawId: "claw", generation: "g1" })).status,
+    ).toBe("stopped");
+    expect(retired).toHaveBeenCalledOnce();
+    expect(current).not.toHaveBeenCalled();
+    expect(local).not.toHaveBeenCalled();
+    expect(unknownCancel).not.toHaveBeenCalled();
+    await setImmediate();
+    expect(logGateway.warn).toHaveBeenCalledTimes(source === "known" ? 0 : 1);
+
+    const late = restored("late", {
+      v: 2,
+      clawId: "claw",
+      generation: "g1",
+      grantId: "grant",
+    });
+    const lateUnknown = createProcessSessionFixture({ id: "late-unknown", backgrounded: true });
+    Object.assign(lateUnknown, {
+      unitWithoutRequester: "late-unknown-unit",
+      durable: { cancel: unknownCancel, observe: async () => {} },
+    });
+    addSession(lateUnknown);
+    const known = source === "known" ? 0 : 1;
+    for (const _ of [1, 2]) {
+      await effects.stopPredecessorWork!({ v: 2, clawId: "claw", generation: "g1" });
+      await setImmediate();
+      expect(late).toHaveBeenCalledOnce();
+      expect(unknownCancel).not.toHaveBeenCalled();
+      expect(effects.countUnknownCommands!()).toBe(known + 1);
+      expect(logGateway.warn).toHaveBeenCalledTimes(known + 1);
+      expect(logGateway.warn).toHaveBeenLastCalledWith(
+        expect.stringContaining("late-unknown-unit"),
+      );
+    }
+    await effects.stopPredecessorWork!({ v: 2, clawId: "claw", generation: "g3" });
+    await setImmediate();
+    expect(logGateway.warn).toHaveBeenCalledTimes(known + 2);
+  },
+);
+
+it("reports a running command that couldn't be stopped, and stops it on the next try", async () => {
+  const session = createProcessSessionFixture({ id: "refused", backgrounded: true });
+  let refuse = true;
+  const cancel = vi.fn(async () => {
+    session.cleanupUncertain = refuse;
+    if (!refuse) {
+      markExited(session, null, "SIGTERM", "killed");
+    }
+  });
+  const owner = createExecRequestOwner({
+    initiatingPersonalOperator: createTestOperatorAuthority({
+      profileId: "person",
+      scopes: [],
+      openclawIdPrincipal: {
+        kind: "owner",
+        peerKey: `iroh:${"ab".repeat(32)}`,
+        authority: { v: 2, clawId: "claw", generation: "g1", grantId: "grant" },
+      },
+    }),
+  });
+  // SAFETY: stopping reads only the owner and these durable functions.
+  Object.assign(session, {
+    accessLossOwners: [owner],
+    durable: { cancel, observe: async () => {} },
+  });
+  addSession(session);
+  const exit = Promise.withResolvers<void>();
+  retainExecRequestProcess([owner], exit.promise);
+  const withhold = vi.fn(async () => {
+    // Another stop of the same command clears this while it retries.
+    session.cleanupUncertain = false;
+  });
+  const releaseResult = holdExecRequestOwners([owner], withhold);
+  // SAFETY: a stop with no active reply reads only these members of the Gateway context.
+  const context = {
+    resolveGatewayContext: () => undefined,
+    logGateway: { warn: vi.fn(), info: vi.fn() },
+  } as unknown as GatewayRequestContext;
+  const effects = createOpenClawIdRemovalEffects({
+    clients: () => [],
+    context: () => context,
+    log: { warn: vi.fn() },
+  });
+  finishRestoringServices();
+  const stop = () => effects.stopPredecessorWork!({ v: 2, clawId: "claw", generation: "g1" });
+  expect((await stop()).status).toBe("unconfirmed");
+  expect(withhold).toHaveBeenCalledOnce();
+  refuse = false;
+  exit.resolve();
+  expect((await stop()).status).toBe("stopped");
+  releaseResult();
+});
+
+it("doesn't hold up a reset for commands on workers", async () => {
+  const listAsync = vi.fn(async () => {
+    throw new Error("Worker process runner is offline; reconnect it and retry.");
+  });
+  // SAFETY: a stop with no active reply reads only these members of the Gateway context.
+  const context = {
+    resolveGatewayContext: () => undefined,
+    logGateway: { warn: vi.fn(), info: vi.fn() },
+    workerSessionPlacementService: { listAsync, prepareRuntimeRefresh: vi.fn() },
+    workerEnvironmentService: { observeProcesses: vi.fn() },
+  } as unknown as GatewayRequestContext;
+  const effects = createOpenClawIdRemovalEffects({
+    clients: () => [],
+    context: () => context,
+    log: { warn: vi.fn() },
+  });
+  finishRestoringServices();
+  expect(await effects.stopPredecessorWork!({ v: 2, clawId: "claw", generation: "g1" })).toEqual({
+    status: "stopped",
+  });
+});
+
+it.each([
+  ["settles when commands couldn't be restored", false, "stopped"],
+  ["stays unconfirmed when the Gateway closes first", true, "unconfirmed"],
+] as const)("%s", async (_name, closing, status) => {
+  // SAFETY: a stop with no active reply reads only these members of the Gateway context.
+  const context = {
+    resolveGatewayContext: () => undefined,
+    logGateway: { warn: vi.fn(), info: vi.fn() },
+  } as unknown as GatewayRequestContext;
+  const warn = vi.fn();
+  const effects = createOpenClawIdRemovalEffects({
+    clients: () => [],
+    context: () => context,
+    log: { warn },
+  });
+  failRestoringServices(new Error("unreadable"), closing);
+  expect(
+    (await effects.stopPredecessorWork!({ v: 2, clawId: "claw", generation: "g1" })).status,
+  ).toBe(status);
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining("unreadable"));
+  if (!closing) {
+    expect(effects.countUnknownCommands!()).toBeNull();
+  }
 });

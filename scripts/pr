@@ -1353,16 +1353,14 @@ function checkLegacyInstallSpace(directory) {
   }
 }
 
-function dependencyKey(rows, tree, audit) {
+function dependencyKey(rows, tree, audit, readBlob) {
   let identity = tree;
   let reason = audit ? "runtime-mismatch" : "audit-missing";
   if (audit && audit.runtime.platform === process.platform && audit.runtime.arch === process.arch &&
       audit.runtime.modules === process.versions.modules) {
-    const { inputs, presence, hasDist } = projectDependencyInputs(rows, audit);
-    // Changed executable inputs may read new source paths. Keep the original
-    // full-tree contract until their read set (including dependency hooks) is audited.
-    const digest = createHash("sha256").update(inputs.join("\0")).digest("hex");
-    reason = digest !== audit.auditSha256 ? "audit-inputs-changed" : hasDist ? "tracked-dist" : null;
+    const { inputs, presence, hasDist, audited } = projectDependencyInputs(rows, audit, readBlob);
+    const matches = audited ?? createHash("sha256").update(inputs.join("\0")).digest("hex") === audit.auditSha256;
+    reason = !matches ? "audit-inputs-changed" : hasDist ? "tracked-dist" : null;
     if (reason === null) {
       identity = [inputs, presence];
     }
@@ -1447,7 +1445,10 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
   const auditPath = join(dirname(owner), "dependency-inputs.json");
   // Older retained wrappers without a read-set audit keep full-tree isolation.
   const audit = existsSync(auditPath) ? JSON.parse(readFileSync(auditPath, "utf8")) : null;
-  const identity = dependencyKey(sourceRows, tree, audit);
+  const identity = dependencyKey(sourceRows, tree, audit, (oid, maxBuffer) =>
+    execFileSync(gitBinary, ["--no-lazy-fetch", "-C", canonical, "cat-file", "blob", oid], {
+      timeout: 30_000, maxBuffer, stdio: ["ignore", "pipe", "pipe"],
+    }));
   const { key } = identity;
   const cache = dependencyCacheRoot();
   const entry = join(cache, key);
