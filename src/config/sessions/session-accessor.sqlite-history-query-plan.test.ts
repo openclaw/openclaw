@@ -309,6 +309,17 @@ it.each([false, true])(
       expect(observed.plans(dependencies)).toContainEqual(
         expect.stringMatching(/SEARCH facts USING PRIMARY KEY \(session_id=\? AND seq=\?\)/u),
       );
+      const activeSearches = observed
+        .plans(dependencies.filter(({ expandedSQL }) => expandedSQL.startsWith("with ")))
+        .filter(
+          (detail) => typeof detail === "string" && /^SEARCH (?:active|listed) /u.test(detail),
+        );
+      expect(activeSearches).toEqual([
+        expect.stringMatching(
+          /^SEARCH active USING INDEX \S+ \(session_id=\? AND event_seq=\?\)$/u,
+        ),
+        expect.stringMatching(/^SEARCH listed USING COVERING INDEX \S+ \(session_id=\?\)$/u),
+      ]);
     } finally {
       observed.restore();
       await closeOpenClawAgentDatabaseByPathAsync(database.path);
