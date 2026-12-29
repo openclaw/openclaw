@@ -22,40 +22,51 @@ type PublicationRow = Pick<EntryRow, "agentId" | "key" | "storeTarget" | "genera
   entry: Pick<EntryRow["entry"], "sessionId" | "lifecycleRevision">;
 };
 const nodesByRevision = new WeakMap<object, Map<EntryRow["generation"], PublicationNode>>();
-const rowsByProjection = new WeakMap<
-  SessionRowProjection,
-  Map<string, WeakMap<PublicationNode, Row>>
->();
+type PublicationSelection = {
+  sessions: TaskPublicationRead["sessions"];
+  visits: Array<{ node: PublicationNode; duplicate: boolean; included: boolean }>;
+  revision: object;
+};
+type ProjectionPublicationCache = {
+  rows: Map<string, WeakMap<PublicationNode, Row>>;
+  unrestrictedSelections: WeakMap<object, Map<EntryRow["generation"], PublicationSelection>>;
+};
+const rowsByProjection = new WeakMap<SessionRowProjection, ProjectionPublicationCache>();
 
-function publicationRows(projection: SessionRowProjection) {
+function publicationCache(projection: SessionRowProjection) {
   if (!projection.sharingRevision) {
     return undefined;
   }
-  let rows = rowsByProjection.get(projection);
-  if (!rows) {
-    const retained = new Map<string, WeakMap<PublicationNode, Row>>();
+  let cached = rowsByProjection.get(projection);
+  if (!cached) {
+    const retained: ProjectionPublicationCache = {
+      rows: new Map(),
+      unrestrictedSelections: new WeakMap(),
+    };
     projection.onFactsChange((change) => {
       if (change.kind === "reset") {
-        retained.clear();
+        retained.rows.clear();
       } else {
-        retained.delete(change.key);
+        retained.rows.delete(change.key);
       }
+      retained.unrestrictedSelections = new WeakMap();
     });
     projection.onSelectionChange((change) => {
       if (change.kind === "reset") {
-        retained.clear();
+        retained.rows.clear();
+        retained.unrestrictedSelections = new WeakMap();
       }
     });
     rowsByProjection.set(projection, retained);
-    rows = retained;
+    cached = retained;
   }
-  return rows;
+  return cached;
 }
 
 function readPublicationRow(
   projection: SessionRowProjection,
   node: PublicationNode,
-  rows: ReturnType<typeof publicationRows>,
+  rows: ProjectionPublicationCache["rows"] | undefined,
 ) {
   let row = rows?.get(node.query.key)?.get(node);
   if (!row) {
@@ -90,10 +101,17 @@ function selectTaskPublicationSessions(
   projection: SessionRowProjection,
   root: PublicationRow,
   allows: PublicationFilter,
-) {
+): PublicationSelection {
   const revision = projection.readTaskPublicationRevision();
+  const cache = publicationCache(projection);
+  if (allows === undefined && cache) {
+    const cached = cache.unrestrictedSelections.get(revision)?.get(root.generation);
+    if (cached) {
+      return cached;
+    }
+  }
   const nodes = getOrCreateWeakOwnerMap(nodesByRevision, revision);
-  const rows = publicationRows(projection);
+  const rows = cache?.rows;
   const prepare = (row: PublicationRow): PublicationNode => {
     const retained = nodes.get(row.generation);
     if (retained) {
@@ -138,7 +156,16 @@ function selectTaskPublicationSessions(
   sessions.sort(
     (a, b) => a.sessionKey.localeCompare(b.sessionKey) || a.agentId.localeCompare(b.agentId),
   );
-  return { sessions, visits, revision };
+  const result: PublicationSelection = { sessions, visits, revision };
+  if (allows === undefined && cache && revision === projection.readTaskPublicationRevision()) {
+    let byRoot = cache.unrestrictedSelections.get(revision);
+    if (!byRoot) {
+      byRoot = new Map();
+      cache.unrestrictedSelections.set(revision, byRoot);
+    }
+    byRoot.set(root.generation, result);
+  }
+  return result;
 }
 
 export function prepareTaskPublicationSessions(
@@ -155,8 +182,16 @@ export function prepareTaskPublicationSessions(
     assertCurrent: () => {
       const allows = getAllows();
       void projection.state;
-      if (prepared.revision === projection.readTaskPublicationRevision()) {
-        const rows = publicationRows(projection);
+      const revision = projection.readTaskPublicationRevision();
+      const cache = publicationCache(projection);
+      if (prepared.revision === revision) {
+        if (
+          allows === undefined &&
+          cache?.unrestrictedSelections.get(revision)?.get(root.generation) === prepared
+        ) {
+          return;
+        }
+        const rows = cache?.rows;
         const unchanged = prepared.visits.every(({ node, duplicate, included }) => {
           const row = readPublicationRow(projection, node, rows);
           return duplicate || allowsPublicationRow(row, allows) === included;

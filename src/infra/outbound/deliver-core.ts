@@ -9,7 +9,7 @@ import { commitConfirmedVisibleMessage } from "../../sessions/confirmed-visible-
 import { getOrCreatePromise } from "../../shared/lazy-promise.js";
 import { diagnosticErrorCategory } from "../diagnostic-error-metadata.js";
 import {
-  emitInternalDiagnosticEvent as emitDiagnosticEvent,
+  emitInternalDiagnosticEvent,
   type DiagnosticMessageDeliveryKind,
 } from "../diagnostic-events.js";
 import { formatErrorMessage } from "../errors.js";
@@ -370,7 +370,7 @@ export async function deliverOutboundPayloadsCore(
       deliveryKind = kind;
       deliveryStartedAt = Date.now();
       deliveryPending = true;
-      emitDiagnosticEvent({
+      emitInternalDiagnosticEvent({
         type: "message.delivery.started",
         channel,
         deliveryKind,
@@ -388,7 +388,7 @@ export async function deliverOutboundPayloadsCore(
         durationMs: Date.now() - deliveryStartedAt,
         ...(diagnosticSessionKey ? { sessionKey: diagnosticSessionKey } : {}),
       };
-      emitDiagnosticEvent(
+      emitInternalDiagnosticEvent(
         typeof result === "number"
           ? { type: "message.delivery.completed", ...delivery, resultCount: result }
           : {
@@ -660,6 +660,7 @@ async function recordConfirmedTranscript(input: {
       signal: params.abortSignal,
       expectedGeneration: threadChanged ? undefined : params.transcriptExpectedGeneration,
       provenance: params.transcriptProvenance,
+      displayOnly: params.transcriptDisplayOnly,
       assertCurrent: params.assertTranscriptCurrent,
       assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
       stateDir: params.transcriptStateDir,

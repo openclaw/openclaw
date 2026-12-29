@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { buildTalkTtsConfig } from "../gateway/talk/handlers/speech-config.js";
 import type { SpeechProviderPlugin } from "../plugins/types.js";
 import { mockFirstObjectArg } from "../test-utils/mock-call-assertions.js";
 import { createOpenAiCompatibleSpeechProvider } from "./openai-compatible-speech-provider.js";
@@ -89,6 +90,47 @@ describe("createOpenAiCompatibleSpeechProvider", () => {
     providerState.provider = undefined;
     vi.unstubAllEnvs();
   });
+
+  it.each([
+    ["saved", "demo/selected", undefined, undefined, "selected", "selected"],
+    ["TTS pin", "demo/selected", "demo-tts", undefined, "demo-tts", "demo-tts"],
+    ["Talk pin", "demo/selected", "demo-tts", "talk-model", "demo-tts", "talk-model"],
+    ["default", undefined, undefined, undefined, "demo-tts", "demo-tts"],
+    ["unsupported", "demo/transcription", undefined, undefined, "demo-tts", "demo-tts"],
+  ] as const)(
+    "sends the %s model through ordinary TTS and Talk",
+    async (_source, voiceModel, ttsModel, talkModel, expectedTts, expectedTalk) => {
+      const provider = createOpenAiCompatibleSpeechProvider({
+        ...demoOptions,
+        models: ["demo-tts", "selected", "talk-model"],
+      });
+      providerState.provider = provider;
+      mockAudioResponse();
+      const cfg = {
+        agents: { defaults: { voiceModel } },
+        tts: {
+          provider: "demo",
+          providers: { demo: { apiKey: "test-key", model: ttsModel } },
+        },
+        talk: { provider: "demo", providers: { demo: { modelId: talkModel } } },
+      };
+      const talk = buildTalkTtsConfig(cfg);
+      if ("error" in talk) {
+        throw new Error(talk.error);
+      }
+      for (const config of [cfg, talk.cfg]) {
+        await provider.synthesize({
+          ...defaultRequest,
+          cfg: config,
+          providerConfig: getResolvedSpeechProviderConfig(resolveTtsConfig(config), "demo", config),
+        });
+      }
+      expect(postJsonRequestMock.mock.calls.map(([request]) => request.body.model)).toEqual([
+        expectedTts,
+        expectedTalk,
+      ]);
+    },
+  );
 
   it("reports credential availability through the async readiness check", async () => {
     const provider = createOpenAiCompatibleSpeechProvider(demoOptions);

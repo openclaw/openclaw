@@ -87,7 +87,7 @@ export async function prepareDatabaseState(options: {
       lease.run(() =>
         withOpenClawStateStartupMigrationCheckpointDatabase(() => {}, {
           env: process.env,
-          sealOnClose: true,
+          retireOnClose: true,
         }),
       );
     }

@@ -132,6 +132,7 @@ export function transformTransportMessages(
       ) {
         normalizedToolCall = { ...normalizedToolCall };
         delete normalizedToolCall.thoughtSignature;
+        delete normalizedToolCall.thoughtSignatureFormat;
       }
       if (
         (!isSameModel || options?.normalizeSameModelToolCallIds === true) &&

@@ -6,10 +6,10 @@ read_when:
 title: "Migrating from Claude"
 ---
 
-OpenClaw imports local Claude state through the bundled Claude migration provider. The provider previews every item before changing state and redacts secrets in plans and reports. Standalone `openclaw migrate` creates a verified backup; the fresh onboarding path stages the import and publishes it only after verification succeeds.
+Import your instructions, MCP servers, skills, and commands from Claude Code and Claude Desktop. You see a preview first, with secrets hidden, and your Claude files do not change. `openclaw migrate` also makes a verified backup of OpenClaw.
 
 <Note>
-Onboarding imports require a fresh OpenClaw setup. If you already have local OpenClaw state, reset config, credentials, sessions, and the workspace first, or use `openclaw migrate` directly with `--overwrite` after reviewing the plan.
+Onboarding can import only into a fresh OpenClaw setup. If you already use OpenClaw, use `openclaw migrate` instead.
 </Note>
 
 ## Two ways to import
@@ -30,7 +30,7 @@ Onboarding imports require a fresh OpenClaw setup. If you already have local Ope
 
   </Tab>
   <Tab title="CLI">
-    Use `openclaw migrate` for scripted or repeatable runs. See [`openclaw migrate`](/cli/migrate) for the full reference.
+    See [`openclaw migrate`](/cli/migrate) for all options.
 
     ```bash
     openclaw migrate claude --dry-run
@@ -57,14 +57,12 @@ Onboarding imports require a fresh OpenClaw setup. If you already have local Ope
     - Claude skills with a `SKILL.md` file are copied into the OpenClaw workspace skills directory.
     - Claude command Markdown files under `.claude/commands/` or `~/.claude/commands/` are converted into OpenClaw skills with `disable-model-invocation: true`.
 
-    If a discovered skills directory cannot be read, migration stops before importing anything. Fix access to the directory named in the error, then retry.
-
   </Accordion>
 </AccordionGroup>
 
 ## What stays archive-only
 
-The provider copies these into the migration report for manual review, but does **not** load them into live OpenClaw config:
+These are copied to the migration report for you to review. OpenClaw does **not** use them:
 
 - Claude hooks
 - Claude permissions and broad tool allowlists
@@ -75,13 +73,15 @@ The provider copies these into the migration report for manual review, but does 
 - Claude Code caches, plans, and project history directories
 - Claude Desktop extensions and OS-stored credentials
 
-OpenClaw refuses to execute hooks, trust permission allowlists, or decode opaque OAuth and Desktop credential state automatically. Move what you need by hand after reviewing the archive.
+Move what you need by hand.
 
 ## Source selection
 
-Without `--from`, OpenClaw inspects the default Claude Code home at `~/.claude`, the sampled Claude Code `~/.claude.json` state file, and the Claude Desktop MCP config on macOS.
+Without `--from`, OpenClaw reads `~/.claude`, `~/.claude.json`, and the Claude Desktop MCP config on macOS.
 
-When `--from` points at a project root, OpenClaw imports only that project's Claude files, such as `CLAUDE.md`, `.claude/settings.json`, `.claude/commands/`, `.claude/skills/`, and `.mcp.json`. It does not read your global Claude home during a project-root import.
+To import a copied Claude Code home, select its `.claude` directory, for example `--from /backup/home/.claude` or `--import-source /backup/home/.claude` during onboarding. User-scope Claude Code MCP servers are read from the sibling `/backup/home/.claude.json`, not from the current machine's home. If that file is missing, no user-scope Claude Code MCP servers are imported.
+
+If `--from` is a project directory, OpenClaw imports only that project's Claude files, such as `CLAUDE.md`, `.claude/settings.json`, `.claude/commands/`, `.claude/skills/`, and `.mcp.json`.
 
 ## Recommended flow
 
@@ -91,7 +91,7 @@ When `--from` points at a project root, OpenClaw imports only that project's Cla
     openclaw migrate claude --dry-run
     ```
 
-    The plan lists everything that will change, including conflicts, skipped items, and sensitive values redacted from nested MCP `env` or `headers` fields.
+    The plan lists everything that will change, plus conflicts and skipped items.
 
   </Step>
   <Step title="Apply with backup">
@@ -107,8 +107,6 @@ When `--from` points at a project root, OpenClaw imports only that project's Cla
     openclaw doctor
     ```
 
-    [Doctor](/gateway/doctor) checks for config or state issues after the import.
-
   </Step>
   <Step title="Restart and verify">
     ```bash
@@ -116,22 +114,20 @@ When `--from` points at a project root, OpenClaw imports only that project's Cla
     openclaw status
     ```
 
-    Confirm the gateway is healthy and your imported instructions, MCP servers, and skills are loaded.
+    Check that your instructions, MCP servers, and skills are there.
 
   </Step>
 </Steps>
 
 ## Conflict handling
 
-Apply refuses to continue when the plan reports conflicts (a file or config value already exists at the target).
+The import stops if a file or config value already exists in OpenClaw.
 
 <Warning>
 Rerun with `--overwrite` only when replacing the existing target is intentional.
 </Warning>
 
-Before overwriting a skill generated from a Claude command, OpenClaw backs up its whole directory and records the path in the item's `details.backupPath` in `report.json`. That path remains available if the overwrite fails. If the command source cannot be read, migration reports an error without changing the existing skill.
-
-For a fresh OpenClaw install, conflicts are unusual. They typically appear when you re-run the import on a setup that already has user edits.
+When you overwrite a skill that came from a Claude command, OpenClaw saves the old one. Its path is in `details.backupPath` in `report.json`.
 
 ## JSON output for automation
 
@@ -140,30 +136,25 @@ openclaw migrate claude --dry-run --json
 openclaw migrate apply claude --json --yes
 ```
 
-`--yes` is required for `migrate apply` outside an interactive terminal; without it OpenClaw errors instead of applying, so scripts and CI must pass `--yes` explicitly. Preview first with `--dry-run --json`, then apply with `--json --yes` once the plan looks right.
+Without an interactive terminal, `migrate apply` needs `--yes`.
 
 ## Troubleshooting
 
-Source text must be an ordinary file. Optional unreadable settings are skipped;
-instructions and commands that become special files are refused before changing
-destinations or creating backups. Restore an ordinary source file and retry.
-Symlinks to ordinary source files remain supported.
-
 <AccordionGroup>
-  <Accordion title="A Claude configuration file is not valid UTF-8">
-    Migration stops before importing when a Claude JSON source contains invalid UTF-8 bytes. Re-save or re-encode the file named in the error as UTF-8, then retry. The source file and existing OpenClaw config remain unchanged. Valid Unicode, including a literal replacement character (`�`), is preserved.
+  <Accordion title="A Claude file cannot be read">
+    The import stops before it changes anything. Fix the file or folder named in the error: check its permissions, and save JSON files as UTF-8. Then try again.
   </Accordion>
   <Accordion title="Claude state lives outside ~/.claude">
     Pass `--from /actual/path` (CLI) or `--import-source /actual/path` (onboarding).
   </Accordion>
   <Accordion title="Onboarding refuses to import on an existing setup">
-    Onboarding imports require a fresh setup. Either reset state and re-onboard, or use `openclaw migrate apply claude` directly, which supports `--overwrite` and explicit backup control.
+    Use `openclaw migrate apply claude`.
   </Accordion>
   <Accordion title="MCP servers from Claude Desktop did not import">
-    Claude Desktop reads `claude_desktop_config.json` from a platform-specific path. Point `--from` at that file's directory if OpenClaw did not detect it automatically.
+    Pass `--from` with the directory that contains `claude_desktop_config.json`.
   </Accordion>
   <Accordion title="Claude commands became skills with model invocation disabled">
-    By design. Claude commands are user-triggered, so OpenClaw imports them as skills with `disable-model-invocation: true`. Edit each skill's frontmatter if you want the agent to invoke them automatically.
+    Claude commands run only when you ask for them, so the skills do too. To let the agent use a skill by itself, remove `disable-model-invocation: true` from its frontmatter.
   </Accordion>
 </AccordionGroup>
 

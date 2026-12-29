@@ -6,33 +6,25 @@ read_when:
 title: "Web"
 ---
 
-The Gateway serves a small **browser Control UI** (Vite + Lit) from the same port as the Gateway WebSocket:
+The Gateway serves the browser [Control UI](/web/control-ui) from the same port as the Gateway WebSocket. It is on by default.
 
-- default: `http://<host>:18789/`
-- with `gateway.tls.enabled: true`: `https://<host>:18789/`
-- optional prefix: set `gateway.controlUi.basePath` (e.g. `/openclaw`)
+- Default: `http://<host>:18789/`
+- With `gateway.tls.enabled: true`: `https://<host>:18789/`
 
-Capabilities live in [Control UI](/web/control-ui). This page covers bind modes, security, and other web-facing surfaces.
+| Key                          | Default | Effect                                        |
+| ---------------------------- | ------- | --------------------------------------------- |
+| `gateway.controlUi.enabled`  | `true`  | Serve the Control UI.                         |
+| `gateway.controlUi.basePath` | Unset   | Serve it under a prefix, such as `/openclaw`. |
 
-## Config (default-on)
-
-Control UI is **enabled by default** when assets are present (`dist/control-ui`):
-
-```json5
-{
-  gateway: {
-    controlUi: { enabled: true, basePath: "/openclaw" }, // basePath optional
-  },
-}
-```
+This page covers remote access, security, and other web surfaces.
 
 ## Webhooks
 
-When `hooks.enabled=true`, the Gateway also exposes a webhook endpoint on the same HTTP server. See `hooks` in [Gateway configuration reference](/gateway/config-hooks#hooks) for auth and payloads.
+With `hooks.enabled=true`, the Gateway also serves a webhook endpoint. See [Hooks](/gateway/config-hooks#hooks) for auth and payloads.
 
 ## Admin HTTP RPC
 
-`POST /api/v1/admin/rpc` exposes selected Gateway control-plane methods over HTTP. Off by default; registered only when the `admin-http-rpc` plugin is enabled. See [Admin HTTP RPC](/plugins/admin-http-rpc) for the auth model, allowed methods, and comparison with the WebSocket API.
+`POST /api/v1/admin/rpc` exposes selected Gateway methods over HTTP. It is off by default and needs the `admin-http-rpc` plugin. See [Admin HTTP RPC](/plugins/admin-http-rpc).
 
 ## Tailscale access
 
@@ -76,20 +68,20 @@ When `hooks.enabled=true`, the Gateway also exposes a webhook endpoint on the sa
 
 ## Security notes
 
-- Gateway auth is required by default: token, password, trusted-proxy, or Tailscale Serve identity headers when enabled.
-- Non-loopback binds still **require** gateway auth: token/password auth or an identity-aware reverse proxy with `gateway.auth.mode: "trusted-proxy"`.
-- Local onboarding generates a Gateway secret in token mode by default, even on loopback, without asking token versus password. Existing password mode is preserved; `--gateway-auth password` or `--gateway-password <value>` selects it explicitly. Funnel still requires password mode.
-- The UI uses one **Gateway secret** field. The Gateway accepts the secret in either `connect.params.auth.token` or `connect.params.auth.password`; `gateway.auth.mode` selects the configured value. After a successful token-mode connection, the UI remembers the secret in session storage for the current browser tab and Gateway only. Passwords stay in memory and are never persisted.
-- With `gateway.tls.enabled: true`, local dashboard/status helpers render `https://` URLs and `wss://` WebSocket URLs.
-- In identity-bearing modes (Tailscale Serve, `trusted-proxy`), the WebSocket auth check is satisfied from request headers instead of a shared secret.
-- For public non-loopback Control UI deployments, set `gateway.controlUi.allowedOrigins` explicitly (full origins). Private same-origin loads are accepted without it for loopback, RFC1918/link-local, `.local`, `.ts.net`, and Tailscale CGNAT hosts.
-- `gateway.controlUi.dangerouslyAllowHostHeaderOriginFallback: true` enables Host-header origin fallback; this is a dangerous security downgrade.
-- With Serve, Tailscale identity headers satisfy Control UI/WebSocket auth when `gateway.auth.allowTailscale: true` (no token/password required). HTTP API endpoints do not use Tailscale identity headers; they always follow the gateway's normal HTTP auth mode. Set `gateway.auth.allowTailscale: false` to require explicit credentials even over Serve. This tokenless flow assumes the gateway host itself is trusted. See [Tailscale](/gateway/tailscale) and [Security](/gateway/security).
+- Gateway auth is required by default, even on loopback. Onboarding creates a token. Use `--gateway-auth password` or `--gateway-password <value>` for a password instead.
+- Non-loopback binds **require** a token, a password, or an identity-aware reverse proxy with `gateway.auth.mode: "trusted-proxy"`.
+- With Serve and `gateway.auth.allowTailscale: true`, Tailscale identity signs you in to the Control UI without a secret. This assumes that you trust the Gateway host. Set it to `false` to require credentials. HTTP APIs never use Tailscale identity.
+- For public deployments, set `gateway.controlUi.allowedOrigins` to your full origins. Private same-origin loads from loopback, LAN, `.local`, `.ts.net`, and Tailscale addresses need no entry.
+- `gateway.controlUi.dangerouslyAllowHostHeaderOriginFallback: true` is a dangerous security downgrade.
+
+For sign-in methods, see [Dashboard](/web/dashboard#auth-basics-local-vs-remote). See also [Tailscale](/gateway/tailscale) and [Security](/gateway/security).
 
 ## Building the UI
 
-The Gateway serves static files from `dist/control-ui`:
+To build the UI from source, see [Build and develop](/web/control-ui/development).
 
-```bash
-pnpm ui:build
-```
+## Related
+
+- [Control UI](/web/control-ui)
+- [Dashboard](/web/dashboard)
+- [Control UI URLs](/web/urls)

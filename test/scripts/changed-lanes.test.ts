@@ -1159,6 +1159,11 @@ describe("scripts/changed-lanes", () => {
     ]);
   });
 
+  it("treats the update recovery guide as release metadata", () => {
+    const result = detectChangedLanes(["docs/cli/update/repair-and-recovery.md"]);
+    expectLanes(result.lanes, { docs: true, releaseMetadata: true });
+  });
+
   it("passes release metadata base and head refs as options", () => {
     const result = detectChangedLanes(["CHANGELOG.md"]);
     const plan = createChangedCheckPlan(result, { base: "main", head: "feature" });
@@ -1332,7 +1337,11 @@ describe("scripts/changed-lanes", () => {
     ],
     [["src/state/openclaw-agent-schema.sql"], [["sqlite:sessions-schema:check"]]],
     [
-      ["scripts/swift-build-cache-metadata.py"],
+      ["scripts/swift-build-cache-metadata.mjs"],
+      [["test:serial", "test/scripts/swift-build-cache-metadata.test.ts"], ["test:macos:ci"]],
+    ],
+    [
+      ["scripts/lib/swift-build-cache-posix.c"],
       [["test:serial", "test/scripts/swift-build-cache-metadata.test.ts"], ["test:macos:ci"]],
     ],
     [

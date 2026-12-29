@@ -13,12 +13,13 @@ async function refresh() {
   const status = await chrome.runtime.sendMessage({ type: "getStatus" });
   const custodyBlocked = status.retiredCopilotCustodyBlocked === true;
   retiredCustody.classList.toggle("hidden", !custodyBlocked);
+  const connectionError = status.state === "error" && status.hint;
   connectionStatus.textContent = status.paired
     ? custodyBlocked
       ? "Paired; automation paused"
       : status.state === "on"
         ? "Connected"
-        : "Paired; relay unavailable"
+        : connectionError || "Paired; relay unavailable"
     : "Not paired";
   automaticSetup.checked = !status.nativeBootstrap?.disabled && !custodyBlocked;
   bootstrapStatus.textContent = custodyBlocked

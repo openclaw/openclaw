@@ -20,6 +20,8 @@ import {
   createContext,
   createOperatorClient,
 } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
+import { bindSessionRowProjection } from "../../gateway/session-row-projection-access.js";
+import { createSessionRowProjection } from "../../gateway/session-row-projection.js";
 import { createDiagnosticToolExecutionLiveness } from "../../infra/diagnostic-tool-execution-liveness.js";
 import {
   drainSystemEvents,
@@ -48,6 +50,11 @@ import {
 import { createSessionConversationTestRegistry } from "../../test-utils/session-conversation-registry.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { createOpenClawTools } from "../openclaw-tools.js";
+import {
+  createDurableSessionsSendTestRun,
+  setSessionsSendTestActiveRun,
+} from "../openclaw-tools.sessions-steering.test-support.js";
+import { captureRequesterOrigin } from "../requester-origin.js";
 import "../test-helpers/fast-openclaw-tools-sessions.js";
 import {
   readFollowupRequest,
@@ -239,6 +246,77 @@ describe("sessions_send dispatch admission", () => {
     await state.cleanup();
   });
 
+  it.each(["active", "notify"] as const)(
+    "uses the caller's bound Gateway for %s peer delivery outside a request",
+    async (mode) => {
+      const { context, owner, source } = operatorFixture("bound-send");
+      const projection = await createSessionRowProjection({
+        cfg: config,
+        context,
+        modelCatalog: [],
+      });
+      bindSessionRowProjection(context, () => projection);
+      const grant = await operatorCapture.prepareGatewayOperatorRunAuthority({
+        client: owner,
+        context,
+        hasCurrentClientAuthority: source.isCurrent,
+      });
+      const requesterOrigin = captureRequesterOrigin({
+        sessionKey: requesterSessionKey,
+        operatorProfileId: owner.authenticatedUserProfile?.profileId,
+      });
+      if (!grant || !requesterOrigin) {
+        throw new Error("Missing test caller");
+      }
+      const { handle, queueMessage } = createDurableSessionsSendTestRun("active-peer");
+      const close =
+        mode === "active"
+          ? await setSessionsSendTestActiveRun(
+              "target-session",
+              handle,
+              targetSessionKey,
+              requesterSessionKey,
+              config,
+            )
+          : undefined;
+      try {
+        const result = await withGatewayToolCallerIdentity(
+          {
+            agentId: "main",
+            sessionKey: requesterSessionKey,
+            operatorAuthority: grant.authority,
+            requesterOrigin,
+            gatewayContextResolver: () => context,
+          },
+          () =>
+            createTool({ callGateway: mockGateway() }).execute("peer-delivery", {
+              sessionKey: targetSessionKey,
+              message: "Review the updated report",
+              timeoutSeconds: 0,
+              ...(mode === "notify" ? { mode } : {}),
+            }),
+        );
+        if (mode === "notify") {
+          expect(result.details).toMatchObject({ status: "queued", runStarted: false });
+          expect(drainSystemEvents(targetSessionKey)).toEqual([
+            expect.stringContaining("Review the updated report"),
+          ]);
+        } else {
+          expect(result.details).toMatchObject({
+            status: "accepted",
+            targetDisposition: "steered",
+          });
+          expect(queueMessage).toHaveBeenCalledOnce();
+        }
+      } finally {
+        await close?.();
+        grant.release();
+        source.release();
+        projection.dispose();
+      }
+    },
+  );
+
   it("flattens a 280-character description without reformatting the original peer message", async () => {
     const description = "Verification\r\nis\nready.\u2028🦞\u2029" + "x".repeat(254);
     const message = "  Full original receipt.\n\n" + "🦞".repeat(280) + "  ";
@@ -269,6 +347,56 @@ describe("sessions_send dispatch admission", () => {
       description,
     });
     expect(result.details, JSON.stringify(result.details)).toMatchObject({ status: "accepted" });
+  });
+
+  it("allows the global session to notify itself and send without waiting", async () => {
+    const cfg: OpenClawConfig = {
+      ...config,
+      session: { scope: "global" },
+      tools: { sessions: { visibility: "self" } },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    await putSession("global", { sessionId: "global-session", updatedAt: Date.now() });
+    const callGateway = mockAgentGateway(async () => ({ runId }));
+    const tool = createTool({
+      config: cfg,
+      agentId: "main",
+      agentSessionKey: "global",
+      callGateway,
+    });
+    const notice = await execute(tool, "self-notice", { sessionKey: "global", mode: "notify" });
+    expect(notice.details).toMatchObject({ status: "queued", runStarted: false });
+    expect(drainSystemEvents("agent:main:global")).toHaveLength(1);
+    const sent = await execute(tool, "self-send", { sessionKey: "main" });
+    expect(sent.details).toMatchObject({ status: "accepted" });
+    expect(requestParams(callGateway, "agent")).toEqual([
+      expect.objectContaining({ sessionKey: "global" }),
+    ]);
+  });
+
+  it("delivers the started turn's answer to a supplied conversation", async () => {
+    const callGateway = mockAgentGateway(async (request) => {
+      expect(
+        validateAgentParams(request.params),
+        formatValidationErrors(validateAgentParams.errors),
+      ).toBe(true);
+      return { runId };
+    });
+    const replyDestination = { channel: "telegram", to: "group:42", accountId: "ops" };
+    const result = await execute(createTool({ callGateway, replyDestination }), "destination");
+    expect(result.details).toMatchObject({ status: "accepted" });
+    expect(requestParams(callGateway, "agent")).toEqual([
+      expect.objectContaining({
+        ...replyDestination,
+        sessionKey: targetSessionKey,
+        deliver: true,
+        sourceReplyDeliveryMode: "automatic",
+        inputProvenance: expect.objectContaining({
+          kind: "inter_session",
+          sourceSessionKey: requesterSessionKey,
+        }),
+      }),
+    ]);
   });
 
   it("delivers a long message without a description in full", async () => {
@@ -381,6 +509,47 @@ describe("sessions_send dispatch admission", () => {
     expect(consumed).toHaveLength(1);
     expect(consumed[0]).toContain("accepted notice");
     expect(runSessionsSendA2AFlow).not.toHaveBeenCalled();
+  });
+
+  it("delivers a read-only session's notice passively with its origin note", async () => {
+    const callGateway = vi.fn().mockResolvedValue({ key: targetSessionKey, agentId: "main" });
+    const tool = createTool({
+      callGateway,
+      sessionPermissionPolicy: { root: "/workspace", mode: "read-only" },
+    });
+    const { details } = await tool.execute("notify-narrow", {
+      sessionKey: targetSessionKey,
+      message: "build finished",
+      mode: "notify",
+    });
+    expect(details).toMatchObject({ status: "queued", runStarted: false });
+    expect(callGateway.mock.calls.some(([request]) => request.method === "agent")).toBe(false);
+    const [event] = drainSystemEvents(targetSessionKey);
+    expect(event).toContain(
+      `This notice came from session ${requesterSessionKey}, which runs in Read only.`,
+    );
+    expect(event).not.toContain("tools are limited");
+    expect(event).toContain("build finished");
+  });
+
+  it("labels a placed-worker sender by its stored mode when no policy is prepared", async () => {
+    await putSession(requesterSessionKey, {
+      sessionId: "requester-session",
+      updatedAt: Date.now(),
+      permissionMode: "read-only",
+    });
+    const tool = createTool({
+      callGateway: vi.fn().mockResolvedValue({ key: targetSessionKey, agentId: "main" }),
+    });
+    await tool.execute("notify-worker", {
+      sessionKey: targetSessionKey,
+      message: "worker update",
+      mode: "notify",
+    });
+    const [event] = drainSystemEvents(targetSessionKey);
+    expect(event).toContain(
+      `This notice came from session ${requesterSessionKey}, which runs in Read only.`,
+    );
   });
 
   it("tells the notifying caller when the passive queue is full", async () => {
@@ -645,81 +814,148 @@ describe("sessions_send dispatch admission", () => {
     },
   );
 
-  it("preserves the admitted self-send route after a later inbound turn", async () => {
-    const sourceKey = "agent:main:direct:identity-linked-person";
-    const sourceId = "self-session";
-    const originalRoute = { channel: "telegram", accountId: "default", to: "original-recipient" };
-    const laterRoute = { channel: "telegram", accountId: "other", to: "later-recipient" };
-    const entry = { sessionId: sourceId, updatedAt: 1, lifecycleRevision: "original-generation" };
-    const settled = await trackActualReplyFlow();
-    await putSession(sourceKey, {
-      ...entry,
-      delivery: normalizeSessionDeliveryState({ context: originalRoute }),
-    });
-    const callGateway = vi.fn().mockImplementation(async (request: GatewayRequest) => {
-      switch (request.method) {
-        case "sessions.resolve":
-          return { key: sourceKey, agentId: "main" };
-        case "sessions.list":
-          return { sessions: [{ key: sourceKey, agentId: "main", deliveryContext: laterRoute }] };
-        case "agent.wait":
-          return completeRun(request, sourceKey, sourceId);
-        case "agent":
-          await putSession(sourceKey, {
-            ...entry,
-            updatedAt: 2,
-            delivery: normalizeSessionDeliveryState({ context: laterRoute }),
-          });
-          return { runId };
-        case "send":
-          return { messageId: "final-reply" };
-      }
-      return unexpectedRequest(request);
-    });
-    const restoreGateway = interceptGateway(callGateway);
-    try {
-      const tool = createOpenClawTools({
-        agentSessionKey: sourceKey,
-        sessionId: sourceId,
-        agentChannel: originalRoute.channel,
-        agentAccountId: originalRoute.accountId,
-        currentMessagingTarget: originalRoute.to,
-        config,
-        disableMessageTool: true,
-        disablePluginTools: true,
-        wrapBeforeToolCallHook: false,
-      }).find((candidate) => candidate.name === "sessions_send");
-      expect(tool).toBeDefined();
-      const result = await execute(tool!, "self-followup", { sessionKey: sourceKey });
-      expect(result.details).toMatchObject({ status: "accepted", delivery: { status: "pending" } });
-      await settled.promise;
-      expect.soft(requestParams(callGateway, "agent")).toEqual([
-        expect.objectContaining({
-          ...originalRoute,
-          sessionKey: sourceKey,
-          deliver: false,
-          sourceReplyDeliveryMode: "message_tool_only",
-          inputProvenance: expect.objectContaining({
-            kind: "inter_session",
-            sourceSessionKey: sourceKey,
-          }),
-        }),
-      ]);
-      expect
-        .soft(requestParams(callGateway, "send"))
-        .toEqual([expect.objectContaining({ ...originalRoute, message: "Task complete" })]);
-      const [sendParams] = requestParams(callGateway, "send");
-      expect(readInProcessSessionDeliveryGeneration(sendParams)).toEqual({
-        agentId: "main",
-        storePath: expect.any(String),
-        sessionKey: sourceKey,
+  it.each([undefined, false])(
+    "reports no queued follow-up without permission to send to a thread (%s)",
+    async (allowThreadTargets) => {
+      const sessionKey = "agent:main:main:thread:42001:42";
+      await putSession(sessionKey, { sessionId: "self-session", updatedAt: 1 });
+      const callGateway = vi.fn().mockImplementation(async (request: GatewayRequest) => {
+        if (request.method === "sessions.resolve") {
+          return { key: sessionKey, agentId: "main" };
+        }
+        return unexpectedRequest(request);
       });
-      expect(sendParams).toHaveProperty("idempotencyKey", `sessions-send:${runId}`);
-      expect(sendParams).not.toHaveProperty("sessionGeneration");
-    } finally {
-      restoreGateway();
-    }
-  });
+      const tool = createTool({
+        config: {
+          ...config,
+          tools: { ...config.tools, sessions: { ...config.tools.sessions, allowThreadTargets } },
+        },
+        agentSessionKey: sessionKey,
+        agentSessionId: "self-session",
+        requesterOrigin: { channel: "telegram", to: "original-recipient", threadId: 42 },
+        callGateway,
+      });
+      const result = await execute(tool, "refused", { sessionKey, mode: "followup" });
+      expect(result.details).toMatchObject({
+        status: "error",
+        error: expect.stringContaining("Nothing was queued"),
+      });
+      expect(result.details).not.toHaveProperty("targetDisposition");
+      expect(requestParams(callGateway, "agent")).toEqual([]);
+    },
+  );
+
+  it.each([
+    {
+      sourceKey: "agent:main:direct:identity-linked-person",
+      mode: "followup",
+      threadId: undefined,
+    },
+    { sourceKey: "agent:main:main:thread:42001:42", mode: "followup", threadId: 42 },
+    { sourceKey: "agent:main:telegram:group:-100123:topic:42", mode: undefined, threadId: 42 },
+  ])(
+    "keeps the admitted route for a self-send to $sourceKey",
+    async ({ sourceKey, mode, threadId }) => {
+      const sourceId = "self-session";
+      const currentConfig =
+        threadId === undefined
+          ? config
+          : {
+              ...config,
+              tools: {
+                ...config.tools,
+                sessions: { ...config.tools.sessions, allowThreadTargets: true },
+              },
+            };
+      setRuntimeConfigSnapshot(currentConfig);
+      const originalRoute = {
+        channel: "telegram",
+        accountId: "default",
+        to: "original-recipient",
+        ...(threadId ? { threadId: String(threadId) } : {}),
+      };
+      const laterRoute = {
+        channel: "telegram",
+        accountId: "other",
+        to: "later-recipient",
+        threadId: "43",
+      };
+      const entry = { sessionId: sourceId, updatedAt: 1, lifecycleRevision: "original-generation" };
+      const settled = await trackActualReplyFlow();
+      await putSession(sourceKey, {
+        ...entry,
+        delivery: normalizeSessionDeliveryState({ context: originalRoute }),
+      });
+      const callGateway = vi.fn().mockImplementation(async (request: GatewayRequest) => {
+        switch (request.method) {
+          case "sessions.resolve":
+            return { key: sourceKey, agentId: "main" };
+          case "sessions.list":
+            return { sessions: [{ key: sourceKey, agentId: "main", deliveryContext: laterRoute }] };
+          case "agent.wait":
+            return completeRun(request, sourceKey, sourceId);
+          case "agent":
+            await putSession(sourceKey, {
+              ...entry,
+              updatedAt: 2,
+              delivery: normalizeSessionDeliveryState({ context: laterRoute }),
+            });
+            return { runId };
+          case "send":
+            return { messageId: "final-reply" };
+        }
+        return unexpectedRequest(request);
+      });
+      const restoreGateway = interceptGateway(callGateway);
+      try {
+        const tool = createOpenClawTools({
+          agentSessionKey: sourceKey,
+          sessionId: sourceId,
+          agentChannel: originalRoute.channel,
+          agentAccountId: originalRoute.accountId,
+          agentThreadId: threadId,
+          currentMessagingTarget: originalRoute.to,
+          config: currentConfig,
+          disableMessageTool: true,
+          disablePluginTools: true,
+          wrapBeforeToolCallHook: false,
+        }).find((candidate) => candidate.name === "sessions_send");
+        expect(tool).toBeDefined();
+        const result = await execute(tool!, "self-followup", { sessionKey: sourceKey, mode });
+        expect(result.details).toMatchObject({
+          status: "accepted",
+          targetDisposition: "queued",
+          delivery: { status: "pending" },
+        });
+        await settled.promise;
+        expect.soft(requestParams(callGateway, "agent")).toEqual([
+          expect.objectContaining({
+            ...originalRoute,
+            sessionKey: sourceKey,
+            deliver: false,
+            sourceReplyDeliveryMode: "message_tool_only",
+            inputProvenance: expect.objectContaining({
+              kind: "inter_session",
+              sourceSessionKey: sourceKey,
+            }),
+          }),
+        ]);
+        expect
+          .soft(requestParams(callGateway, "send"))
+          .toEqual([expect.objectContaining({ ...originalRoute, message: "Task complete" })]);
+        const [sendParams] = requestParams(callGateway, "send");
+        expect(readInProcessSessionDeliveryGeneration(sendParams)).toEqual({
+          agentId: "main",
+          storePath: expect.any(String),
+          sessionKey: sourceKey,
+        });
+        expect(sendParams).toHaveProperty("idempotencyKey", `sessions-send:${runId}`);
+        expect(sendParams).not.toHaveProperty("sessionGeneration");
+      } finally {
+        restoreGateway();
+      }
+    },
+  );
 
   it("preserves the accepted receipt when the caller is revoked during dispatch", async () => {
     const controller = new AbortController();

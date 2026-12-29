@@ -1,15 +1,19 @@
 import { parseClawHubPluginSpec } from "../infra/clawhub-spec.js";
 import {
   isExactSemverVersion,
+  isPrereleaseSemverVersion,
   parseRegistryNpmSpec,
   resolveOpenClawReleaseCohortVersion,
   type NpmSpecResolution,
   type ParsedRegistryNpmSpec,
 } from "../infra/npm-registry-spec.js";
 import { selectNpmChannelVersion, type UpdateChannel } from "../infra/update-channels.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { CLAWHUB_INSTALL_ERROR_CODE, isUnavailableClawHubTarget } from "./clawhub-error-codes.js";
 import { isUnavailableNpmTarget, PLUGIN_INSTALL_ERROR_CODE } from "./install-types.js";
 import type { PluginPackageInstall } from "./package-manifest.types.js";
+
+const log = createSubsystemLogger("plugins");
 
 export type PluginInstallSource = {
   source: "npm" | "clawhub";
@@ -84,7 +88,7 @@ type ClawHubChannelInstallSpecs = {
   installSpec: string;
   recordSpec: string;
   fallbackSpec?: string;
-  fallbackLabel?: string;
+  channelSelectedTag?: "beta";
   minimumStableVersion?: string;
 };
 
@@ -220,6 +224,23 @@ export async function resolveNpmInstallSpecsForUpdateChannel(
   if (!selected.version || !selected.metadata) {
     return { installSpec: `${target.name}@latest`, recordSpec: params.spec };
   }
+  const compatible =
+    selector === "beta"
+      ? null
+      : await resolveNewestCompatibleBetaChannelVersion({
+          packageName: target.name,
+          selected: selected.metadata,
+          coreVersion: params.coreVersion,
+          timeoutMs: params.timeoutMs,
+        });
+  if (compatible?.version) {
+    return {
+      installSpec: `${target.name}@${compatible.version}`,
+      recordSpec: params.spec,
+      npmResolution: compatible,
+      channelTag: isPrereleaseSemverVersion(compatible.version) ? "beta" : "latest",
+    };
+  }
   return {
     installSpec: `${target.name}@${selected.version}`,
     recordSpec: params.spec,
@@ -227,6 +248,52 @@ export async function resolveNpmInstallSpecsForUpdateChannel(
     channelTag: selected.tag,
     ...(selected === latest && beta.version ? { channelReason: "tag-behind-latest" } : {}),
   };
+}
+
+async function resolveNewestCompatibleBetaChannelVersion(params: {
+  packageName: string;
+  selected: NpmSpecResolution;
+  coreVersion?: string;
+  timeoutMs?: number;
+}): Promise<NpmSpecResolution | null> {
+  const hostVersion = params.coreVersion?.trim();
+  if (!hostVersion || !params.selected.version) {
+    return null;
+  }
+  const [
+    {
+      canResolveAroundCompatibilityError,
+      findNewestCompatibleNpmResolution,
+      resolvePrereleaseChannel,
+    },
+    { validateOpenClawPackageInstallCompatibility },
+  ] = await Promise.all([import("./install-npm-metadata.js"), import("./package-compat.js")]);
+  const validate = (resolution: NpmSpecResolution) =>
+    validateOpenClawPackageInstallCompatibility({
+      currentHostVersion: hostVersion,
+      pluginId: params.packageName,
+      packageMetadata: resolution.packageOpenClaw,
+    });
+  const selectedError = validate(params.selected);
+  if (!selectedError || !canResolveAroundCompatibilityError(selectedError)) {
+    return null;
+  }
+  return await findNewestCompatibleNpmResolution({
+    packageName: params.packageName,
+    belowVersion: params.selected.version,
+    isCandidate: (version) =>
+      !isPrereleaseSemverVersion(version) || resolvePrereleaseChannel(version) === "beta",
+    isCompatible: (resolution) => !validate(resolution),
+    timeoutMs: params.timeoutMs,
+    onInspectFailure: (spec, error, category) => {
+      if (category === "metadata-env") {
+        throw new NpmChannelResolutionError(`Could not resolve ${spec}: ${error}`);
+      }
+    },
+    onListFailure: () => {
+      throw new NpmChannelResolutionError(`Could not list ${params.packageName} versions.`);
+    },
+  });
 }
 
 export async function resolveClawHubInstallSpecsForUpdateChannel(params: {
@@ -265,7 +332,7 @@ export async function resolveClawHubInstallSpecsForUpdateChannel(params: {
       ...(npmSpec &&
       params.updateChannel === "stable" &&
       (params.preferCoreVersion || params.followStableChannel)
-        ? { fallbackSpec: params.spec, fallbackLabel: installSpec }
+        ? { fallbackSpec: params.spec }
         : {}),
     };
   }
@@ -298,7 +365,7 @@ export async function resolveClawHubInstallSpecsForUpdateChannel(params: {
     installSpec: betaSpec,
     recordSpec: params.spec,
     fallbackSpec: params.spec,
-    fallbackLabel: betaSpec,
+    channelSelectedTag: "beta",
   };
 }
 
@@ -307,15 +374,12 @@ export async function installWithChannelFallback<T>(params: {
   fallbackSpec?: string;
   install: (spec: string) => Promise<T>;
   isRetryable: (result: T) => boolean;
-  onFallback: (message: string) => void | Promise<void>;
 }): Promise<T> {
   const result = await params.install(params.installSpec);
   const { fallbackSpec } = params;
   if (!fallbackSpec || fallbackSpec === params.installSpec || !params.isRetryable(result)) {
     return result;
   }
-  await params.onFallback(
-    `No ${params.installSpec} release is published; installing ${fallbackSpec} instead.`,
-  );
+  log.debug(`No ${params.installSpec} release is published; trying ${fallbackSpec} instead.`);
   return await params.install(fallbackSpec);
 }

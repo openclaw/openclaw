@@ -1,16 +1,13 @@
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent-runner/run-orchestrator.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import * as embeddedAgent from "../../agents/embedded-agent.js";
+import { waitForGate } from "../../agents/entered-gate.test-support.js";
 import { createTestConfigSnapshot } from "../../commands/test-runtime-config-helpers.js";
 import * as configModule from "../../config/config.js";
 import {
@@ -283,12 +280,10 @@ describe("system-agent nested inference through real Gateway admission", () => {
         throw new Error("gateway handler did not start");
       }
       try {
-        const observation = await withinTest(
-          awaitGateBeforeSettlement(
-            conversation.observed.promise,
-            handler,
-            "fixture did not reach the real runner admission boundary",
-          ),
+        const observation = await waitForGate(
+          conversation.observed.promise,
+          handler,
+          "fixture did not reach the real runner admission boundary",
           signal,
         );
         await new Promise<void>((resolve) => {

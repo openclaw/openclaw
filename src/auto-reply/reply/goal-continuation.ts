@@ -2,22 +2,38 @@ import { hasCompletionMessageSessionSpawn } from "../../agents/accepted-session-
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import { getRegisteredAgentHarness } from "../../agents/harness/registry.js";
-import { accountSessionGoalUsage } from "../../config/sessions/goals-transitions.js";
+import {
+  accountSessionGoalUsage,
+  isSessionGoalBudgetLimited,
+} from "../../config/sessions/goals-transitions.js";
 import { matchesSessionGeneration } from "../../config/sessions/session-delivery-generation.types.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntryCohortReader } from "../../config/sessions/session-entry-read-runtime.types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
+import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
 import { registerAgentEventLifecycleRotationHandler } from "../../infra/agent-events.js";
+import { SessionAccessRefusedError } from "../../infra/operator-authority-error.js";
 import { getInProcessGatewayRequestContext } from "../../plugins/runtime/gateway-request-scope.js";
+import { runWithGatewayIndependentRootWorkAdmission } from "../../process/gateway-work-admission.js";
 import { chatRef } from "../../sessions/chat-ref.js";
+import {
+  GOAL_CONTINUATION_SOURCE_TOOL,
+  isProgressCardRefreshInputProvenance,
+} from "../../sessions/input-provenance.js";
 import { shouldWake } from "../../sessions/owed.js";
 import { hasSessionControllerQueuedTurn } from "../../sessions/session-controller.context.js";
-import type { SessionControllerInput } from "../../sessions/session-controller.contracts.js";
+import {
+  isProgressCardRefreshOnlyClaim,
+  isWaitingForegroundDirectTurn,
+  type ReplyTakeover,
+  type SessionControllerInput,
+} from "../../sessions/session-controller.contracts.js";
 import {
   runAfterReplyOperationClear,
   type ReplyOperation,
 } from "../../sessions/session-controller.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
+import { registerListener } from "../../shared/listeners.js";
 import { transferCommandOwnerAuthorityToSuccessor } from "../command-owner-authority.js";
 import { SILENT_REPLY_TOKEN } from "../tokens.js";
 import type { GoalContinuation, PlanFollowup } from "./goal-continuation.types.js";
@@ -37,18 +53,27 @@ type TurnSource = {
   expectedSession: Pick<SessionEntry, "sessionId" | "lifecycleRevision">;
   sessionKey: string;
   storePath: string;
+  physicalStorePath?: string;
   reader?: SessionEntryCohortReader;
   queueKey: string;
   settings: QueueSettings;
   operation: ReplyOperation;
   runFollowup: (run: FollowupRun) => Promise<void>;
 };
-type SettledTurnSource = TurnSource & { result: EmbeddedAgentRunResult; sourceRunId: string };
+type GoalTurn = TurnSource & { sourceRunId: string };
+type SettledTurnSource = GoalTurn & {
+  result: EmbeddedAgentRunResult;
+  admittedGoalId?: string;
+};
 type SettledCommand = { runId: string; result: EmbeddedAgentRunResult; succeeded: boolean };
+type GoalCommand = { sessionKey: string; runId?: string; input?: SessionControllerInput };
 type ParkedGoal = {
-  turn: TurnSource;
+  turn: GoalTurn;
+  queuedInputs?: WeakSet<SessionControllerInput>;
   goalId: string;
   holds: DisposableStack;
+  drop: () => void;
+  onTakeover: (event: ReplyTakeover) => void;
   settled: Map<string, SettledCommand>;
 };
 
@@ -56,15 +81,17 @@ const { goalStarters, parkedGoals, commandInputs, resultRuns } = resolveGlobalSi
   Symbol.for("openclaw.goalContinuation"),
   () => ({
     goalStarters: new Map<string, AdmittedRunOperatorAuthority>(),
-    parkedGoals: new Map<string, ParkedGoal>(),
+    parkedGoals: new Map<string, Set<ParkedGoal>>(),
     commandInputs: new WeakSet<SessionControllerInput>(),
-    resultRuns: new Set<string>(),
+    resultRuns: new Map<string, Set<GoalCommand>>(),
   }),
 );
 
 registerAgentEventLifecycleRotationHandler("goal-continuation", () => {
-  for (const parked of parkedGoals.values()) {
-    parked.holds.dispose();
+  for (const goals of parkedGoals.values()) {
+    for (const parked of goals) {
+      parked.holds.dispose();
+    }
   }
   parkedGoals.clear();
   goalStarters.clear();
@@ -216,13 +243,36 @@ function isSourceCurrent(params: TurnSource): boolean {
   );
 }
 
-async function hasPendingWork(params: TurnSource): Promise<boolean> {
+export function hasQueuedGoalTurn(
+  decision: "complete" | "continue",
+  storePath: string,
+  identities: Iterable<string | undefined>,
+  agentId?: string,
+  collect?: (input: SessionControllerInput) => void,
+): boolean {
+  return hasSessionControllerQueuedTurn(
+    storePath,
+    identities,
+    agentId,
+    (input) =>
+      isWaitingForegroundDirectTurn(input) ||
+      commandInputs.has(input) ||
+      (decision === "complete" && input.resolvingControl === "serialized"),
+    collect,
+  );
+}
+
+async function hasPendingWork(
+  params: TurnSource,
+  onQueued?: (input: SessionControllerInput) => void,
+): Promise<boolean> {
   const queued = () =>
-    hasSessionControllerQueuedTurn(
+    hasQueuedGoalTurn(
+      "continue",
       params.storePath,
       [params.sessionKey, params.expectedSession.sessionId],
       params.base.run.agentId,
-      (input) => commandInputs.has(input),
+      onQueued,
     );
   if (queued()) {
     return true;
@@ -245,7 +295,7 @@ async function hasPendingWork(params: TurnSource): Promise<boolean> {
 }
 
 function enqueueTranscriptSuccessor(
-  params: SettledTurnSource,
+  params: GoalTurn,
   successor: Pick<
     FollowupRun,
     "goalContinuation" | "planFollowup" | "summaryLine" | "messageId"
@@ -296,6 +346,7 @@ function enqueueTranscriptSuccessor(
     strandedReplyRetry: undefined,
     stalledTurnRecovery: undefined,
   };
+  const goalId = successor.goalContinuation?.goalId;
   const enqueued = enqueueFollowupRun(
     params.queueKey,
     nudge,
@@ -303,7 +354,16 @@ function enqueueTranscriptSuccessor(
     "message-id",
     params.runFollowup,
     false,
-    { storePath: params.storePath },
+    {
+      storePath: params.storePath,
+      onGoalDisplaced: goalId
+        ? (inputs) => {
+            if (isSourceCurrent(params) && !isFollowupRunAborted(nudge)) {
+              parkGoal(params, goalId, inputs, nudge);
+            }
+          }
+        : undefined,
+    },
   );
   if (enqueued) {
     runAfterReplyOperationClear(params.operation, () => {
@@ -312,18 +372,27 @@ function enqueueTranscriptSuccessor(
       }
     });
     if (drain) {
-      scheduleFollowupDrain(params.queueKey, params.runFollowup);
+      scheduleFollowupDrain(
+        params.queueKey,
+        params.runFollowup,
+        nudge.controllerInput?.mailbox.owner,
+      );
     }
   }
   return enqueued;
 }
 
-function parkGoal(params: TurnSource, goalId: string): void {
-  const source = params.base.queuedFollowupReplyDisposition;
+function parkGoal(
+  params: GoalTurn,
+  goalId: string,
+  queuedInputs?: SessionControllerInput[],
+  deliverySource = params.base,
+): void {
+  const source = deliverySource.queuedFollowupReplyDisposition;
   if (source?.kind === "drop") {
     return;
   }
-  const holds = new DisposableStack();
+  using holds = new DisposableStack();
   const retainAuthority = params.base.operatorAuthority?.retain;
   if (retainAuthority) {
     holds.defer(retainAuthority());
@@ -340,30 +409,241 @@ function parkGoal(params: TurnSource, goalId: string): void {
         ? { kind: "deliver", deliver: source.deliver.createSourceRetry?.() ?? source.deliver }
         : source,
   };
-  dropParkedGoal(params.sessionKey);
+  dropParkedGoal(params.sessionKey, turnOwner(params));
   const parked: ParkedGoal = {
-    turn: { ...params, base, reader: undefined },
+    turn: { ...params, base, physicalStorePath: physicalStore(params), reader: undefined },
     goalId,
-    holds,
+    holds: holds.move(),
+    drop: () => dropIfCurrent(parked),
+    onTakeover: (direct) => {
+      if (direct && "replaced" in direct) {
+        if (parked.queuedInputs?.has(direct.replaced)) {
+          watchQueuedInputs(parked, [direct.replacement]);
+        }
+        return;
+      }
+      if (
+        !direct ||
+        direct.some(
+          (input) =>
+            !commandInputs.has(input) &&
+            (input.protocolRunId
+              ? !hasCommandRun(parked, input.protocolRunId)
+              : input.sourceAdapter?.projectSessionActive !== false),
+        )
+      ) {
+        dropIfCurrent(parked);
+      }
+    },
     settled: new Map(),
   };
-  parkedGoals.set(params.sessionKey, parked);
+  const goals = parkedGoals.get(params.sessionKey) ?? new Set<ParkedGoal>();
+  goals.add(parked);
+  parkedGoals.set(params.sessionKey, goals);
+  watchQueuedInputs(parked, queuedInputs);
   const stopped = resolveFollowupAbortSignal(params.base);
   const signal = stopped
     ? AbortSignal.any([stopped, params.operation.abortSignal])
     : params.operation.abortSignal;
-  const onStop = () => {
-    if (parkedGoals.get(params.sessionKey) === parked) {
-      dropParkedGoal(params.sessionKey);
-    }
-  };
+  const onStop = parked.drop;
   signal.addEventListener("abort", onStop, { once: true });
-  holds.defer(() => signal.removeEventListener("abort", onStop));
+  parked.holds.defer(() => signal.removeEventListener("abort", onStop));
 }
 
-export function dropParkedGoal(sessionKey: string): void {
-  parkedGoals.get(sessionKey)?.holds.dispose();
-  parkedGoals.delete(sessionKey);
+type GoalOwner = { agentId?: string; storePath?: string; physicalStorePath?: string };
+
+function physicalStore(turn: TurnSource) {
+  return (
+    turn.physicalStorePath ??
+    turn.reader?.database.path ??
+    turn.base.controllerInput?.target?.physicalStorePath
+  );
+}
+
+function turnOwner(turn: TurnSource): GoalOwner {
+  return { agentId: turn.base.run.agentId, storePath: physicalStore(turn) ?? turn.storePath };
+}
+
+function matchesOwner({ turn }: ParkedGoal, owner: GoalOwner) {
+  if (owner.agentId && owner.agentId !== turn.base.run.agentId) {
+    return false;
+  }
+  if (owner.physicalStorePath && turn.physicalStorePath) {
+    return owner.physicalStorePath === turn.physicalStorePath;
+  }
+  return (
+    !owner.storePath ||
+    owner.storePath === turn.storePath ||
+    owner.storePath === turn.physicalStorePath ||
+    owner.physicalStorePath === turn.storePath
+  );
+}
+
+function commandRunKey(sessionKey: string, runId: string) {
+  return JSON.stringify([sessionKey, runId]);
+}
+
+function hasCommandRun(parked: ParkedGoal, runId: string, owner?: GoalOwner) {
+  const commands = resultRuns.get(commandRunKey(parked.turn.sessionKey, runId));
+  if (!commands) {
+    return false;
+  }
+  for (const command of commands) {
+    const target = command.input?.target;
+    const physical = target?.physicalStorePath;
+    if (
+      target &&
+      !matchesOwner(parked, {
+        agentId: target.agentId,
+        storePath: target.storeScope,
+        physicalStorePath: physical,
+      })
+    ) {
+      continue;
+    }
+    if (
+      !owner ||
+      matchesOwner(parked, owner) ||
+      (physical &&
+        owner.storePath === target.storeScope &&
+        matchesOwner(parked, { agentId: owner.agentId, storePath: physical }))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function findParkedGoal(
+  sessionKey: string,
+  accept: (goal: ParkedGoal) => boolean,
+): ParkedGoal | undefined {
+  const goals = parkedGoals.get(sessionKey);
+  if (!goals) {
+    return undefined;
+  }
+  let match: ParkedGoal | undefined;
+  for (const goal of goals) {
+    if (!accept(goal)) {
+      continue;
+    }
+    if (match) {
+      return undefined;
+    }
+    match = goal;
+  }
+  return match;
+}
+
+function isParked(parked: ParkedGoal) {
+  return parkedGoals.get(parked.turn.sessionKey)?.has(parked) === true;
+}
+
+function unpark(parked: ParkedGoal) {
+  const key = parked.turn.sessionKey;
+  const goals = parkedGoals.get(key);
+  if (!goals?.delete(parked)) {
+    return false;
+  }
+  if (!goals.size) {
+    parkedGoals.delete(key);
+  }
+  return true;
+}
+
+function dropIfCurrent(parked: ParkedGoal): void {
+  if (unpark(parked)) {
+    parked.holds.dispose();
+  }
+}
+
+function watchQueuedInputs(parked: ParkedGoal, inputs: SessionControllerInput[] | undefined) {
+  if (!inputs?.length || !isParked(parked)) {
+    return;
+  }
+  const { drop } = parked;
+  if (!parked.queuedInputs) {
+    parked.queuedInputs = new WeakSet();
+    void parked.turn.base.controllerInput?.settlement.promise.catch(drop);
+  }
+  for (const input of inputs) {
+    if (parked.queuedInputs.has(input)) {
+      continue;
+    }
+    parked.queuedInputs.add(input);
+    const mailbox = input.mailbox;
+    const listeners = (mailbox.replyTakeovers ??= new Set());
+    if (!listeners.has(parked.onTakeover)) {
+      const unsubscribe = registerListener(listeners, parked.onTakeover);
+      parked.holds.defer(() => {
+        unsubscribe();
+        if (!listeners.size && !mailbox.entries.length && !mailbox.claim) {
+          mailbox.wake();
+        }
+      });
+    }
+    input.claim?.pendingReplyTakeovers?.add(parked.onTakeover);
+    if (!input.progressCardRefresh) {
+      void input.settlement.promise.catch(drop);
+      continue;
+    }
+    const settled = () => {
+      const claim = input.claim;
+      if (!claim || !isProgressCardRefreshOnlyClaim(claim)) {
+        if (input.custody.failure !== undefined) {
+          drop();
+        }
+        return;
+      }
+      if (claim.operation?.result?.kind === "aborted") {
+        drop();
+        return;
+      }
+      if (claim.inputs.find((source) => parked.queuedInputs?.has(source)) !== input) {
+        return;
+      }
+      void claim.settlement.promise.then(
+        () => recheck(),
+        (error: unknown) => {
+          if (
+            claim.failedBeforeExecution &&
+            error instanceof AggregateError &&
+            error.errors.length > 0 &&
+            error.errors.every(
+              (failure) =>
+                failure instanceof OperatorRefusalError ||
+                failure instanceof SessionAccessRefusedError,
+            )
+          ) {
+            recheck();
+          } else {
+            drop();
+          }
+        },
+      );
+      function recheck() {
+        const result = claim?.operation?.result;
+        if (
+          (result?.kind === "completed" ||
+            (result?.kind === "failed" && result.code === "run_failed") ||
+            claim?.failedBeforeExecution) &&
+          !claim?.inputs.some((source) => source.abortSignal.aborted) &&
+          isParked(parked)
+        ) {
+          void runWithGatewayIndependentRootWorkAdmission(
+            () => recheckParkedGoal(parked),
+            "goal:refresh-settled",
+            parked.turn.operation.abortSignal,
+          ).catch(drop);
+        }
+      }
+    };
+    void input.settlement.promise.then(settled, settled);
+  }
+}
+
+export function dropParkedGoal(sessionKey: string, owner?: GoalOwner): void {
+  findParkedGoal(sessionKey, (goal) => !owner || matchesOwner(goal, owner))?.drop();
 }
 
 async function maybeContinueGoal(
@@ -371,7 +651,8 @@ async function maybeContinueGoal(
   drain = false,
   parkedGoalId?: string,
 ): Promise<boolean> {
-  const { base, result } = params;
+  const { result, ...turn } = params;
+  const { base } = turn;
   if (
     !hasIndependentGoalSource(base) ||
     !endedNormally(result) ||
@@ -380,18 +661,50 @@ async function maybeContinueGoal(
   ) {
     return false;
   }
+  return continueGoal(turn, { ready: endedWithNothingPending(result), drain, parkedGoalId });
+}
+
+async function continueGoal(
+  params: GoalTurn,
+  options: { ready: boolean; drain: boolean; parkedGoalId?: string; withdrawal?: ParkedGoal },
+): Promise<boolean> {
+  const { drain, parkedGoalId, withdrawal } = options;
+  const { base } = params;
   const entry = await readSessionEntryReadOnlyInWorker(
     { storePath: params.storePath, sessionKey: params.sessionKey },
     undefined,
     params.reader,
   );
   const goal = entry?.goal;
-  if (!goal || (parkedGoalId && goal.id !== parkedGoalId) || !isSourceCurrent(params)) {
+  if (
+    !goal ||
+    (parkedGoalId && goal.id !== parkedGoalId) ||
+    !isSourceCurrent(params) ||
+    (withdrawal &&
+      !matchesSessionGeneration({ ...params.expectedSession, exact: "transcript" }, entry))
+  ) {
+    if (withdrawal) {
+      dropIfCurrent(withdrawal);
+    }
     return false;
   }
-  if (!endedWithNothingPending(result) || (await hasPendingWork(params))) {
-    if (isSourceCurrent(params)) {
-      parkGoal(params, goal.id);
+  let queuedInputs: SessionControllerInput[] | undefined;
+  const rememberQueue = (input: SessionControllerInput) => {
+    if (
+      input.progressCardRefresh ||
+      isWaitingForegroundDirectTurn(input) ||
+      ((!input.claim?.operation || input.claim.pendingReplyTakeovers) &&
+        !commandInputs.has(input) &&
+        input.taskTurnKind !== "direct")
+    ) {
+      (queuedInputs ??= []).push(input);
+    }
+  };
+  if (!options.ready || (await hasPendingWork(params, rememberQueue))) {
+    if (withdrawal) {
+      watchQueuedInputs(withdrawal, queuedInputs);
+    } else if (isSourceCurrent(params)) {
+      parkGoal(params, goal.id, queuedInputs);
     }
     return false;
   }
@@ -404,16 +717,21 @@ async function maybeContinueGoal(
           requiresWorker: Boolean(base.run.config?.cloudWorkers?.requiredProfile),
         })
       : undefined;
-  if (codexPlacement === "worker" && !base.operatorAuthority) {
-    return false;
-  }
   const continuation: GoalContinuation = {
     ...params.expectedSession,
     goalId: goal.id,
     ...(codexPlacement === "worker" ? { workerGoal: true as const } : {}),
     ...(codexPlacement === "local" ? { localCodexGoal: true as const } : {}),
   };
-  if (!isGoalContinuationCurrent(continuation, entry) || !isSourceCurrent(params)) {
+  if (withdrawal && !unpark(withdrawal)) {
+    return false;
+  }
+  using _ = withdrawal?.holds;
+  if (
+    (codexPlacement === "worker" && !base.operatorAuthority) ||
+    !isGoalContinuationCurrent(continuation, entry) ||
+    !isSourceCurrent(params)
+  ) {
     return false;
   }
   return enqueueTranscriptSuccessor(
@@ -421,7 +739,7 @@ async function maybeContinueGoal(
     {
       prompt:
         "Advance the active goal; keep it active until fully achieved. Use the current goal context, and verify the entire objective before marking it complete. If no work remains or nothing can advance, call update_goal instead of ending the turn without action.",
-      sourceTool: "session_goal_continue",
+      sourceTool: GOAL_CONTINUATION_SOURCE_TOOL,
       goalContinuation: continuation,
       planFollowup: undefined,
       summaryLine: "goal-continuation",
@@ -432,10 +750,12 @@ async function maybeContinueGoal(
 }
 
 export function recordGoalCommandSettlement(
-  params: SettledCommand & { sessionKey?: string },
+  params: SettledCommand & GoalOwner & { sessionKey?: string },
 ): void {
-  const parked = params.sessionKey ? parkedGoals.get(params.sessionKey) : undefined;
-  if (!parked || !resultRuns.has(JSON.stringify([params.sessionKey, params.runId]))) {
+  const parked = params.sessionKey
+    ? findParkedGoal(params.sessionKey, (goal) => hasCommandRun(goal, params.runId, params))
+    : undefined;
+  if (!parked) {
     return;
   }
   parked.settled.set(params.runId, {
@@ -446,12 +766,14 @@ export function recordGoalCommandSettlement(
 }
 
 export async function deliverGoalCommandResult<T>(
-  command: { sessionKey: string; runId?: string; input?: SessionControllerInput },
+  command: GoalCommand,
   deliver: () => Promise<T>,
 ): Promise<T> {
-  const run = command.runId && JSON.stringify([command.sessionKey, command.runId]);
-  if (run) {
-    resultRuns.add(run);
+  const key = command.runId && commandRunKey(command.sessionKey, command.runId);
+  if (key) {
+    const commands = resultRuns.get(key) ?? new Set<GoalCommand>();
+    commands.add(command);
+    resultRuns.set(key, commands);
   }
   if (command.input) {
     commandInputs.add(command.input);
@@ -459,8 +781,11 @@ export async function deliverGoalCommandResult<T>(
   try {
     return await deliver();
   } finally {
-    if (run) {
-      resultRuns.delete(run);
+    if (key) {
+      const commands = resultRuns.get(key);
+      if (commands?.delete(command) && !commands.size) {
+        resultRuns.delete(key);
+      }
     }
     if (command.input) {
       commandInputs.delete(command.input);
@@ -468,12 +793,53 @@ export async function deliverGoalCommandResult<T>(
   }
 }
 
+export async function resumeGoalAfterWithdrawal(
+  sessionKey: string,
+  input: SessionControllerInput,
+): Promise<void> {
+  await input.settlement.promise;
+  const parked = findParkedGoal(sessionKey, (goal) => goal.queuedInputs?.has(input) === true);
+  if (!input.custody.rpcAccepted || !parked) {
+    return;
+  }
+  await recheckParkedGoal(parked);
+}
+
+async function recheckParkedGoal(parked: ParkedGoal): Promise<void> {
+  const { turn } = parked;
+  await turn.base.controllerInput?.settlement.promise;
+  if (!isParked(parked)) {
+    return;
+  }
+  if (turn.operation.result?.kind !== "completed" || !isSourceCurrent(turn)) {
+    dropIfCurrent(parked);
+    return;
+  }
+  try {
+    await continueGoal(turn, {
+      ready: true,
+      drain: true,
+      parkedGoalId: parked.goalId,
+      withdrawal: parked,
+    });
+  } catch (error) {
+    dropIfCurrent(parked);
+    throw error;
+  }
+}
+
 export async function resumeParkedGoal(
   sessionKey: string,
   runIds: string | readonly string[],
+  owner?: GoalOwner,
 ): Promise<void> {
-  const parked = parkedGoals.get(sessionKey);
   const candidates = new Set(typeof runIds === "string" ? [runIds] : runIds);
+  const parked = findParkedGoal(
+    sessionKey,
+    (goal) =>
+      (!owner || matchesOwner(goal, owner)) &&
+      [...goal.settled.keys()].some((runId) => candidates.has(runId)),
+  );
   const settled =
     parked && [...parked.settled.values()].findLast((result) => candidates.has(result.runId));
   if (!parked || !settled) {
@@ -485,7 +851,7 @@ export async function resumeParkedGoal(
   if (!settled.succeeded || !endedNormally(settled.result)) {
     return;
   }
-  parkedGoals.delete(sessionKey);
+  unpark(parked);
   try {
     await maybeContinueGoal(
       { ...parked.turn, result: settled.result, sourceRunId: settled.runId },
@@ -534,13 +900,15 @@ async function enqueuePlanFollowup(params: SettledTurnSource): Promise<boolean> 
     undefined,
     params.reader,
   );
+  const goal = entry?.goal;
   const followup: PlanFollowup = {
     sessionId: params.expectedSession.sessionId,
     lifecycleRevision: params.expectedSession.lifecycleRevision,
   };
   if (
     !isSourceCurrent(params) ||
-    entry?.goal?.status === "active" ||
+    goal?.status === "active" ||
+    (goal !== undefined && goal.id === params.admittedGoalId && isSessionGoalBudgetLimited(goal)) ||
     !isPlanFollowupCurrent(followup, entry)
   ) {
     return false;
@@ -562,6 +930,9 @@ async function enqueuePlanFollowup(params: SettledTurnSource): Promise<boolean> 
 export function enqueueTurnSuccessor(
   params: SettledTurnSource & { goalActive: boolean },
 ): Promise<boolean> {
-  dropParkedGoal(params.sessionKey);
+  if (isProgressCardRefreshInputProvenance(params.base.run.inputProvenance)) {
+    return Promise.resolve(false);
+  }
+  dropParkedGoal(params.sessionKey, turnOwner(params));
   return params.goalActive ? maybeContinueGoal(params) : enqueuePlanFollowup(params);
 }

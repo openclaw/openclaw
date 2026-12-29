@@ -145,10 +145,12 @@ export function warmReloadProbe(
     notices: string[];
     avatars: string[];
   }> = [];
-  const imageFact = (image: HTMLImageElement) => [
+  const imageSource = (image: HTMLImageElement) =>
     image.getAttribute("src")?.startsWith("blob:")
       ? image.getAttribute("src")
-      : image.getAttribute("src")?.split("?", 1)[0],
+      : image.getAttribute("src")?.split("?", 1)[0];
+  const imageFact = (image: HTMLImageElement) => [
+    imageSource(image),
     image.complete && image.naturalWidth > 0,
     image.naturalWidth,
     image.naturalHeight,
@@ -649,7 +651,7 @@ export function warmReloadProbe(
             JSON.stringify([
               frame.className,
               frame.getAttribute("style"),
-              [...frame.querySelectorAll("img")].map(imageFact),
+              [...frame.querySelectorAll("img")].map(imageSource),
             ]),
           ),
           notices: [...thread.querySelectorAll<HTMLElement>(factSelectors.canonicalNotices!)].map(
@@ -701,7 +703,9 @@ export function warmReloadProbe(
                       element.className,
                       element.getAttribute("style"),
                       element.getAttribute("aria-description"),
-                      [...element.querySelectorAll("img")].map(imageFact),
+                      [...element.querySelectorAll("img")].map((image) =>
+                        part === "images" ? imageSource(image) : imageFact(image),
+                      ),
                     ]
                   : []),
               ]),

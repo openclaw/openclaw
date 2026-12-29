@@ -14,6 +14,12 @@ import {
 const runGuidedOnboarding = (...[opts, ...rest]: Parameters<typeof runGuidedOnboardingImpl>) =>
   runGuidedOnboardingImpl({ agentName: "main", ...opts }, ...rest);
 
+const welcomeRpc = vi.hoisted(() => vi.fn());
+vi.mock("../gateway/call.js", async (importActual) => ({
+  ...(await importActual<typeof import("../gateway/call.js")>()),
+  callGatewayCli: welcomeRpc,
+}));
+
 const restoreTerminalState = vi.hoisted(() => vi.fn());
 const promptAuthChoiceGrouped = vi.hoisted(() => vi.fn());
 const ensureAuthProfileStore = vi.hoisted(() =>
@@ -316,6 +322,7 @@ export function setupGuidedCustodianTestSuite() {
     withConfigMutationExclusive
       .mockReset()
       .mockImplementation(async (effect) => await effect(localOnboarding.persisted.config ?? {}));
+    welcomeRpc.mockReset().mockResolvedValue({ sessionKey: null });
     restoreTerminalState.mockClear();
     canOfferGatewayService.mockReset().mockResolvedValue(true);
     promptAuthChoiceGrouped
@@ -365,5 +372,6 @@ export function setupGuidedCustodianTestSuite() {
     setupApplyResult,
     setupDeps,
     withConfigMutationExclusive,
+    welcomeRpc,
   };
 }

@@ -33,7 +33,7 @@ export function stageChatSelectionComment(
   return true;
 }
 
-export function formatChatSelectionAnnotation(annotation: ChatSelectionAnnotation): string {
+function formatChatSelectionAnnotation(annotation: ChatSelectionAnnotation): string {
   return [
     `Selected text:\n${annotation.text}`,
     ...(annotation.comment.trim() ? [`User comment:\n${annotation.comment}`] : []),
@@ -49,7 +49,7 @@ export function formatChatSelectionAnnotation(annotation: ChatSelectionAnnotatio
 
 export function createChatSelectionAttachment(
   annotation: ChatSelectionAnnotation,
-  options: Pick<ChatAttachmentControlsProps, "attachmentLimits" | "selectionContextOnly">,
+  options: Pick<ChatAttachmentControlsProps, "attachmentLimits">,
   stagedBytes: number,
 ): ChatAttachment | null {
   const attachment = {
@@ -58,9 +58,6 @@ export function createChatSelectionAttachment(
     fileName: "selection-comment.txt",
     selectionAnnotation: { ...annotation },
   };
-  if (options.selectionContextOnly) {
-    return attachment;
-  }
   const text = formatChatSelectionAnnotation(annotation);
   const file = new File([text], attachment.fileName, { type: attachment.mimeType });
   if (admitAttachmentFiles([file], options.attachmentLimits, stagedBytes).length === 0) {

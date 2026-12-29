@@ -16,8 +16,11 @@ import { formatCliCommand } from "../command-format.js";
 import { isJsonOutputModeActive } from "../json-output-mode.js";
 import { createGatewayRestartDeadline } from "./restart-health-deadline.js";
 
+type StartupReadAction = "start" | "repair" | "status";
+
 type StartupReadOptions = {
   json?: boolean;
+  serviceEnv?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
   remainingMs?: () => number | undefined;
 };
@@ -28,7 +31,7 @@ type StartupMaintenance = InstanceType<
 
 function isStartupMaintenance(
   error: unknown,
-  action: "start" | "repair",
+  action: StartupReadAction,
 ): error is StartupMaintenance {
   return (
     error instanceof StateDatabaseOfflineMaintenanceError ||
@@ -86,7 +89,7 @@ function inspectStartupHolder(
 
 export async function readServiceStartupState<T>(
   read: () => T | Promise<T>,
-  action: "start" | "repair",
+  action: StartupReadAction,
   snapshotOf?: (value: T) => ConfigFileSnapshot,
   options?: StartupReadOptions,
 ): Promise<T> {
@@ -143,7 +146,7 @@ export async function waitForServiceRepairState(): Promise<void> {
 
 async function waitForServiceStartupMaintenance<T extends object>(
   held: StartupMaintenance,
-  action: "start" | "repair",
+  action: StartupReadAction,
   retryRead?: () => Promise<T>,
   options?: StartupReadOptions,
 ): Promise<T | undefined> {
@@ -152,7 +155,7 @@ async function waitForServiceStartupMaintenance<T extends object>(
   }
   const ordinaryStart = resolveGatewayStartupTiming();
   const timing =
-    action === "start"
+    action !== "repair"
       ? ordinaryStart
       : resolveGatewayStartupTiming(process.platform, {
           migrationLeaseMs: (await import("../../infra/startup-migration-checkpoint.js"))
@@ -189,7 +192,7 @@ async function waitForServiceStartupMaintenance<T extends object>(
   try {
     const { resolveGatewayService } = await import("../../daemon/service.js");
     const runtime = await deadline.run(() =>
-      resolveGatewayService().readRuntime(process.env, {
+      resolveGatewayService().readRuntime(options?.serviceEnv ?? process.env, {
         timeoutMs: Math.min(ordinaryStart.deadlineMs, deadline.remainingMs()),
       }),
     );
@@ -211,7 +214,7 @@ async function waitForServiceStartupMaintenance<T extends object>(
         try {
           assertStateDatabaseAccessAllowed(held.databasePath);
         } catch (error) {
-          if (action === "start" || !(error instanceof StateDatabaseAdmissionPendingError)) {
+          if (action !== "repair" || !(error instanceof StateDatabaseAdmissionPendingError)) {
             throw error;
           }
         }

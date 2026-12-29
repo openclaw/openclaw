@@ -30,6 +30,7 @@ export type ResolvedCliBackend = Pick<
   | "prepareExecution"
   | "resolveExecutionArgs"
   | "encodeInput"
+  | "openInputSession"
   | "validateExecution"
   | "resolveModelId"
   | "parseJsonlEvent"
@@ -302,6 +303,7 @@ export function resolveCliBackendConfig(
     prepareExecution: backend.prepareExecution,
     resolveExecutionArgs: backend.resolveExecutionArgs,
     encodeInput: backend.encodeInput,
+    openInputSession: backend.openInputSession,
     validateExecution: backend.validateExecution,
     resolveModelId: backend.resolveModelId,
     parseJsonlEvent: backend.parseJsonlEvent,

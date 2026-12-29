@@ -48,7 +48,7 @@ export type SessionRowBadgesParams = {
   workspaceConflictCount?: number;
 };
 
-export type SessionRowBadge = {
+type SessionRowBadge = {
   label: string;
   icon:
     | "incognito"

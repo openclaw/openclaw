@@ -52,6 +52,7 @@ type RequesterScopedHarnessMcpTools = {
 
 type StaticHarnessMcpTools = {
   tools: AnyAgentTool[];
+  interactiveToolNames?: ReadonlySet<string>;
   diagnosticNotice?: string;
   dispose: () => Promise<void>;
 };
@@ -72,6 +73,7 @@ function applyConfiguredMcpApproval(
     fullPermission: boolean;
     projectedMcpServers?: CodexMcpServersConfig;
     requestApproval?: (params: InteractiveConfiguredMcpApprovalRequest) => Promise<void>;
+    interactiveToolNames?: Set<string>;
     onOmitted?: (message: string) => void;
   },
 ): AnyAgentTool[] {
@@ -104,6 +106,7 @@ function applyConfiguredMcpApproval(
       );
       return [];
     }
+    options.interactiveToolNames?.add(tool.name);
     const meta = getPluginToolMeta(tool)!;
     const execute = tool.execute;
     const guarded = {
@@ -300,7 +303,9 @@ export async function materializeStaticMcpToolsForHarnessRunCore(
     const projectedApproval = params.projectedMcpServers
       ? { projectedMcpServers: params.projectedMcpServers }
       : {};
+    const interactiveToolNames = new Set<string>();
     const allowed = applyConfiguredMcpApproval(policyTools, {
+      interactiveToolNames,
       fullPermission,
       ...projectedApproval,
       ...(params.requestInteractiveCodexApproval
@@ -338,6 +343,7 @@ export async function materializeStaticMcpToolsForHarnessRunCore(
         : undefined;
     return {
       tools: allowed,
+      ...(interactiveToolNames.size ? { interactiveToolNames } : {}),
       ...(diagnosticNotice ? { diagnosticNotice } : {}),
       dispose: liveRuntime.dispose,
     };

@@ -1,6 +1,10 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
 import { createMemo, onSettled } from "solid-js";
-import { titleForRoute, type NavigationRouteId } from "../app-navigation.ts";
+import {
+  DEFAULT_SETTINGS_ROUTE,
+  titleForRoute,
+  type NavigationRouteId,
+} from "../app-navigation.ts";
 import type { ApplicationNavigationOptions } from "../app/context.ts";
 import type { NativeGatewaysSnapshot } from "../app/native-gateways.runtime.ts";
 import { nativeGatewaysCapability } from "../app/native-gateways.runtime.ts";
@@ -472,7 +476,7 @@ export function renderSidebarIdentityMenu(params: SidebarIdentityMenuParams): So
             params.onNavigate("profile", { hash: "#settings-profile-identity" });
             break;
           case `${COMMAND_VALUE_PREFIX}settings`:
-            params.onNavigate("appearance");
+            params.onNavigate(DEFAULT_SETTINGS_ROUTE);
             break;
           case `${COMMAND_VALUE_PREFIX}updates`:
             params.onNavigate("updates");

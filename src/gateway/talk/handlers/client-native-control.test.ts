@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
+import { setImmediate as nextEventLoopTurn, setTimeout as delay } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../../../test/helpers/promise.js";
 import { getActiveNativeAttempt } from "../../../agents/embedded-agent-runner/run-state.js";
@@ -294,6 +294,7 @@ describe("native Talk through the public OpenAI plugin registration", () => {
     "controls a real native consultation without client control (%s, %s, %s)",
     async (control, eventOrder, settlement) => {
       const model = buildMockOpenAiResponsesProvider("https://native-model.example.invalid/v1");
+      const consultation = createDeferredCore<{ completion: Promise<unknown> }>();
       const requested = createDeferredCore();
       const runnerFinished = createDeferredCore<{ error?: unknown }>();
       const settledBeforeReadiness = runnerFinished.promise.then(({ error }) => {
@@ -465,7 +466,10 @@ describe("native Talk through the public OpenAI plugin registration", () => {
             if (eventOrder === "delegation-first") {
               socket.serverEvent(transcript);
             }
-            await settleNativeBackend(finishModel.resolve);
+            const { completion } = await consultation.promise;
+            finishModel.resolve();
+            await Promise.allSettled([completion]);
+            await nextEventLoopTurn();
             if (control !== "cancel") {
               await vi.waitFor(
                 () =>
@@ -516,6 +520,7 @@ describe("native Talk through the public OpenAI plugin registration", () => {
           }
         },
         {
+          onConsult: (completion) => consultation.resolve({ completion }),
           configure: (config) => {
             config.agents!.defaults = {
               model: { primary: model.modelRef },

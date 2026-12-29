@@ -22,10 +22,10 @@ const probe: SessionUpstreamProbe = {
   ownRecentUserTexts: [],
 };
 
-function readActivity(filePath = "/unreadable/thread.jsonl") {
+function readActivity() {
   return readSessionCatalogJsonlActivity({
     probe,
-    filePath,
+    filePath: "/unreadable/thread.jsonl",
     offset: 0,
     classifyLine: () => undefined,
   });

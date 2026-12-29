@@ -18,7 +18,7 @@ scenario:
     - A subsequent text-only turn in the same session delivers one text reply without another synthesis.
   docsRefs:
     - docs/tools/tts.md
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
   codeRefs:
     - test/e2e/qa-lab/runtime/media-talk-gateway.ts
     - src/agents/embedded-agent-runner/run/attempt-tool-run-context.ts

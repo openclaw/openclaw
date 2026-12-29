@@ -67,6 +67,7 @@ export type NormalizedTurnInput = {
 
 export type SenderFacts = {
   id?: string;
+  aliases?: string[];
   name?: string;
   username?: string;
   tag?: string;

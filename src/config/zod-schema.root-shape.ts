@@ -280,6 +280,7 @@ export const OpenClawSchemaShape = {
   ui: z
     .strictObject({
       seamColor: HexColorSchema.optional(),
+      tui: z.strictObject({ screenReader: z.boolean().optional() }).optional(),
       prefs: z
         .strictObject({
           theme: z
@@ -419,6 +420,7 @@ export const OpenClawSchemaShape = {
       enabled: z.boolean().optional(),
       defaultTools: z.array(z.string().trim().min(1)).optional(),
       skipMissedJobs: z.boolean().optional(),
+      labelResults: z.boolean().optional(),
       triggers: z
         .strictObject({
           enabled: z.boolean().optional(),

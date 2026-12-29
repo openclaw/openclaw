@@ -400,9 +400,6 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
 
   private async handleItemStarted(params: JsonObject): Promise<void> {
     const item = readItem(params.item);
-    await this.settlement.project("media_projection", () =>
-      this.generatedMediaProjection.recordItemIdentity(item),
-    );
     if (this.projectionClosed) {
       return;
     }
@@ -703,6 +700,9 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
       return;
     }
     const type = readString(item, "type");
+    if (type === "message" && item.role === "assistant" && this.isCompacting()) {
+      return;
+    }
     const phase =
       type && Object.hasOwn(RAW_TOOL_ITEM_PHASE, type) ? RAW_TOOL_ITEM_PHASE[type] : undefined;
     const itemId = readString(item, "call_id");

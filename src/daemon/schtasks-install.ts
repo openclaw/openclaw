@@ -61,6 +61,7 @@ import { probeScheduledTaskExists } from "./schtasks-state-probe.js";
 import { buildScheduledTaskXml, writeTaskXmlTempFile } from "./schtasks-xml.js";
 import { preserveServicePolicyXml } from "./service-policy-xml.js";
 import { resolveTaskUser } from "./service-process-env.js";
+import { removeReconcileBackups } from "./service-stage.js";
 import type {
   GatewayServiceEnv,
   GatewayServiceInstallArgs,
@@ -307,9 +308,10 @@ export async function installScheduledTask(
     const { stdout, definitionTransaction } = args;
     const { scriptPath, taskLaunchPath, taskDescription: description } = staged;
     const registration = restoreTask;
-    const takeoverRuntime = startupRuntime
-      ? await resolveControllableFallbackRuntime(fallbackEnv, installedCommand)
-      : null;
+    const takeoverRuntime =
+      startupRuntime && installedCommand
+        ? await resolveControllableFallbackRuntime(fallbackEnv, installedCommand)
+        : startupRuntime;
     const activation = await (async (): Promise<ScheduledTaskActivation | "startup-fallback"> => {
       const taskDescription = description ?? "OpenClaw Gateway";
       const taskName = resolveTaskName(activationEnv);
@@ -602,6 +604,7 @@ export async function uninstallScheduledTask({
     }
     stdout.write(`Task script not found at ${scriptPath}\n`);
   }
+  await removeReconcileBackups(scriptPath);
 }
 
 async function assertReplacementPortAvailable(params: {

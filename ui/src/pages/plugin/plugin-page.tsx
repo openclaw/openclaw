@@ -169,7 +169,7 @@ function PluginPageContent(props: PluginPageProps, host: HTMLElement) {
       </Match>
       <Match when={view().mode === "insecure"}>
         <section class="card lazy-view-state" role="status">
-          <div class="card-title">{t("login.failure.insecure.title")}</div>
+          <div class="card-title">{t("login.failure.insecure.pluginTitle")}</div>
           <div class="card-sub">{t("login.failure.insecure.stepHttps")}</div>
         </section>
       </Match>

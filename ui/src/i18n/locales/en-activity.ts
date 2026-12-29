@@ -21,6 +21,7 @@ const enActivity = {
       usageUnavailable: "Usage unavailable",
       noSessions: "No sessions",
       joined: "Joined {date}",
+      joinedAxis: "{date} (joined)",
       period: "Period",
       days: "{count} days",
       search: "Search {name}’s sessions…",
@@ -47,7 +48,7 @@ const enActivity = {
       intro:
         "Durable Gateway-backed identity evidence for one run. Reloading this page queries the Gateway again.",
       bestEffortWarning:
-        "Best-effort audit warning: this view is for operational diagnostics, not a lossless compliance record. Absence of evidence does not prove that an action or run did not occur.",
+        "This record may be incomplete. A missing entry doesn’t prove that an action never happened.",
       evidenceStateLabel: "Evidence state: {state}",
       evidenceState: {
         present: "Present",
@@ -254,8 +255,6 @@ const enActivity = {
   activityFeed: {
     partialHistory:
       "People and counts describe visible recorded session associations; retained history and this people list may be incomplete.",
-    partialHistoryTooltip:
-      "Counts cover recorded sessions you can access. Older history and people may be missing.",
     deliveredImages: "Images delivered in this session",
     searchPlaceholder: "Search sessions…",
     time: "Time",
@@ -273,17 +272,16 @@ const enActivity = {
     yesterday: "Yesterday",
     unknownDate: "Unknown date",
     noSessions: "No sessions match these filters.",
+    noSessionsInPeriod:
+      "No sessions in the last {days} days. Choose a longer period to see older sessions.",
+    noSessionsInLongestPeriod: "No sessions in the last {days} days.",
     runningLimit: "Showing {shown} of {total} running sessions.",
     runningUnavailable: "Running sessions unavailable",
     runningRetry: "Retry running sessions",
-    automationGroup: "{count} automation sessions",
-    automation: "Automation",
     recap: "Session recap",
     recapMissing: "No recap yet",
     recapUpdating: "Updating recap…",
     recapStale: "New activity since this recap",
-    recapUnavailable: "Recap unavailable",
-    recapRefreshFailed: "Couldn’t refresh the recap. Try again.",
     recapRetry: "Retry recap",
     recapUpdated: "Recap updated {time}",
     backToSessions: "Back to sessions",

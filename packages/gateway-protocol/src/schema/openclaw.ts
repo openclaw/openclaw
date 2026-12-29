@@ -28,6 +28,14 @@ export {
   type SystemAgentSetupAutoResult,
 } from "./setup-inference.js";
 
+export const FirstRunWelcomeStartParamsSchema = closedObject({
+  sessionKey: NonEmptyString,
+});
+
+export const FirstRunWelcomeParamsSchema = closedObject({
+  localMacCards: Type.Optional(Type.Boolean()),
+});
+
 export const SystemAgentWizardCancelSchema = closedObject({
   stepId: NonEmptyString,
 });
@@ -225,6 +233,7 @@ export const SystemAgentSetupDetectResultSchema = closedObject({
       modelTarget: Type.Optional(Type.Literal("utility")),
       recommended: Type.Boolean(),
       credentials: Type.Optional(Type.Boolean()),
+      free: Type.Optional(withSince("2026.12", Type.Literal(true))),
       icon: Type.Optional(SetupInferenceHttpsUrl),
       website: Type.Optional(SetupInferenceHttpsUrl),
     }),
@@ -270,6 +279,7 @@ export const SystemAgentSetupDetectResultSchema = closedObject({
         website: Type.Optional(SetupInferenceHttpsUrl),
         kind: stringLiteralUnion(["oauth", "device-code", "install", "custom"]),
         featured: Type.Boolean(),
+        free: Type.Optional(withSince("2026.12", Type.Literal(true))),
       }),
     ),
   ),

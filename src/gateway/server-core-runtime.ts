@@ -1,4 +1,3 @@
-import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { isCoreCanvasHostEnabled } from "../canvas/config.js";
 import { withCoreCanvasNodeCapability } from "../canvas/constants.js";
 import { getRuntimeConfig } from "../config/io.js";
@@ -100,12 +99,11 @@ export async function startGatewayCoreRuntime(input: {
     toolEventRecipients,
     broadcastToConnIds,
     controlUiBasePath,
-    workerEnvironmentService,
-    workerPlacementControlAvailable,
+    methodServices,
     desktopSessionRegistry,
     gatewayComputerService,
     openclawIdService,
-    listStartupChannelGatewayMethods,
+    listActiveGatewayMethods,
     workerEnvironmentStartup,
     activateRuntimeSecrets,
   } = runtime;
@@ -369,20 +367,7 @@ export async function startGatewayCoreRuntime(input: {
         auxHandlers[method] = handler;
       }
     }
-    const coreDescriptors = createCoreGatewayMethodDescriptors(coreDescriptorHandlers).filter(
-      (descriptor) =>
-        (workerEnvironmentService ||
-          (descriptor.name !== "environments.create" &&
-            descriptor.name !== "environments.destroy" &&
-            !descriptor.name.startsWith("environments.session."))) &&
-        (workerPlacementControlAvailable || descriptor.name !== "sessions.dispatch") &&
-        (workerPlacementControlAvailable ||
-          (descriptor.name !== "sessions.reclaim" && descriptor.name !== "sessions.move")) &&
-        (workerEnvironmentService ||
-          (descriptor.name !== "desktop.launch" &&
-            descriptor.name !== "worker.desktop.observe" &&
-            descriptor.name !== "worker.desktop.launch")),
-    );
+    const coreDescriptors = createCoreGatewayMethodDescriptors(coreDescriptorHandlers);
     if (!runtime.baseMethods.includes("update.run")) {
       const updateDescriptor = coreDescriptors.find(
         (descriptor) => descriptor.name === "update.run",
@@ -402,15 +387,13 @@ export async function startGatewayCoreRuntime(input: {
         }),
       ],
       nextPluginRegistry,
+      methodServices,
     );
   };
   let attachedGatewayMethodRegistry = buildAttachedGatewayMethodRegistry(pluginRuntime.registry);
-  const listAttachedGatewayMethods = () => {
-    const methods = attachedGatewayMethodRegistry.listAdvertisedMethods();
-    methods.push(...listStartupChannelGatewayMethods());
-    return uniqueStrings(methods);
-  };
-  kernel.publishMethodSurface(listAttachedGatewayMethods());
+  kernel.publishMethodSurface(
+    listActiveGatewayMethods(attachedGatewayMethodRegistry.listAdvertisedMethods()),
+  );
   const getPluginNodeCapabilities = () =>
     withCoreCanvasNodeCapability(
       listPluginNodeCapabilities(pluginRuntime.registry),
@@ -422,10 +405,10 @@ export async function startGatewayCoreRuntime(input: {
   ) => {
     const { activatePluginRegistry } = await import("../plugins/loader-shared.js");
     const nextMethodRegistry = buildAttachedGatewayMethodRegistry(loaded.pluginRegistry);
-    const nextMethods = uniqueStrings([
-      ...nextMethodRegistry.listAdvertisedMethods(),
-      ...listStartupChannelGatewayMethods(loaded.pluginRegistry),
-    ]);
+    const nextMethods = listActiveGatewayMethods(
+      nextMethodRegistry.listAdvertisedMethods(),
+      loaded.pluginRegistry,
+    );
     const nextHandlerKeys = new Set(Object.keys(loaded.pluginRegistry.gatewayHandlers));
     return {
       publish: (retirePrevious?: () => Promise<void>) => {

@@ -11,7 +11,10 @@ import {
   resolveAuthProfileOrderWithMetadata,
 } from "../auth-profiles/order.js";
 import { resolveStoredCredentialReadOnlyAvailability } from "../auth-profiles/read-only-availability.js";
-import { createSelectedAuthProfileUnavailableError } from "../auth-profiles/selection-error.js";
+import {
+  createSelectedAuthProfileUnavailableError,
+  NoUsableProviderAuthSourceError,
+} from "../auth-profiles/selection-error.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import {
   getStoredRateLimitReset,
@@ -32,7 +35,10 @@ import {
 import { resolveModelProviderAuthConfig } from "../model-auth-provider-route.js";
 import { prepareNativeCommandAuth } from "../model-native-command-auth.js";
 import { resolveDefaultModelForAgent } from "../model-selection-config.js";
-import { resolveProviderIdForAuth } from "../provider-auth-aliases.js";
+import {
+  resolveProviderIdForAuth,
+  type ProviderAuthAliasLookupParams,
+} from "../provider-auth-aliases.js";
 import {
   buildProviderModelAuthDirectSource,
   buildProviderModelAuthSourcePlan,
@@ -66,8 +72,10 @@ export function createAuthProfileCooldownError(params: {
   modelId: string;
   profileIds: string[];
   resetProfileIds?: string[];
+  authAliasLookupParams?: ProviderAuthAliasLookupParams;
 }): FailoverError {
   const { store, profileIds, provider } = params;
+  const resetProfileIds = params.resetProfileIds ?? profileIds;
   const reason =
     (store && resolveProfilesUnavailableReason({ store, profileIds, forModel: params.modelId })) ??
     "unknown";
@@ -79,7 +87,19 @@ export function createAuthProfileCooldownError(params: {
       status: resolveFailoverStatus(reason),
       code: AUTH_PROFILE_COOLDOWN_ERROR_CODE,
       ...(reason === "rate_limit" && store
-        ? getStoredRateLimitReset(store, params.resetProfileIds ?? profileIds, params.modelId)
+        ? getStoredRateLimitReset(store, resetProfileIds, params.modelId, () => {
+            const lookup = { ...params.authAliasLookupParams, storedCredential: true };
+            const resetProvider = resolveProviderIdForAuth(
+              store.profiles[resetProfileIds[0] ?? ""]?.provider ?? "",
+              lookup,
+            );
+            return Object.entries(store.profiles)
+              .filter(
+                ([, profile]) =>
+                  resolveProviderIdForAuth(profile.provider, lookup) === resetProvider,
+              )
+              .map(([id]) => id);
+          })
         : {}),
       provider: params.provider,
       model: params.modelId,
@@ -237,6 +257,58 @@ function resolvePreparedProviderEntryApiKeyProfileReference(
 export function prepareAgentRuntimeAuth(
   input: PrepareAgentRuntimeAuthPlanParams,
 ): PreparedAgentRuntimeAuth {
+  const rotation = input.rateLimitRotation;
+  if (
+    !rotation ||
+    rotation.provider !== input.provider ||
+    rotation.modelId !== input.modelId ||
+    input.allowAuthProfileFallback === false
+  ) {
+    return prepareAuthCandidates(input);
+  }
+  const attemptedProfile =
+    !rotation.profileId &&
+    rotation.source?.kind === "direct" &&
+    rotation.source.authorization === "declared"
+      ? rotation.previousProfileId
+      : undefined;
+  const { attempts } = prepareAuthCandidates(input, attemptedProfile);
+  const index = attempts.findIndex((attempt) => {
+    if (rotation.profileId) {
+      return attempt.profileId === rotation.profileId;
+    }
+    const source = attempt.plan.credentialSource;
+    return (
+      attemptedProfile !== undefined &&
+      attempt.kind === "direct" &&
+      rotation.source?.kind === "direct" &&
+      source?.kind === "direct" &&
+      source.authorization === "declared" &&
+      source.evidence === rotation.source.evidence
+    );
+  });
+  const selected = attempts[index];
+  const priorProfileAttempted = Boolean(
+    rotation.previousProfileId &&
+    attempts.some((attempt, i) => i < index && attempt.profileId === rotation.previousProfileId),
+  );
+  if (!selected || (selected.kind === "direct" && !priorProfileAttempted)) {
+    throw new FailoverError(
+      "The account selected for rate-limit recovery is no longer available.",
+      { reason: "rate_limit", provider: input.provider, model: input.modelId },
+    );
+  }
+  return {
+    plan: selected.plan,
+    attempts: attempts.slice(index),
+    resumedRotation: { priorProfileAttempted },
+  };
+}
+
+function prepareAuthCandidates(
+  input: PrepareAgentRuntimeAuthPlanParams,
+  attemptedProfile?: string,
+): PreparedAgentRuntimeAuth {
   const harnessOwnsOpenAIAuth =
     input.harnessId?.trim().toLowerCase() === "codex" ||
     input.harnessRuntime?.trim().toLowerCase() === "codex";
@@ -326,10 +398,11 @@ export function prepareAgentRuntimeAuth(
           profileId: lockedProfileId,
           includePendingOAuthRefresh: true,
         })
-      : { eligible: false };
+      : { eligible: false, reasonCode: "profile_missing" as const };
     if (!eligibility.eligible) {
       if (
-        !store?.profiles[lockedProfileId] &&
+        eligibility.reasonCode !== "provider_mismatch" &&
+        eligibility.reasonCode !== "mode_mismatch" &&
         params.config?.auth?.profiles?.[lockedProfileId]?.mode !== "aws-sdk"
       ) {
         throw createSelectedAuthProfileUnavailableError({
@@ -504,9 +577,11 @@ export function prepareAgentRuntimeAuth(
             source: directSource(selectedConfiguredAuthMode),
           }
         : undefined;
+  const resolveCandidate = (profileId: string) =>
+    resolveProfile(params, profileId, { ignoreCooldown: profileId === attemptedProfile });
   let sourcePlan = buildProviderModelAuthSourcePlan({
     ...(ownership ? { ownership } : {}),
-    profiles: resolvedOrderedProfileIds.map((profileId) => resolveProfile(params, profileId)),
+    profiles: resolvedOrderedProfileIds.map(resolveCandidate),
     ...(lockedProfileId || providerPreferredProfileId
       ? { preferredProfileId: lockedProfileId ?? providerPreferredProfileId }
       : {}),
@@ -561,7 +636,7 @@ export function prepareAgentRuntimeAuth(
     config: params.config,
     store,
     authAliasLookupParams: params,
-    resolveProfile: (profileId) => resolveProfile(params, profileId),
+    resolveProfile: resolveCandidate,
   });
   const authPlanParams = {
     provider: params.provider,
@@ -609,6 +684,7 @@ export function prepareAgentRuntimeAuth(
         modelId: params.modelId,
         profileIds: [decision.source.profileId],
         resetProfileIds: decision.cooldownProfiles?.map((profile) => profile.profileId),
+        authAliasLookupParams: params,
       });
     }
     const fenceError = resolveProviderModelRouteFenceError({
@@ -632,6 +708,15 @@ export function prepareAgentRuntimeAuth(
         model: params.modelId,
         userMessage: decision.userMessage,
       });
+    }
+    if (
+      decision.reason === "configured-auth" &&
+      sourcePlan.kind === "automatic" &&
+      sourcePlan.profiles.kind === "empty" &&
+      !sourcePlan.fallback &&
+      !decision.source
+    ) {
+      return new NoUsableProviderAuthSourceError(decision.message);
     }
     return new Error(decision.message);
   };

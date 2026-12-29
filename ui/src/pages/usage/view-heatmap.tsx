@@ -115,7 +115,16 @@ function HeatmapSvg(props: UsageHeatmapProps) {
     buildUsageHeatmap(props.daily, props.rangeStartDate, props.rangeEndDate),
   );
   const cells = createProjection(() => heatmap().cells, [], { key: "date" });
-  const width = () => HEATMAP_LEFT + heatmap().monthLabels.length * HEATMAP_PITCH;
+  const leadSpan = createMemo(() => {
+    const next = heatmap().monthLabels.findIndex((label, index) => index > 0 && Boolean(label));
+    return next > 0 && next < 4 ? next : 0;
+  });
+  const left = () => (leadSpan() === 1 ? -HEATMAP_PITCH : 0);
+  const width = () => {
+    const labels = heatmap().monthLabels;
+    const last = labels.findLastIndex(Boolean);
+    return HEATMAP_LEFT + Math.max(labels.length, last + 4) * HEATMAP_PITCH - left();
+  };
   const height = HEATMAP_TOP + 7 * HEATMAP_PITCH;
   const weekdayFormat = createMsFormatter({
     weekday: "short",
@@ -124,7 +133,7 @@ function HeatmapSvg(props: UsageHeatmapProps) {
   return (
     <svg
       class="usage-heatmap__svg"
-      viewBox={`0 0 ${width()} ${height}`}
+      viewBox={`${left()} 0 ${width()} ${height}`}
       style={{ "--usage-heatmap-width": `${width()}px` }}
       role="group"
       aria-label={t("usage.heatmap.title")}
@@ -132,7 +141,14 @@ function HeatmapSvg(props: UsageHeatmapProps) {
       <For each={heatmap().monthLabels} keyed={false}>
         {(label, index) => (
           <Show when={label()}>
-            <text class="usage-heatmap__month" x={HEATMAP_LEFT + index * HEATMAP_PITCH} y="10">
+            <text
+              class="usage-heatmap__month"
+              x={HEATMAP_LEFT + index * HEATMAP_PITCH}
+              dx={index === 0 && leadSpan() ? leadSpan() * HEATMAP_PITCH - HEATMAP_GAP : 0}
+              y="10"
+              direction="ltr"
+              text-anchor={index === 0 && leadSpan() ? "end" : "start"}
+            >
               {label()}
             </text>
           </Show>

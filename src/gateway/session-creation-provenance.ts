@@ -18,6 +18,7 @@ export type TrustedSessionCreation = Partial<AgentRuntimeSessionSpawnContext> & 
   sandbox?: "required";
   openclawIdPrincipal?: OpenClawIdTunnelPrincipal;
   requesterSessionKey?: string;
+  applyAgentPermissionDefault?: true;
   unclaimedLabel?: true;
   childSessionPublication?: import("../channels/message-access/child-session-publication.js").ChildSessionPublication;
 };
@@ -89,6 +90,10 @@ export function resolveOperatorSessionCreation(
       ? { actor: { type: "human" as const, source: "profile" as const, id: profileId } }
       : {}),
   };
+}
+
+export function createsIndependentSession(creation: TrustedSessionCreation | undefined): boolean {
+  return creation?.via === "spawn" && creation.createdIndependently === true;
 }
 
 export function resolveAgentRunSessionCreation(

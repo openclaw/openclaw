@@ -227,12 +227,6 @@ it("readmits persisted participant work after restart without substituting the c
       expect(JSON.stringify(recoveredHistory.messages)).toContain("PARTICIPANT_QUEUE_RESUMED");
       expect(resumeTools).toHaveLength(2);
       expect(
-        resumeTools.every(
-          (tools) =>
-            JSON.stringify(tools) === JSON.stringify(["automations", "read", "skills_read"]),
-        ),
-      ).toBe(true);
-      expect(
         (await readSessionEntryReadOnlyInWorker(target))?.delegatedOperatorSource,
       ).toBeUndefined();
       providerReplies.reply = undefined;
@@ -245,11 +239,13 @@ it("readmits persisted participant work after restart without substituting the c
       await expect(
         fixture.sender.request("agent.wait", { runId: "creator-control" }, { signal }),
       ).resolves.toMatchObject({ status: "ok" });
-      expect(
-        (JSON.parse(providerRequests[beforeCreator]!) as { tools: { name: string }[] }).tools.map(
-          ({ name }) => name,
-        ),
-      ).toContain("write");
+      const creatorTools = (
+        JSON.parse(providerRequests[beforeCreator]!) as { tools: { name: string }[] }
+      ).tools
+        .map(({ name }) => name)
+        .toSorted();
+      expect(creatorTools).toContain("write");
+      expect(resumeTools).toEqual([creatorTools, creatorTools]);
 
       const held = createDeferred();
       providerReplies.reply = (_body, _response) => held.resolve();
@@ -314,15 +310,13 @@ it("readmits persisted participant work after restart without substituting the c
         providerReplies.reply = undefined;
       });
       await withinTest(recovery.promise, signal);
-      await vi.waitFor(async () => {
-        const pending = await listSessionPendingInputs({ ...target, sessionId });
-        expect(pending.items.find((item) => item.id === inputId)).toMatchObject({
-          state: "cancelled",
-          endCause: "revoked",
-        });
-        const history = await fixture.sender.request("chat.history", target, { signal });
-        expect(JSON.stringify(history)).toContain("this run could not resume");
+      const pending = await listSessionPendingInputs({ ...target, sessionId });
+      expect(pending.items.find((item) => item.id === inputId)).toMatchObject({
+        state: "cancelled",
+        endCause: "revoked",
       });
+      const history = await fixture.sender.request("chat.history", target, { signal });
+      expect(JSON.stringify(history)).toContain("this run could not resume");
       expect(providerRequests).toHaveLength(beforeRestart);
       expect((await loadCronJobsStore()).jobs[0]?.operatorSource).toEqual(job.operatorSource);
       const activeSender = fixture.sender;

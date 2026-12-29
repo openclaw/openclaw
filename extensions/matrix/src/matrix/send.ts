@@ -1,7 +1,7 @@
-import { parseBuffer, TrackType, type IFileInfo, type IFormat } from "music-metadata";
 import type { MessageReceiptPartKind } from "openclaw/plugin-sdk/channel-outbound";
+import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { isVoiceMessageCompatibleAudio } from "openclaw/plugin-sdk/media-runtime";
-import { loadOutboundMediaFromUrl } from "openclaw/plugin-sdk/outbound-media";
+import { loadOutboundMediaFromUrl, readMediaDurationMs } from "openclaw/plugin-sdk/outbound-media";
 import { requireRuntimeConfig } from "openclaw/plugin-sdk/plugin-config-runtime";
 import type { PollInput } from "openclaw/plugin-sdk/poll-runtime";
 import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -17,6 +17,7 @@ import { buildPollStartContent, ORG_POLL_START } from "./poll-types.js";
 import { buildMatrixReactionContent } from "./reaction-common.js";
 import { buildMatrixMessageRelation, resolveMatrixReplyToEventId } from "./relations.js";
 import type { MatrixClient, MatrixRawEvent } from "./sdk.js";
+import { MatrixUnsentPlaintextError } from "./sdk/send-currentness.js";
 import { chunkMatrixText, prepareMatrixSingleText } from "./send/chunking.js";
 import {
   resolveMediaMaxBytes,
@@ -53,79 +54,6 @@ export { resolveMatrixMentionsForBody } from "./send/formatting.js";
 export { resolveMatrixRoomId } from "./send/targets.js";
 
 type MatrixClientResolveOpts = Parameters<typeof withResolvedMatrixControlClient>[0];
-
-const AIFC_IMA4_BYTES_PER_CHANNEL_PACKET = 34;
-const AIFC_IMA4_FRAMES_PER_PACKET = 64;
-
-function resolveAifcIma4DurationSeconds(buffer: Buffer, sampleRate?: number): number | undefined {
-  if (
-    !sampleRate ||
-    !Number.isFinite(sampleRate) ||
-    buffer.length < 12 ||
-    buffer.toString("ascii", 0, 4) !== "FORM" ||
-    buffer.toString("ascii", 8, 12) !== "AIFC"
-  ) {
-    return undefined;
-  }
-
-  let channels: number | undefined;
-  let declaredFrameCount: number | undefined;
-  let soundDataBytes: number | undefined;
-  for (let offset = 12; offset + 8 <= buffer.length;) {
-    const chunkType = buffer.toString("ascii", offset, offset + 4);
-    const chunkSize = buffer.readUInt32BE(offset + 4);
-    const chunkStart = offset + 8;
-    if (chunkSize > buffer.length - chunkStart) {
-      return undefined;
-    }
-    if (chunkType === "COMM") {
-      if (chunkSize < 22 || buffer.toString("ascii", chunkStart + 18, chunkStart + 22) !== "ima4") {
-        return undefined;
-      }
-      channels = buffer.readUInt16BE(chunkStart);
-      declaredFrameCount = buffer.readUInt32BE(chunkStart + 2);
-    } else if (chunkType === "SSND") {
-      if (chunkSize < 8) {
-        return undefined;
-      }
-      const soundDataOffset = buffer.readUInt32BE(chunkStart);
-      if (soundDataOffset > chunkSize - 8) {
-        return undefined;
-      }
-      soundDataBytes = chunkSize - 8 - soundDataOffset;
-    }
-    offset = chunkStart + chunkSize + (chunkSize & 1);
-  }
-
-  if (!channels || !declaredFrameCount || !soundDataBytes) {
-    return undefined;
-  }
-  const packetSize = channels * AIFC_IMA4_BYTES_PER_CHANNEL_PACKET;
-  if (soundDataBytes % packetSize !== 0) {
-    return undefined;
-  }
-  const packetCount = soundDataBytes / packetSize;
-  if (packetCount !== declaredFrameCount) {
-    return undefined;
-  }
-  return (packetCount * AIFC_IMA4_FRAMES_PER_PACKET) / sampleRate;
-}
-
-function resolveMediaPresentationDuration(format: IFormat): number | undefined {
-  const [track] = format.trackInfo;
-  if (
-    format.trackInfo.length === 1 &&
-    track?.type === TrackType.audio &&
-    track.codecId === "mp4a" &&
-    track.codecName === "MPEG-4/AAC" &&
-    format.containerDuration !== undefined &&
-    Number.isFinite(format.containerDuration) &&
-    format.containerDuration > 0
-  ) {
-    return format.containerDuration;
-  }
-  return format.duration;
-}
 
 function resolvePreviousThreadId(previousEvent: unknown): string | undefined {
   const content = asOptionalObjectRecord(asOptionalObjectRecord(previousEvent)?.content);
@@ -247,29 +175,10 @@ export async function sendMessageMatrix(
             contentType: media.contentType,
             filename: media.fileName,
           });
-          let durationMs: number | undefined;
-          if (media.kind === "audio" || media.kind === "video") {
-            try {
-              const fileInfo: IFileInfo | string | undefined =
-                media.contentType || media.fileName
-                  ? {
-                      mimeType: media.contentType,
-                      size: media.buffer.byteLength,
-                      path: media.fileName,
-                    }
-                  : undefined;
-              const metadata = await parseBuffer(media.buffer, fileInfo, {
-                duration: true,
-                skipCovers: true,
-              });
-              const durationSeconds =
-                resolveAifcIma4DurationSeconds(media.buffer, metadata.format.sampleRate) ??
-                resolveMediaPresentationDuration(metadata.format);
-              if (typeof durationSeconds === "number" && Number.isFinite(durationSeconds)) {
-                durationMs = Math.max(0, Math.round(durationSeconds * 1000));
-              }
-            } catch {}
-          }
+          const durationMs =
+            media.kind === "audio" || media.kind === "video"
+              ? await readMediaDurationMs(media.buffer, media)
+              : undefined;
           const baseMsgType = resolveMatrixMsgType(media.contentType);
           const useVoice = opts.audioAsVoice === true && isVoiceMessageCompatibleAudio(media);
           const msgtype = useVoice ? MsgType.Audio : baseMsgType;
@@ -338,13 +247,14 @@ export async function sendMessageMatrix(
       const acceptedContents: string[] = [];
       let lastMessageId = "";
       for (const planned of plannedEvents) {
-        const eventId = await client.sendMessage(
+        let discardIfUnsent: (() => Promise<boolean>) | undefined;
+        const sending = client.sendMessage(
           roomId,
           planned.content,
           planned.transactionId || undefined,
           durableIdentity
             ? async (dispatch) => {
-                await persistMatrixDeliveryPlan({
+                const registration = await persistMatrixDeliveryPlan({
                   identity: durableIdentity,
                   accountId: opts.accountId,
                   roomId,
@@ -353,10 +263,19 @@ export async function sendMessageMatrix(
                   events: plannedEvents,
                   dispatch,
                 });
+                if (!storedPlan) {
+                  discardIfUnsent = registration.discardIfUnsent;
+                }
                 await opts.onPlatformSendDispatch?.();
               }
             : opts.onPlatformSendDispatch,
         );
+        const eventId = await sending.catch(async (error: unknown) => {
+          if (error instanceof MatrixUnsentPlaintextError && (await discardIfUnsent?.())) {
+            throw new PlatformMessageNotDispatchedError(error.message, { cause: error });
+          }
+          throw error;
+        });
         lastMessageId = eventId || lastMessageId;
         if (!eventId) {
           continue;

@@ -3,6 +3,8 @@ import { EventEmitter } from "node:events";
 import http, { type IncomingMessage } from "node:http";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { writeConfigFile } from "../config/config.js";
+import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
+import { getPairedDevice } from "../infra/device-pairing.js";
 import { setCanonicalUserPreferences } from "../state/user-preferences.js";
 import { linkCanonicalOpenClawIdUserProfile } from "../state/user-profile-openclaw-id.js";
 import { ensureCanonicalUserProfileForTailscaleIdentity } from "../state/user-profile-writes.js";
@@ -10,6 +12,7 @@ import { CONTROL_UI_BOOTSTRAP_CONFIG_PATH } from "./control-ui-bootstrap-contrac
 import { markGatewayIngressTransport } from "./ingress-attribution.js";
 import { setDeviceTokenBindingOwner } from "./openclaw-id/device-token-binding.js";
 import { setOpenClawIdOwnerAccountResolver } from "./openclaw-id/owner-account.js";
+import { createTunnelChannelOwner } from "./openclaw-id/tunnel-channel-owner.js";
 import {
   setOpenClawIdTunnelPrincipalLookup,
   setOpenClawIdTunnelPrincipalResolver,
@@ -31,6 +34,8 @@ const makeIdentityPath = useAuthIdentityFixture();
 const TEST_PEER_HEADER = "x-test-openclaw-id-peer";
 const OWNER_KEY = `iroh:${"1a".repeat(32)}`;
 const OWNER: OpenClawIdTunnelPrincipal = { kind: "owner", peerKey: OWNER_KEY };
+const browserPeer = `iroh:${"ab".repeat(32)}` as const;
+let browserChannel: ReturnType<typeof createTunnelChannelOwner> | undefined;
 let started: Awaited<ReturnType<typeof createGatewaySuiteHarness>> | undefined;
 
 function markTunnelRequests(this: http.Server, event: string | symbol, ...args: unknown[]) {
@@ -42,6 +47,9 @@ function markTunnelRequests(this: http.Server, event: string | symbol, ...args: 
       markGatewayIngressTransport(req, {
         kind: "openclaw-id-tunnel",
         peerKey,
+        ...(peerKey === browserPeer
+          ? { resolveChannel: () => browserChannel?.resolve(1, browserPeer) }
+          : {}),
         clientIp: "fd7a:115c:a1e0::1",
       });
     }
@@ -182,5 +190,67 @@ test("a linked owner device's document names the same person as its connection",
     });
   } finally {
     setOpenClawIdOwnerAccountResolver(() => "acct_owner");
+  }
+});
+
+test("a channel-bound owner opens the Control UI without a durable paired device or operator token", async () => {
+  const channel = createTunnelChannelOwner(
+    async () => ({
+      challenge: new Uint8Array(4659),
+      finish: async () => ({
+        receipt: new Uint8Array(4627),
+        isCurrent: () => true,
+        grant: {
+          v: 2,
+          role: "owner",
+          clawId: "studio",
+          generation: "g1",
+          grantId: "owner-1",
+          scopeDigest: "scope",
+          bindingDigest: "binding",
+          accountId: "acct_owner",
+        },
+      }),
+    }),
+    vi.fn(),
+  );
+  await channel.receive({
+    type: "channel-hello",
+    id: 1,
+    clientKey: browserPeer,
+    serverKey: `iroh:${"cd".repeat(32)}`,
+    channelBinding: new Uint8Array(32),
+    hello: new Uint8Array(32),
+  });
+  await channel.receive({ type: "channel-response", id: 1, response: new Uint8Array(4691) });
+  const deviceIdentityPath = makeIdentityPath(`openclaw-channel-${randomUUID()}.sqlite`);
+  const { deviceId } = loadOrCreateDeviceIdentity({ path: deviceIdentityPath });
+  browserChannel = channel;
+  const connect = async () => {
+    const ws = await openWs(started!.port, {
+      origin: BROWSER_ORIGIN,
+      [TEST_PEER_HEADER]: browserPeer,
+    });
+    try {
+      return await connectReq(ws, {
+        client: CONTROL_UI_CLIENT,
+        scopes: ["operator.read", "operator.write"],
+        deviceIdentityPath,
+        skipDefaultAuth: true,
+        browserOrigin: BROWSER_ORIGIN,
+      });
+    } finally {
+      ws.close();
+    }
+  };
+  try {
+    const result = await connect();
+    expect(result.ok, JSON.stringify(result.error)).toBe(true);
+    expect(result.payload).not.toHaveProperty("auth.deviceToken");
+    expect(await getPairedDevice(deviceId)).toBeNull();
+    channel.clear();
+    expect((await connect()).ok).toBe(false);
+  } finally {
+    browserChannel = undefined;
   }
 });

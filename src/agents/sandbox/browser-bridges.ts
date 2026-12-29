@@ -2,26 +2,29 @@ import { type BrowserBridge, stopBrowserBridgeServer } from "../../plugin-sdk/br
 
 export type CachedBrowserBridge = {
   bridge: BrowserBridge;
+  scopeKey: string;
   containerName: string;
   authToken?: string;
   authPassword?: string;
 };
 
-export const BROWSER_BRIDGES = new Map<string, CachedBrowserBridge>();
+export type BrowserBridgeKey = string | DisposableStack;
+
+export const BROWSER_BRIDGES = new Map<BrowserBridgeKey, CachedBrowserBridge>();
 
 export async function stopCachedBrowserBridge(
-  sessionKey: string,
+  key: BrowserBridgeKey,
   expected: CachedBrowserBridge,
   assertCurrent?: () => void,
 ): Promise<void> {
   assertCurrent?.();
-  if (BROWSER_BRIDGES.get(sessionKey) !== expected) {
+  if (BROWSER_BRIDGES.get(key) !== expected) {
     return;
   }
   await stopBrowserBridgeServer(expected.bridge.server);
   assertCurrent?.();
-  if (BROWSER_BRIDGES.get(sessionKey) === expected) {
-    BROWSER_BRIDGES.delete(sessionKey);
+  if (BROWSER_BRIDGES.get(key) === expected) {
+    BROWSER_BRIDGES.delete(key);
   }
 }
 

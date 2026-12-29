@@ -110,3 +110,13 @@ it.each([false, true])(
     }
   },
 );
+
+it("keeps a replaced final notice pending when transport is ambiguous", async () => {
+  const { ledger } = trackedLedger({
+    beforeDeliver: async () => ({ text: "The requested answer." }),
+    deliver: async () => ({ ambiguous: true }),
+  });
+  ledger.sendQueued("final", { text: "Preparing the reply.", isStatusNotice: true });
+  await ledger.settleQueued();
+  expect(ledger.resolveTerminalDelivery()).toBe("pending");
+});

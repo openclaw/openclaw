@@ -145,11 +145,13 @@ async function requestStatus(
   getRuntimeConfig: () => OpenClawConfig,
   params: { refreshCheckout?: boolean } = {},
   logGateway?: { warn: ReturnType<typeof vi.fn> },
+  caps?: string[],
 ) {
   const respond = vi.fn();
   await updateStatusHandlers["update.status"]!({
     params,
     respond,
+    client: { connect: { caps } },
     context: { getRuntimeConfig, logGateway },
   } as never);
   return respond;
@@ -398,6 +400,68 @@ it("keeps the optional schedule unknown when local identity cannot resolve its c
   expect(result).toEqual({ sentinel: null, updateAvailable: null });
   expect(getUpdateSchedule()).toBeNull();
   expect(install).toHaveBeenCalledExactlyOnceWith(false, expect.any(AbortSignal));
+});
+
+it("serves a cached host install to capable clients and rediscovers it on refresh", async () => {
+  const host = { kind: "host", owner: createMacosAppInstallOwner() } as const;
+  cache({ channel: "stable", autoEnabled: false, install: host });
+  const config = makeConfig(null, true, false);
+  expect((await status(config)).schedule).toEqual({ channel: "stable", autoEnabled: false });
+  for (const channel of ["stable", "beta"] as const) {
+    const cfg = channel === "stable" ? config : makeConfig(channel, true);
+    const respond = await requestStatus(() => cfg, {}, undefined, ["update-host-install"]);
+    expectPartialReply(respond, { schedule: { channel, autoEnabled: false, install: host } });
+  }
+  expect(install).not.toHaveBeenCalled();
+  install.mockResolvedValue(immutableInstall(baseImmutable));
+  const adopted = await requestStatus(
+    () => makeConfig("dev", true),
+    { refreshCheckout: true },
+    undefined,
+    ["update-host-install"],
+  );
+  expect(adopted.mock.calls[0]?.[1].schedule.install).toEqual({
+    kind: "immutable",
+    immutable: baseImmutable,
+  });
+  expect(install).toHaveBeenCalledWith(true, expect.any(AbortSignal));
+  expect(registry).not.toHaveBeenCalled();
+});
+
+it("rediscovers an initialized host install on a default-channel refresh", async () => {
+  const owner = {
+    schemaVersion: 1,
+    owner: "immutable-deployer",
+    displayName: "Immutable deployer",
+    updateHint: "Run openclaw update adopt-immutable.",
+  } as const;
+  install.mockResolvedValue(installAt("host", baseImmutable.currentPath, { installOwner: owner }));
+  await lifecycle.initialize();
+  const before = await requestStatus(() => ({}), {}, undefined, ["update-host-install"]);
+  expect(before.mock.calls[0]?.[1].schedule.install).toEqual({ kind: "host", owner });
+
+  const renamed = { ...owner, updateHint: "Ask the deployer to adopt this release." };
+  install.mockResolvedValue(
+    installAt("host", baseImmutable.currentPath, { installOwner: renamed }),
+  );
+  const refreshed = await requestStatus(() => ({}), { refreshCheckout: true }, undefined, [
+    "update-host-install",
+  ]);
+  expect(refreshed.mock.calls[0]?.[1].schedule.install).toEqual({ kind: "host", owner: renamed });
+  const reread = await requestStatus(() => ({}), {}, undefined, ["update-host-install"]);
+  expect(reread.mock.calls[0]?.[1].schedule.install).toEqual({ kind: "host", owner: renamed });
+
+  install.mockResolvedValue(immutableInstall(baseImmutable));
+  const adopted = await requestStatus(() => ({}), { refreshCheckout: true }, undefined, [
+    "update-host-install",
+  ]);
+
+  expect(adopted.mock.calls[0]?.[1].schedule.install).toEqual({
+    kind: "immutable",
+    immutable: baseImmutable,
+  });
+  expect(install).toHaveBeenLastCalledWith(true, expect.any(AbortSignal));
+  expect(registry).not.toHaveBeenCalled();
 });
 
 it("preserves host-managed policy when authored automatic updates are enabled", async () => {

@@ -1,4 +1,3 @@
-import path from "node:path";
 import { activeSessions, revokeTranscriptStartRetries } from "./capture-startup.js";
 import { persistTranscriptSummary } from "./capture-summary.js";
 import {
@@ -12,14 +11,8 @@ import {
 } from "./capture.js";
 import { resolveTranscriptsConfig } from "./config.js";
 import { TranscriptsSummaryChangedError } from "./store-errors.js";
-import { TranscriptsStore } from "./store.js";
+import type { TranscriptsStore } from "./store.js";
 import type { TranscriptSessionDescriptor } from "./types.js";
-
-export function createTranscriptsStore(ctx: TranscriptsRuntimeContext): TranscriptsStore {
-  return new TranscriptsStore(path.join(ctx.stateDir, "transcripts"), {
-    env: { ...process.env, OPENCLAW_STATE_DIR: ctx.stateDir },
-  });
-}
 
 export async function exportTranscriptSummary(
   store: TranscriptsStore,

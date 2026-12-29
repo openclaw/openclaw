@@ -33,8 +33,17 @@ release readiness. Real publish reuses the successful notarized preflight and
 validation for the same tag/source SHA.
 
 Start the macOS validate and preflight lanes as soon as the tag and exact source
-are available. Follow the [validation owner](validation.md) for prerequisites;
-the real publish reuses the successful preflight and validation.
+are available. Follow the [validation owner](validation.md) for prerequisites.
+When capacity permits, build, sign and notarize the successor in parallel
+with an earlier stable macOS release. Preflight does not prove promotion.
+
+Before starting the successor's live publish, read back the previous stable
+macOS promotion, not a chat update. Match the successful publish run to its
+tag and source SHA, verify the release assets, and confirm the merged appcast
+on public main names that build and its published zip. Record the publish run and
+appcast merge in the handoff. If the receipt is missing or disagrees with
+live state, hold only the successor's macOS publish and reconcile with the
+previous owner. Do not replay an older promotion over a newer feed.
 
 The real publish (`openclaw-macos-publish.yml` in `openclaw/releases`) attaches
 assets to the GitHub release whether it is still a draft or public. Let the
@@ -120,8 +129,11 @@ releases build, sign, and publish only the AppImage, `.deb`, and
 `windows-stable` update; treat any as unplanned and withdraw it. Opt-in
 desktop-test requests still attach their test Windows installer but publish
 no `windows-stable` channel. Re-enable by setting the switch to `"true"` in a
-reviewed `main` PR before dispatching the request. This switch does not
-affect the Windows Hub lane below.
+reviewed `main` PR. If `windows-stable` is missing, have a release manager
+create it at the selected release tag's commit before the first request.
+For automatic creation, ask a repository administrator to grant ClawSweeper
+creation access for that exact tag. This switch does not affect the Windows
+Hub lane below.
 
 An authorized Linux publication creates the `linux-stable` control release as
 prerelease/non-latest when absent; ordinary PR validation never initializes it.

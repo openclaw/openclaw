@@ -29,13 +29,18 @@ function recoveryFailure(error: unknown, recoveryDirectory?: string): Error {
   );
 }
 
-export function recoverOrphanTaskDeliveryRows(database: DatabaseSync, pathname: string): string[] {
+/** `fullCheck: false` (automatic callers) never scans the live file; the preserved snapshot is still verified. */
+export function recoverOrphanTaskDeliveryRows(
+  database: DatabaseSync,
+  pathname: string,
+  fullCheck: boolean,
+): string[] {
   if (!hasOrphanTaskDeliveryRows(database)) {
     return [];
   }
   assertOpenClawStateDatabaseOwner(database, { pathname });
   assertOrphanTaskDeliveryRecoveryShape(database);
-  const count = assertKnownOrphanTaskDeliveryIntegrity(database);
+  const count = fullCheck ? assertKnownOrphanTaskDeliveryIntegrity(database) : undefined;
   if (!database.isTransaction) {
     throw new Error("Orphan task delivery recovery requires the Doctor write transaction.");
   }
@@ -51,11 +56,17 @@ export function recoverOrphanTaskDeliveryRows(database: DatabaseSync, pathname: 
       pathname,
       recoveryDirectory,
     );
-    if (evidence.count !== count) {
+    if (count !== undefined && evidence.count !== count) {
       throw new Error("Orphan task delivery snapshot changed before preservation.");
     }
     assertOpenClawStateDatabaseOwner(database, { pathname });
-    return applyOrphanTaskDeliveryRecovery(database, pathname, evidence, recoveryDirectory);
+    return applyOrphanTaskDeliveryRecovery(
+      database,
+      pathname,
+      evidence,
+      recoveryDirectory,
+      fullCheck,
+    );
   } catch (error) {
     throw recoveryFailure(error, recoveryDirectory);
   } finally {
@@ -66,6 +77,7 @@ export function recoverOrphanTaskDeliveryRows(database: DatabaseSync, pathname: 
 export async function prepareOrphanTaskDeliveryRecovery(
   database: DatabaseSync,
   pathname: string,
+  fullCheck: boolean,
 ): Promise<() => string[]> {
   if (!hasOrphanTaskDeliveryRows(database)) {
     return () => [];
@@ -108,6 +120,7 @@ export async function prepareOrphanTaskDeliveryRecovery(
           pathname,
           prepared.evidence,
           prepared.directory,
+          fullCheck,
         );
       } catch (error) {
         throw recoveryFailure(error, prepared.directory);

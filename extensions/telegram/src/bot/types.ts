@@ -1,5 +1,5 @@
 import type { Context } from "grammy";
-import type { ChatFullInfo, Message, Update, UserFromGetMe } from "grammy/types";
+import type { BotFullInfo, ChatFullInfo, Message, Update } from "grammy/types";
 
 export type { StreamingMode as TelegramStreamMode } from "openclaw/plugin-sdk/channel-outbound";
 
@@ -13,7 +13,7 @@ export type TelegramGetChat = (chatId: number | string) => Promise<TelegramChatD
 export type TelegramContext = {
   message: Message;
   update?: Update;
-  me?: UserFromGetMe;
+  me?: BotFullInfo;
   getFile: Context["getFile"];
 };
 

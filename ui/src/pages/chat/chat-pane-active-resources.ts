@@ -1,5 +1,6 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import { isNativeMobileHost } from "../../app/native-web-chrome.ts";
 import { isDesktopPanelAvailable } from "../../app/panel-availability.ts";
@@ -135,7 +136,9 @@ export class ChatPaneActiveResources {
             sessionKey,
             agentId,
             connectionEpoch: state.connectionEpoch,
-            desktopAvailable: isDesktopPanelAvailable(view.gateway),
+            desktopAvailable:
+              isDesktopPanelAvailable(view.gateway) &&
+              (hasResourceSlot(state.sidebarLayout, "desktop") || !pendingReconnectReply(client)),
             placement: session?.placement,
             sessionId: session?.sessionId,
             execNode: session?.execNode,

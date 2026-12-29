@@ -4,12 +4,14 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { setCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata.test-support.js";
 import { resolveInstalledPluginIndexPolicyHash } from "../plugins/installed-plugin-index-policy.js";
 import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
+import { createEmptyPluginMetadataSnapshot } from "../plugins/plugin-metadata-empty.test-support.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
 import { finalizePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { resetPluginRuntimeStateForTest } from "../plugins/runtime.js";
 import { clearSecretsRuntimeSnapshot } from "../secrets/runtime.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
+import { createEmptyPreparedModelRuntimeFixture } from "./embedded-agent-runner/model.fixture.test-support.js";
 import { configFor } from "./model-auth.fixtures.test-support.js";
 import { createOpenClawTools } from "./openclaw-tools.js";
 import {
@@ -117,6 +119,40 @@ function installSnapshot(
 }
 
 describe("optional media tool factory planning", () => {
+  it("registers view_image when the run's catalog lists a usable vision default", () => {
+    const config: OpenClawConfig = {
+      agents: { defaults: { model: { primary: "deepseek/deepseek-vl" } } },
+    };
+    installSnapshot(config, []);
+    const catalogWith = (input: Array<"text" | "image">) => ({
+      entries: [{ provider: "deepseek", id: "deepseek-vl", name: "deepseek-vl", input }],
+      routeVariants: [],
+    });
+    const available = (admitted: Array<"text" | "image">, authStore: AuthProfileStore) =>
+      resolveImageToolFactoryAvailable({
+        config,
+        agentDir: "/agent",
+        authStore,
+        preparedModelRuntime: {
+          ...createEmptyPreparedModelRuntimeFixture({
+            agentDir: "/agent",
+            config,
+            metadataSnapshot: createEmptyPluginMetadataSnapshot(),
+            createStores: () => expect.fail("Registration must not acquire stores"),
+          }),
+          modelCatalog: catalogWith(["text", "image"]),
+          capturedModelCatalog: {
+            admitted: catalogWith(admitted),
+            published: catalogWith(["text", "image"]),
+          },
+        },
+      });
+
+    expect(available(["text", "image"], createAuthStore(["deepseek"]))).toBe(true);
+    expect(available(["text", "image"], createAuthStore())).toBe(false);
+    expect(available(["text"], createAuthStore(["deepseek"]))).toBe(false);
+  });
+
   it("requires a filesystem bridge for sandboxed media tools", () => {
     const config = createExplicitMediaModelConfig();
     installSnapshot(config, createStandardMediaPlugins());
@@ -215,6 +251,7 @@ describe("optional media tool factory planning", () => {
     const snapshot = installSnapshot(config, []);
     const preparedModelRuntime = {
       metadataSnapshot: snapshot,
+      modelCatalog: { entries: [], routeVariants: [] },
       mediaCapabilityProviders: { mediaUnderstandingProviders: [] },
     } as never;
     const oauthStore = createAuthStore();
@@ -244,6 +281,7 @@ describe("optional media tool factory planning", () => {
       expect(
         available(oauthStore, {
           metadataSnapshot: snapshot,
+          modelCatalog: { entries: [], routeVariants: [] },
           mediaCapabilityProviders: { mediaUnderstandingProviders },
         }),
       ).toBe(expected);
@@ -350,6 +388,114 @@ describe("optional media tool factory planning", () => {
       videoGenerate: true,
       musicGenerate: true,
       pdf: true,
+    });
+  });
+
+  it.each([
+    {
+      label: "selected alias",
+      bound: false,
+      selectedTarget: "selected-auth",
+      credentialProvider: "selected-auth",
+      expected: true,
+    },
+    {
+      label: "foreign alias",
+      bound: false,
+      selectedTarget: "selected-auth",
+      credentialProvider: "ambient-auth",
+      expected: false,
+    },
+    {
+      label: "no selected alias",
+      bound: false,
+      selectedTarget: undefined,
+      credentialProvider: "ambient-auth",
+      expected: false,
+    },
+    {
+      label: "selected alias binding",
+      bound: true,
+      selectedTarget: "selected-auth",
+      credentialProvider: "selected-auth",
+      expected: true,
+    },
+  ])(
+    "keeps generation auth aliases in the prepared metadata snapshot: $label",
+    ({ bound, selectedTarget, credentialProvider, expected }) => {
+      const config: OpenClawConfig = bound
+        ? {
+            models: {
+              providers: {
+                "generation-alias": {
+                  baseUrl: "https://generation.example/v1",
+                  models: [],
+                  apiKey: `${credentialProvider}:default`,
+                },
+              },
+            },
+          }
+        : {};
+      const plugin = (target?: string): PluginManifestRecord => ({
+        ...createPlugin({
+          id: "generation-owner",
+          contracts: { imageGenerationProviders: ["generation-alias"] },
+        }),
+        ...(target ? { providerAuthAliases: { "generation-alias": target } } : {}),
+      });
+      const selected = installSnapshot(config, [plugin(selectedTarget)]);
+      installSnapshot(config, [plugin("ambient-auth")]);
+      const preparedModelRuntime = createEmptyPreparedModelRuntimeFixture({
+        agentDir: "/agent",
+        config,
+        metadataSnapshot: selected,
+        createStores: () => expect.fail("Factory planning must not acquire stores"),
+      });
+      expect(
+        resolveOptionalMediaToolFactoryPlan({
+          config,
+          authStore: createAuthStore([credentialProvider]),
+          preparedModelRuntime,
+        }).imageGenerate,
+      ).toBe(expected);
+    },
+  );
+
+  it("does not plan generation tools from a stored key excluded by auth order", () => {
+    vi.stubEnv("GEMINI_API_KEY", "");
+    vi.stubEnv("GOOGLE_API_KEY", "");
+    const config: OpenClawConfig = { auth: { order: { google: ["google:plan"] } } };
+    installSnapshot(config, [
+      createPlugin({
+        id: "google",
+        contracts: {
+          imageGenerationProviders: ["google"],
+          videoGenerationProviders: ["google"],
+          musicGenerationProviders: ["google"],
+        },
+        setupProviders: [{ id: "google", envVars: ["GEMINI_API_KEY", "GOOGLE_API_KEY"] }],
+      }),
+    ]);
+    const authStore = createAuthStore(["google"]);
+    authStore.profiles["google:plan"] = {
+      provider: "google",
+      type: "oauth",
+      access: "synthetic-plan",
+      refresh: "synthetic-refresh",
+      expires: Date.now() + 60_000,
+    };
+    const toolNames = createOpenClawTools({
+      config,
+      agentDir: "/tmp/openclaw-agent-main",
+      authProfileStore: authStore,
+    }).map((tool) => tool.name);
+    expect(toolNames).not.toContain("image_generate");
+    expect(toolNames).not.toContain("video_generate");
+    expect(toolNames).not.toContain("music_generate");
+    expect(resolveOptionalMediaToolFactoryPlan({ config, authStore })).toMatchObject({
+      imageGenerate: false,
+      videoGenerate: false,
+      musicGenerate: false,
     });
   });
 

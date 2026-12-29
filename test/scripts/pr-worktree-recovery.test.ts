@@ -22,6 +22,10 @@ import {
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { withNodeRuntimePath } from "../../node-runtime-env.mjs";
+import {
+  type DependencyInputAudit,
+  projectDependencyInputs,
+} from "../../scripts/pr-lib/materialize-dependencies.mjs";
 import { requireNodeTool } from "../helpers/node-toolchain.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createIndependentPrFixtureEnv } from "./pr-wrapper.test-support.js";
@@ -197,18 +201,18 @@ if (JSON.stringify(args) === JSON.stringify(['api', 'user', '--include'])) {
     const files = {
       "scripts/pr": "#!/bin/bash\n",
       "scripts/pr-lib/wrapper-components.txt": "scripts/dependency-hook.mjs\n",
-      "scripts/pr-lib/dependency-inputs.json": JSON.stringify({
-        files: ["scripts/dependency-hook.mjs"],
-        directories: ["packages/native/src"],
-        presence: ["optional"],
-        auditSha256: "stale-cache-audit",
-      }),
+      "scripts/pr-lib/dependency-inputs.json": readFileSync(
+        "scripts/pr-lib/dependency-inputs.json",
+        "utf8",
+      ),
       "scripts/pr-lib/owner.mjs": "export const owner = 1;\n",
       "scripts/dependency-hook.mjs": "export const hook = 1;\n",
+      "scripts/generate-control-ui-validators.mts": "export const validator = 1;\n",
+      "openclaw.mjs": "#!/usr/bin/env node\n",
       "package.json": "{}\n",
-      "packages/native/package.json": "{}\n",
+      "packages/gateway-protocol/package.json": "{}\n",
       "packages/café/package.json": "{}\n",
-      "packages/native/src/native.ts": "export const native = 1;\n",
+      "packages/gateway-protocol/src/native.ts": "export const native = 1;\n",
       "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
       "pnpm-workspace.yaml": "packages: []\n",
       ".npmrc": "node-linker=isolated\n",
@@ -482,13 +486,10 @@ if (JSON.stringify(args) === JSON.stringify(['api', 'user', '--include'])) {
   };
 }
 
-function advanceWorkflow(f: Awaited<ReturnType<typeof fixture>>, name: string, contents: string) {
-  mkdirSync(path.dirname(path.join(f.root, name)), { recursive: true });
-  writeFileSync(path.join(f.root, name), contents);
-  f.git(["add", "--", name]);
-  f.git(["commit", "-qm", "advance current workflow"]);
-  const current = f.git(["rev-parse", "HEAD"]);
-  f.git(["update-ref", "refs/remotes/origin/main", current]);
+type RecoveryFixture = Awaited<ReturnType<typeof fixture>>;
+type RecoveryResult = Awaited<ReturnType<RecoveryFixture["run"]>>;
+
+function configureLocalOrigin(f: RecoveryFixture) {
   f.git([
     "config",
     "--add",
@@ -496,6 +497,35 @@ function advanceWorkflow(f: Awaited<ReturnType<typeof fixture>>, name: string, c
     "https://github.com/openclaw/openclaw",
   ]);
   f.git(["remote", "set-url", "origin", "https://github.com/openclaw/openclaw"]);
+}
+
+function expectRecoverySuccess(result: RecoveryResult) {
+  expect(result.status, result.stderr).toBe(0);
+}
+
+function expectRecoveryFailure(result: RecoveryResult, message: string) {
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain(message);
+}
+
+function expectPlanPreserved(
+  f: RecoveryFixture,
+  plan: Buffer,
+  before: ReturnType<RecoveryFixture["preserved"]>,
+) {
+  expect(readFileSync(f.plan)).toEqual(plan);
+  expect(f.preserved()).toEqual(before);
+  expect(existsSync(path.join(f.worktree, ".local"))).toBe(false);
+}
+
+function advanceWorkflow(f: RecoveryFixture, name: string, contents: string) {
+  mkdirSync(path.dirname(path.join(f.root, name)), { recursive: true });
+  writeFileSync(path.join(f.root, name), contents);
+  f.git(["add", "--", name]);
+  f.git(["commit", "-qm", "advance current workflow"]);
+  const current = f.git(["rev-parse", "HEAD"]);
+  f.git(["update-ref", "refs/remotes/origin/main", current]);
+  configureLocalOrigin(f);
   const selected = f.selectCurrent();
   expect(selected.status, selected.stderr).toBe(0);
   expect(selected.stdout.trim()).toBe(`${f.binding}\t${current}`);
@@ -555,13 +585,7 @@ fs.mkdirSync = function(target, ...args) {
 
   it("selects authenticated current recovery without replacing the retained binding", async () => {
     const f = await fixture();
-    f.git([
-      "config",
-      "--add",
-      `url.file://${f.root}.insteadOf`,
-      "https://github.com/openclaw/openclaw",
-    ]);
-    f.git(["remote", "set-url", "origin", "https://github.com/openclaw/openclaw"]);
+    configureLocalOrigin(f);
     f.git(["commit", "--allow-empty", "-qm", "current recovery tooling"]);
     const current = f.git(["rev-parse", "HEAD"]);
     f.git(["update-ref", "refs/remotes/origin/main", current]);
@@ -580,12 +604,10 @@ fs.mkdirSync = function(target, ...args) {
     expect(refused.status).not.toBe(0);
     expect(refused.stderr).toContain("local changes");
     expect(existsSync(f.admin)).toBe(true);
-    const planned = await f.run("plan");
-    expect(planned.status, planned.stderr).toBe(0);
+    expectRecoverySuccess(await f.run("plan"));
     const seal = sha(readFileSync(f.plan));
     expect(f.preserved()).toEqual(before);
-    const restored = await f.run("apply", seal);
-    expect(restored.status, restored.stderr).toBe(0);
+    expectRecoverySuccess(await f.run("apply", seal));
     expect(f.preserved()).toEqual(before);
     expect(readFileSync(path.join(f.worktree, "removed/text.txt"), "utf8")).toBe(
       "restored text\r\n",
@@ -625,13 +647,7 @@ fs.mkdirSync = function(target, ...args) {
         .map((line) => JSON.parse(line));
       const postCalls = calls.filter((args) => args.includes("subject=PR_fixture"));
       expect(postCalls).toHaveLength(1);
-      f.git([
-        "config",
-        "--add",
-        `url.file://${f.root}.insteadOf`,
-        "https://github.com/openclaw/openclaw",
-      ]);
-      f.git(["remote", "set-url", "origin", "https://github.com/openclaw/openclaw"]);
+      configureLocalOrigin(f);
       const before = f.preserved();
       const selected = f.selectCurrent();
       const planned = await f.run("plan", "", "", false, true);
@@ -648,8 +664,7 @@ fs.mkdirSync = function(target, ...args) {
       expect(selected.status, selected.stderr).toBe(0);
       expect(selected.stdout.trim()).toBe(`${f.binding}\t${f.head}`);
       expect(planned.status, planned.stderr).toBe(0);
-      const restored = await f.run("apply", sha(readFileSync(f.plan)), "", false, true);
-      expect(restored.status, restored.stderr).toBe(0);
+      expectRecoverySuccess(await f.run("apply", sha(readFileSync(f.plan)), "", false, true));
       expect(f.preserved()).toEqual(before);
       expect(f.git(["status", "--porcelain", "--untracked-files=no"], f.worktree)).toBe("");
       const cleaned = f.cleanup();
@@ -665,10 +680,8 @@ fs.mkdirSync = function(target, ...args) {
       const f = await fixture({ profile });
       const source = path.join(f.worktree, ".openclaw/worktree-profiles/gateway");
       const original = profile === "present" ? lstatSync(source).ino : undefined;
-      const planned = await f.run("plan");
-      expect(planned.status, planned.stderr).toBe(0);
-      const applied = await f.run("apply", sha(readFileSync(f.plan)));
-      expect(applied.status, applied.stderr).toBe(0);
+      expectRecoverySuccess(await f.run("plan"));
+      expectRecoverySuccess(await f.run("apply", sha(readFileSync(f.plan))));
       expect(readFileSync(source, "utf8")).toBe("[profile]\n");
       if (original !== undefined) {
         expect(lstatSync(source).ino).toBe(original);
@@ -679,10 +692,8 @@ fs.mkdirSync = function(target, ...args) {
   it("uses native physical placement through a symlinked worktree parent", async () => {
     const f = await fixture({ relocated: true });
     const before = f.preserved();
-    const planned = await f.run("plan");
-    expect(planned.status, planned.stderr).toBe(0);
-    const applied = await f.run("apply", sha(readFileSync(f.plan)));
-    expect(applied.status, applied.stderr).toBe(0);
+    expectRecoverySuccess(await f.run("plan"));
+    expectRecoverySuccess(await f.run("apply", sha(readFileSync(f.plan))));
     expect(f.preserved()).toEqual(before);
     expect(f.git(["status", "--porcelain", "--untracked-files=no"], f.worktree)).toBe("");
   });
@@ -699,8 +710,7 @@ fs.mkdirSync = function(target, ...args) {
     "seal",
   ])("refuses changed %s without overwriting surviving contents", async (fault) => {
     const f = await fixture();
-    const planned = await f.run("plan");
-    expect(planned.status, planned.stderr).toBe(0);
+    expectRecoverySuccess(await f.run("plan"));
     const seal = sha(readFileSync(f.plan));
     if (fault === "survivor") {
       writeFileSync(path.join(f.worktree, "survivor.txt"), "new operator work\n");
@@ -746,9 +756,7 @@ fs.mkdirSync = function(target, ...args) {
     const f = await fixture();
     writeFileSync(path.join(f.root, ".git/info/attributes"), "removed/** filter=private\n");
     const before = f.preserved();
-    const result = await f.run("plan");
-    expect(result.status).not.toBe(0);
-    expect(result.stderr).toContain("selected external filters");
+    expectRecoveryFailure(await f.run("plan"), "selected external filters");
     expect(existsSync(f.plan)).toBe(false);
     expect(existsSync(f.plan + ".files")).toBe(false);
     expect(f.preserved()).toEqual(before);
@@ -758,9 +766,7 @@ fs.mkdirSync = function(target, ...args) {
     const f = await fixture();
     const blob = f.git(["rev-parse", "HEAD:removed/text.txt"]);
     rmSync(path.join(f.root, ".git/objects", blob.slice(0, 2), blob.slice(2)));
-    const result = await f.run("plan");
-    expect(result.status).not.toBe(0);
-    expect(result.stderr).toContain("not resident");
+    expectRecoveryFailure(await f.run("plan"), "not resident");
     expect(existsSync(f.plan)).toBe(false);
     expect(existsSync(f.plan + ".files")).toBe(false);
   });
@@ -769,9 +775,10 @@ fs.mkdirSync = function(target, ...args) {
     const f = await fixture();
     expect((await f.run("plan")).status).toBe(0);
     const before = f.preserved();
-    const result = await f.run("apply", sha(readFileSync(f.plan)), "", true);
-    expect(result.status).not.toBe(0);
-    expect(result.stderr).toContain("native PR operation lock");
+    expectRecoveryFailure(
+      await f.run("apply", sha(readFileSync(f.plan)), "", true),
+      "native PR operation lock",
+    );
     expect(f.preserved()).toEqual(before);
     expect(existsSync(path.join(f.worktree, ".local"))).toBe(false);
   });
@@ -781,9 +788,7 @@ fs.mkdirSync = function(target, ...args) {
     const preload = path.join(f.directory, "capacity.cjs");
     writeFileSync(preload, "require('node:fs').statfsSync=()=>({bavail:0n,bsize:4096n});\n");
     const before = f.preserved();
-    const result = await f.run("plan", "", preload);
-    expect(result.status).not.toBe(0);
-    expect(result.stderr).toContain("Insufficient capacity");
+    expectRecoveryFailure(await f.run("plan", "", preload), "Insufficient capacity");
     expect(existsSync(f.plan + ".files")).toBe(false);
     expect(f.preserved()).toEqual(before);
   });
@@ -796,9 +801,10 @@ fs.mkdirSync = function(target, ...args) {
       `const fs=require('node:fs'); const inspect=fs.statfsSync;
 fs.statfsSync=(target,options)=>{const value=inspect(target,options); return String(target)===${JSON.stringify(f.directory)} ? {...value,bavail:0n} : value;};`,
     );
-    const result = await f.run("plan", "", preload);
-    expect(result.status).not.toBe(0);
-    expect(result.stderr).toContain("Insufficient capacity for recovery staging");
+    expectRecoveryFailure(
+      await f.run("plan", "", preload),
+      "Insufficient capacity for recovery staging",
+    );
     expect(existsSync(f.plan + ".files")).toBe(false);
     expect(existsSync(path.join(f.worktree, ".local"))).toBe(false);
   });
@@ -813,10 +819,8 @@ fs.statfsSync=(target,options)=>{const value=inspect(target,options); if(!option
 const bytes=String(target)===${JSON.stringify(f.worktree)} ? 70n*1024n*1024n : 128n*1024n*1024n;
 return {...value,bavail:bytes/value.bsize};};`,
     );
-    const planned = await f.run("plan", "", preload);
-    expect(planned.status, planned.stderr).toBe(0);
-    const applied = await f.run("apply", sha(readFileSync(f.plan)), preload);
-    expect(applied.status, applied.stderr).toBe(0);
+    expectRecoverySuccess(await f.run("plan", "", preload));
+    expectRecoverySuccess(await f.run("apply", sha(readFileSync(f.plan)), preload));
     expect(statSync(path.join(f.worktree, "removed/bulk.bin")).size).toBe(2 * 1024 * 1024);
   });
 
@@ -829,20 +833,20 @@ return {...value,bavail:bytes/value.bsize};};`,
       scenario,
       scenario === "self" ? f.worktree : "/unrelated",
     );
-    const planned = await f.run("plan", "", preload);
-    expect(planned.status, planned.stderr).toBe(0);
+    expectRecoverySuccess(await f.run("plan", "", preload));
     const seal = sha(readFileSync(f.plan));
     const before = f.preserved();
-    const applied = await f.run(
-      "apply",
-      seal,
-      writeHolderScan(
-        f.directory,
-        scenario,
-        scenario === "self" ? path.join(f.admin, "index") : "/unrelated",
+    expectRecoverySuccess(
+      await f.run(
+        "apply",
+        seal,
+        writeHolderScan(
+          f.directory,
+          scenario,
+          scenario === "self" ? path.join(f.admin, "index") : "/unrelated",
+        ),
       ),
     );
-    expect(applied.status, applied.stderr).toBe(0);
     expect(f.preserved()).toEqual(before);
     expect(f.git(["status", "--porcelain", "--untracked-files=no"], f.worktree)).toBe("");
   });
@@ -857,13 +861,10 @@ return {...value,bavail:bytes/value.bsize};};`,
       const plan = mode === "apply" ? readFileSync(f.plan) : undefined;
       const before = f.preserved();
       for (const target of [f.worktree, path.join(f.admin, "index")]) {
-        const result = await f.run(
-          mode,
-          plan ? sha(plan) : "",
-          writeHolderScan(f.directory, "foreign", target),
+        expectRecoveryFailure(
+          await f.run(mode, plan ? sha(plan) : "", writeHolderScan(f.directory, "foreign", target)),
+          "holder PID 2147483647",
         );
-        expect(result.status).not.toBe(0);
-        expect(result.stderr).toContain("holder PID 2147483647");
         expect(f.preserved()).toEqual(before);
         expect(existsSync(path.join(f.worktree, "removed"))).toBe(false);
         expect(existsSync(path.join(f.worktree, ".local"))).toBe(false);
@@ -885,9 +886,10 @@ return {...value,bavail:bytes/value.bsize};};`,
       const before = f.preserved();
       for (const mode of ["plan", "apply"] as const) {
         const plan = mode === "apply" ? readFileSync(f.plan) : undefined;
-        const result = await f.run(mode, plan ? sha(plan) : "", preload);
-        expect(result.status).not.toBe(0);
-        expect(result.stderr).toContain("Recovery holder inspection incomplete");
+        expectRecoveryFailure(
+          await f.run(mode, plan ? sha(plan) : "", preload),
+          "Recovery holder inspection incomplete",
+        );
         expect(f.preserved()).toEqual(before);
         expect(existsSync(path.join(f.worktree, "removed"))).toBe(false);
         expect(existsSync(path.join(f.worktree, ".local"))).toBe(false);
@@ -942,14 +944,10 @@ return {...value,bavail:bytes/value.bsize};};`,
       `const fs=require('node:fs'); const write=fs.writeFileSync;
 fs.writeFileSync=(fd,data,...args)=>{if(typeof fd==='number' && String(data).includes('"identity"') && String(data).includes('"path"')) throw new Error('fixture unreceipted publication'); return write(fd,data,...args);};`,
     );
-    const interrupted = await f.run("apply", seal, preload);
-    expect(interrupted.status).not.toBe(0);
-    expect(interrupted.stderr).toContain("fixture unreceipted publication");
+    expectRecoveryFailure(await f.run("apply", seal, preload), "fixture unreceipted publication");
     const published = path.join(f.worktree, "removed/execute.sh");
     const before = { bytes: readFileSync(published), inode: statSync(published).ino };
-    const resumed = await f.run("apply", seal);
-    expect(resumed.status).not.toBe(0);
-    expect(resumed.stderr).toContain("Unreceipted recovery destination appeared");
+    expectRecoveryFailure(await f.run("apply", seal), "Unreceipted recovery destination appeared");
     expect({ bytes: readFileSync(published), inode: statSync(published).ino }).toEqual(before);
   });
 
@@ -964,23 +962,17 @@ fs.writeFileSync=(fd,data,...args)=>{if(typeof fd==='number' && String(data).inc
 const write=fs.writeFileSync; fs.writeFileSync=(fd,data,...args)=>{const result=write(fd,data,...args); if(typeof fd==='number' && String(data).includes('"identity"') && String(data).includes('"path"')) written=true; return result;};
 fs.fsyncSync=(fd)=>{sync(fd); if(written) throw new Error('fixture post-receipt interruption');};`,
     );
-    const interrupted = await f.run("apply", seal, preload);
-    expect(interrupted.status).not.toBe(0);
-    expect(interrupted.stderr).toContain("fixture post-receipt interruption");
+    expectRecoveryFailure(await f.run("apply", seal, preload), "fixture post-receipt interruption");
     const journal = path.join(f.worktree, `.local/worktree-recovery.${seal}/published.jsonl`);
     expect(readFileSync(journal, "utf8").trim().split("\n")).toHaveLength(1);
-    const resumed = await f.run("apply", seal);
-    expect(resumed.status, resumed.stderr).toBe(0);
+    expectRecoverySuccess(await f.run("apply", seal));
     writeFileSync(journal, readFileSync(journal, "utf8") + "{");
-    const refused = await f.run("apply", seal);
-    expect(refused.status).not.toBe(0);
-    expect(refused.stderr).toContain("Torn recovery publication receipt");
+    expectRecoveryFailure(await f.run("apply", seal), "Torn recovery publication receipt");
   });
 
   it("resumes the same sealed partial recovery after an unrelated main advance", async () => {
     const f = await fixture({ workflowInputs: true });
-    const planned = await f.run("plan");
-    expect(planned.status, planned.stderr).toBe(0);
+    expectRecoverySuccess(await f.run("plan"));
     const plan = readFileSync(f.plan);
     const seal = sha(plan);
     expect(JSON.parse(plan.toString()).workflow).toBe(f.head);
@@ -991,9 +983,7 @@ fs.fsyncSync=(fd)=>{sync(fd); if(written) throw new Error('fixture post-receipt 
 const write=fs.writeFileSync; fs.writeFileSync=(fd,data,...args)=>{const result=write(fd,data,...args); if(typeof fd==='number' && String(data).includes('"identity"') && String(data).includes('"path"')) written=true; return result;};
 fs.fsyncSync=(fd)=>{sync(fd); if(written) throw new Error('fixture workflow interruption');};`,
     );
-    const interrupted = await f.run("apply", seal, preload);
-    expect(interrupted.status).not.toBe(0);
-    expect(interrupted.stderr).toContain("fixture workflow interruption");
+    expectRecoveryFailure(await f.run("apply", seal, preload), "fixture workflow interruption");
     const journal = path.join(f.worktree, `.local/worktree-recovery.${seal}/published.jsonl`);
     const receipt = readFileSync(journal);
     expect(receipt.toString().trim().split("\n")).toHaveLength(1);
@@ -1001,25 +991,83 @@ fs.fsyncSync=(fd)=>{sync(fd); if(written) throw new Error('fixture workflow inte
     const published = lstatSync(path.join(f.worktree, first.path));
     const current = advanceWorkflow(f, "unrelated.md", "unrelated main change\n");
     expect(current).not.toBe(f.head);
-    const restored = await f.run("apply", seal, "", false, false, current);
-    expect(restored.status, restored.stderr).toBe(0);
+    expectRecoverySuccess(await f.run("apply", seal, "", false, false, current));
     expect(readFileSync(f.plan)).toEqual(plan);
     expect(readFileSync(journal).subarray(0, receipt.length)).toEqual(receipt);
     expect(lstatSync(path.join(f.worktree, first.path)).ino).toBe(published.ino);
     expect(f.git(["status", "--porcelain", "--untracked-files=no"], f.worktree)).toBe("");
   });
 
+  function pinAudit(f: RecoveryFixture, manifestRevision?: string) {
+    const baseline = manifestRevision ?? f.head;
+    const file = "scripts/pr-lib/dependency-inputs.json";
+    const audit = JSON.parse(f.git(["show", `${f.head}:${file}`])) as DependencyInputAudit;
+    const rows = f.git(["ls-tree", "-r", "-z", baseline]).split("\0").filter(Boolean);
+    const { inputs } = projectDependencyInputs(rows, audit);
+    const auditSha256 = sha(Buffer.from(inputs.join("\0")));
+    const manifestMetadata = manifestRevision
+      ? {
+          "package.json": {
+            blob: f.git(["rev-parse", `${baseline}:package.json`]),
+            field: "testCommands",
+          },
+        }
+      : undefined;
+    return advanceWorkflow(f, file, JSON.stringify({ ...audit, auditSha256, manifestMetadata }));
+  }
+
+  it("resumes after a patch documentation change with a matching audit", async () => {
+    const f = await fixture({ workflowInputs: true });
+    const source = pinAudit(f);
+    expectRecoverySuccess(await f.run("plan", "", "", false, false, source));
+    const plan = readFileSync(f.plan);
+    const current = advanceWorkflow(f, "patches/README.md", "Updated patch notes\n");
+    expectRecoverySuccess(await f.run("apply", sha(plan), "", false, false, current));
+    expect(readFileSync(f.plan)).toEqual(plan);
+  });
+
+  it("keeps audited manifest edits distinct but resumes across patch documentation", async () => {
+    const f = await fixture({ workflowInputs: true });
+    const manifest = (test: string) => `${JSON.stringify({ scripts: { test } }, null, 2)}\n`;
+    pinAudit(f, advanceWorkflow(f, "package.json", manifest("node --test a")));
+    const command = manifest("node --test b");
+    const source = advanceWorkflow(f, "package.json", command);
+    expectRecoverySuccess(await f.run("plan", "", "", false, false, source));
+    const plan = readFileSync(f.plan);
+    const before = f.preserved();
+    const changed = advanceWorkflow(f, "package.json", manifest("node --test c"));
+    expectRecoveryFailure(
+      await f.run("apply", sha(plan), "", false, false, changed),
+      "Recovery workflow dependencies changed since planning",
+    );
+    expectPlanPreserved(f, plan, before);
+    advanceWorkflow(f, "package.json", command);
+    const current = advanceWorkflow(f, "patches/README.md", "Updated patch notes\n");
+    expectRecoverySuccess(await f.run("apply", sha(plan), "", false, false, current));
+    expect(readFileSync(f.plan)).toEqual(plan);
+  });
+
   it.each([
     "scripts/pr-lib/owner.mjs",
     "scripts/dependency-hook.mjs",
+    "scripts/generate-control-ui-validators.mts",
+    "scripts/protocol-gen-swift.js",
+    "scripts/runtime-postbuild-shared.mts",
+    "openclaw.mjs",
+    ".pr-dependency-check",
+    ".PR-BIN",
+    "ui/node_modules",
     "package.json",
     "packages/café/package.json",
     "pnpm-lock.yaml",
     "pnpm-workspace.yaml",
     ".npmrc",
     "patches/native.patch",
-    "packages/native/src/native.ts",
-    "optional/presence.txt",
+    "patches/custom.diff",
+    "patches/README.md",
+    "packages/gateway-protocol/src/native.ts",
+    "packages/gateway-protocol/src/new.ts/README.md",
+    "git-hooks/presence.txt",
   ])("refuses a sealed plan after current workflow input changes: %s", async (name) => {
     const f = await fixture({ workflowInputs: true });
     expect((await f.run("plan")).status).toBe(0);
@@ -1031,31 +1079,28 @@ fs.fsyncSync=(fd)=>{sync(fd); if(written) throw new Error('fixture workflow inte
     const result = await f.run("apply", sha(plan), "", false, false, current);
     expect(result.status).not.toBe(0);
     expect(result.stderr).toMatch(/Recovery workflow (code|dependencies) changed since planning/);
-    expect(readFileSync(f.plan)).toEqual(plan);
-    expect(f.preserved()).toEqual(before);
-    expect(existsSync(path.join(f.worktree, ".local"))).toBe(false);
+    expectPlanPreserved(f, plan, before);
   });
 
   it("refuses a changed target behind an unchanged selected dependency symlink", async () => {
     const f = await fixture({ workflowInputs: true });
-    const input = path.join(f.root, "packages/native/src/native.ts");
+    const name = "packages/gateway-protocol/src/native.ts";
+    const input = path.join(f.root, name);
     rmSync(input);
     symlinkSync("../../../unselected.ts", input);
-    f.git(["add", "--", "packages/native/src/native.ts"]);
+    f.git(["add", "--", name]);
     const source = advanceWorkflow(f, "unselected.ts", "export const input = 1;\n");
-    const planned = await f.run("plan", "", "", false, false, source);
-    expect(planned.status, planned.stderr).toBe(0);
+    expectRecoverySuccess(await f.run("plan", "", "", false, false, source));
     const plan = readFileSync(f.plan);
     const before = f.preserved();
-    const link = f.git(["rev-parse", `${source}:packages/native/src/native.ts`]);
+    const link = f.git(["rev-parse", `${source}:${name}`]);
     const current = advanceWorkflow(f, "unselected.ts", "export const input = 2;\n");
-    expect(f.git(["rev-parse", `${current}:packages/native/src/native.ts`])).toBe(link);
-    const result = await f.run("apply", sha(plan), "", false, false, current);
-    expect(result.status).not.toBe(0);
-    expect(result.stderr).toContain("Recovery workflow indirect inputs changed since planning");
-    expect(readFileSync(f.plan)).toEqual(plan);
-    expect(f.preserved()).toEqual(before);
-    expect(existsSync(path.join(f.worktree, ".local"))).toBe(false);
+    expect(f.git(["rev-parse", `${current}:${name}`])).toBe(link);
+    expectRecoveryFailure(
+      await f.run("apply", sha(plan), "", false, false, current),
+      "Recovery workflow indirect inputs changed since planning",
+    );
+    expectPlanPreserved(f, plan, before);
   });
 
   it("refuses a workflow outside the sealed plan's ancestry", async () => {
@@ -1068,9 +1113,7 @@ fs.fsyncSync=(fd)=>{sync(fd); if(written) throw new Error('fixture workflow inte
     const unrelated = f.git(["rev-parse", "HEAD"]);
     const result = await f.run("apply", sha(plan), "", false, false, unrelated);
     expect(result.status).not.toBe(0);
-    expect(readFileSync(f.plan)).toEqual(plan);
-    expect(f.preserved()).toEqual(before);
-    expect(existsSync(path.join(f.worktree, ".local"))).toBe(false);
+    expectPlanPreserved(f, plan, before);
   });
 
   it.each(["unavailable", "non-commit"] as const)(
@@ -1086,9 +1129,7 @@ fs.fsyncSync=(fd)=>{sync(fd); if(written) throw new Error('fixture workflow inte
       writeFileSync(f.plan, bytes);
       const result = await f.run("apply", sha(bytes));
       expect(result.status).not.toBe(0);
-      expect(readFileSync(f.plan)).toEqual(bytes);
-      expect(f.preserved()).toEqual(before);
-      expect(existsSync(path.join(f.worktree, ".local"))).toBe(false);
+      expectPlanPreserved(f, bytes, before);
     },
   );
 });

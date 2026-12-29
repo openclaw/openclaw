@@ -1,8 +1,10 @@
 import { onSettled } from "solid-js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
+import { t } from "../../lib/reactive/i18n.ts";
 import { projectMutableSource } from "../../lib/reactive/projection.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
+import { showToast } from "../../lib/toast.ts";
 import type {
   LogbookStatusPayload,
   LogbookTimelinePayload,
@@ -24,7 +26,10 @@ export function shiftDay(day: string, deltaDays: number): string {
   return localDayKey(base);
 }
 
-export function createLogbook(initialClient: GatewayBrowserClient | null) {
+export function createLogbook(
+  initialClient: GatewayBrowserClient | null,
+  getRetired?: () => Promise<void>,
+) {
   const state: LogbookUiState = {
     day: localDayKey(),
     status: null,
@@ -47,10 +52,16 @@ export function createLogbook(initialClient: GatewayBrowserClient | null) {
   let backgroundRefresh: Promise<void> | null = null;
   let backgroundRefreshQueued = false;
   let dayLifetime = Promise.withResolvers<void>();
+  const pendingStandups = new Set<string>();
   const frameLoads = new Map<number, Promise<string | undefined>>();
   let notify = () => {};
   type PendingAction = "capturePending" | "analysisPending" | "standupLoading" | "askLoading";
-  let errorOwner: "load" | Exclude<PendingAction, "analysisPending"> = "load";
+  const actionToasts = new Map<PendingAction, AbortController>();
+  function dismissActionToast(action: PendingAction) {
+    actionToasts.get(action)?.abort();
+    actionToasts.delete(action);
+  }
+  let errorOwner: "load" | "standupLoading" | "askLoading" = "load";
   function setError(error: string | null, owner: typeof errorOwner = "load") {
     state.error = error;
     errorOwner = owner;
@@ -58,14 +69,16 @@ export function createLogbook(initialClient: GatewayBrowserClient | null) {
   const projection = projectMutableSource(state, (source) => source);
   notify = projection.publish;
   function resetDay(day: string) {
+    dismissActionToast("standupLoading");
     dayLifetime.resolve();
     dayLifetime = Promise.withResolvers<void>();
     state.day = day;
     state.timeline = null;
     state.standup = null;
+    state.standupLoading = pendingStandups.has(day);
     state.askAnswer = null;
     state.askLoading = false;
-    if (errorOwner === "askLoading") {
+    if (errorOwner === "askLoading" || errorOwner === "standupLoading") {
       setError(null);
     }
   }
@@ -188,9 +201,20 @@ export function createLogbook(initialClient: GatewayBrowserClient | null) {
     if (!current || state[pending]) {
       return undefined;
     }
-    const askDay = pending === "askLoading" ? dayLifetime : null;
-    const isCurrent = () => client === current && (askDay === null || askDay === dayLifetime);
+    const actionDay = dayLifetime;
+    const routeLifetime = getRetired?.();
+    const retainedStandup = state.standup !== null;
+    const askDay = pending === "askLoading" ? actionDay : null;
+    const standupDay = pending === "standupLoading" ? state.day : null;
+    if (standupDay !== null) {
+      pendingStandups.add(standupDay);
+    }
+    const isCurrent = () =>
+      client === current &&
+      (askDay === null || askDay === dayLifetime) &&
+      (standupDay === null || standupDay === state.day);
     state[pending] = true;
+    dismissActionToast(pending);
     if (errorOwner === pending) {
       setError(null, pending);
     }
@@ -199,15 +223,37 @@ export function createLogbook(initialClient: GatewayBrowserClient | null) {
       try {
         await run(current, isCurrent);
       } catch (error) {
-        if (isCurrent()) {
-          const message = formatUiError(error);
-          if (pending === "analysisPending") {
-            state.analysisError = message;
+        if (
+          isCurrent() &&
+          getRetired?.() === routeLifetime &&
+          (pending !== "standupLoading" || dayLifetime === actionDay)
+        ) {
+          if (pending === "askLoading" || (pending === "standupLoading" && retainedStandup)) {
+            setError(formatUiError(error), pending);
           } else {
-            setError(message, pending);
+            if (pending === "analysisPending") {
+              state.analysisError = null;
+            }
+            const title =
+              pending === "capturePending"
+                ? "logbook.actions.captureUnconfirmed"
+                : pending === "analysisPending"
+                  ? "logbook.actions.analysisUnconfirmed"
+                  : "logbook.standup.unavailable";
+            const toast = new AbortController();
+            actionToasts.set(pending, toast);
+            showToast({
+              severity: "error",
+              message: t(title),
+              signal: toast.signal,
+              description: error == null ? undefined : formatUiError(error) || undefined,
+            });
           }
         }
       } finally {
+        if (standupDay !== null) {
+          pendingStandups.delete(standupDay);
+        }
         if (isCurrent()) {
           state[pending] = false;
           notify();
@@ -224,6 +270,10 @@ export function createLogbook(initialClient: GatewayBrowserClient | null) {
     }
     return () => {
       dayLifetime.resolve();
+      for (const toast of actionToasts.values()) {
+        toast.abort();
+      }
+      actionToasts.clear();
       poll.stop();
       client = null;
       backgroundRefreshQueued = false;
@@ -321,7 +371,7 @@ export function createLogbook(initialClient: GatewayBrowserClient | null) {
           "logbook.standup",
           { day: requestedDay, refresh },
         );
-        if (isCurrent() && state.day === requestedDay) {
+        if (isCurrent()) {
           state.standup = standup;
         }
       });

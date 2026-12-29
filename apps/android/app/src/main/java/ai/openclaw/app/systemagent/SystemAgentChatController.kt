@@ -53,6 +53,7 @@ data class SystemAgentChatQuestion(
   val header: String,
   val question: String,
   val options: List<SystemAgentChatQuestionOption>,
+  val id: String? = null,
 )
 
 data class SystemAgentChatMessage(
@@ -355,7 +356,7 @@ internal class SystemAgentChatController(
       }
     if (parsed.map { it.label.lowercase() }.toSet().size != parsed.size) return null
     if (parsed.count { it.recommended } > 1) return null
-    return SystemAgentChatQuestion(header = header, question = question, options = parsed)
+    return SystemAgentChatQuestion(header = header, question = question, options = parsed, id = root.trimmedString("id"))
   }
 }
 

@@ -21,6 +21,9 @@ const ttsRuntimeLoader = createLazyImportLoader(() => import("../../tts/tts.runt
 export const QUEUE_CAP_REJECTION_TEXT =
   "This message was not queued because the session queue is full. Please try again after the current response finishes.";
 
+export const REPLY_RUN_QUEUED_BEHIND_STUCK_RUN_TEXT =
+  "The earlier turn in this session is stuck and could not be stopped. Your message is queued but hasn’t run, and it runs only if that turn is cleared. To continue now, start a new session. Stop removes your queued message but doesn’t clear the stuck turn. Restarting the Gateway clears it.";
+
 export const COLLABORATIVE_STEERING_DISABLED_TEXT =
   "Someone else’s turn is still running, and collaborative steering is disabled. Your message wasn’t queued. Resend it as /followup <message> to run it afterward.\n\nAdmins can enable collaborative steering with messages.queue.allowCollaborativeSteering: true.";
 

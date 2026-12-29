@@ -49,7 +49,7 @@ it("releases unrelated backing storage from live, finished, and staged output", 
 });
 
 function makeSession(
-  params: Partial<Parameters<typeof createProcessSessionFixture>[0]> = {},
+  params: Partial<Parameters<typeof createProcessSessionFixture>[0]>,
 ): ProcessSession {
   const session = createProcessSessionFixture({
     id: "sess",
@@ -134,10 +134,12 @@ it("observes a durable process while unrelated background commands keep finishin
     drain: observe,
   };
   setDurableProcessObserver(observe);
-  for (let i = 0; i < 5; i++) {
-    vi.advanceTimersByTime(1_000);
+  for (let i = 0; i < 3; i++) {
+    vi.advanceTimersByTime(83);
     markExited(makeSession({ id: `ordinary-${i}` }), 0, null, "completed");
   }
+  expect(observe).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
   expect(observe).toHaveBeenCalledOnce();
 });
 

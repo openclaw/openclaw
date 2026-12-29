@@ -1,7 +1,7 @@
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { isAgentToolExecutionAvailable } from "../../agents/agent-tool-availability.js";
-import { applyEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { applyEmbeddedToolGrant } from "../../agents/embedded-agent-runner/run/attempt-tool-grant.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
 import {
@@ -119,7 +119,7 @@ async function runAndTouchSibling(params: {
               .map((tool) => [tool.name, isAgentToolExecutionAvailable(tool)]),
           ),
         };
-        const tools = applyEmbeddedAttemptToolsAllow(constructed, runParams.toolsAllow, {
+        const tools = applyEmbeddedToolGrant(constructed, runParams.toolsAllow, {
           toolMeta: getPluginToolMeta,
         });
         const automations = tools.find((tool) => tool.name === AUTOMATIONS_TOOL_NAME);

@@ -83,47 +83,100 @@ describe("plugin prerelease Telegram extension shards", () => {
     );
   });
 
-  it("supplements manifest-only and root tests for an older package-only planner", () => {
-    const sourceTest = "extensions/source-only/index.test.ts";
-    const rootTest = "extensions/root.test.ts";
-    const root = fixtures.target(
-      "openclaw-prerelease-source-owner-",
-      {
-        "scripts/lib/extension-test-plan.mjs": `
+  it.each(["static", "hook-only"])(
+    "supplements manifest-only and root tests for an older package-only planner (%s config)",
+    (configKind) => {
+      const sourceTest = "extensions/source-only/index.test.ts";
+      const rootTest = "extensions/root.test.ts";
+      const excludedTest = "extensions/source-only/ignored.test.ts";
+      const packagedTest = "extensions/packaged/index.test.ts";
+      const config = "test/vitest/vitest.extensions.config.ts";
+      const root = fixtures.target(
+        "openclaw-prerelease-source-owner-",
+        {
+          "scripts/lib/extension-test-plan.mjs": `
 import {globSync} from 'node:fs';
 export const DEFAULT_EXTENSION_TEST_SHARD_COUNT=1;
 export function createExtensionTestShards({extensionIds=['packaged']}={}) {
   return extensionIds.filter(id=>id==='packaged').map(id=>({
     checkName:'packaged',extensionIds:[id],index:0,
-    planGroups:[{config:'test/vitest/extensions.mjs',roots:['extensions/'+id]}],
+    planGroups:[{config:${JSON.stringify(config)},roots:['extensions/'+id]}],
   }));
 }
 export const listExtensionTestFilesForRoots=roots=>roots.flatMap(root=>globSync(root+'/**/*.test.ts'));
-export const resolveExtensionTestConfig=()=> 'test/vitest/extensions.mjs';
+export const resolveExtensionTestConfig=()=> ${JSON.stringify(config)};
 export const splitExtensionTestJobTargets=(_config,files)=>[files];
 `,
-        "scripts/lib/bundled-plugin-source-utils.mjs": `
+          "scripts/lib/bundled-plugin-source-utils.mjs": `
 export const collectBundledPluginSources=()=>[{dirName:'source-only',manifestPath:'extensions/source-only/openclaw.plugin.json'}];
 `,
-        "test/vitest/extensions.mjs":
-          "export default {test:{include:['extensions/**/*.test.ts']}};\n",
-        [sourceTest]: "",
-        [rootTest]: "",
-        "extensions/packaged/index.test.ts": "",
-      },
-      "junction",
-    );
-    const matrix = runPluginPrereleaseManifest(root, true);
-    expect(
-      matrix.include
-        .filter((row) => row.task === "extensions-batch")
-        .map((row) => row.extensions_csv),
-    ).toEqual(["packaged"]);
-    const targets = matrix.include
-      .filter((row) => row.task === "extension-file-shard")
-      .flatMap((row) => row.includePatterns);
-    expect(targets.toSorted()).toEqual([rootTest, sourceTest].toSorted());
-  });
+          [config]:
+            configKind === "static"
+              ? "export default {test:{include:['extensions/**/*.test.ts']}};\n"
+              : `
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+export default {
+  root: resolve("extensions/source-only"),
+  plugins: [{
+    name: "fixture-discovery",
+    config() {
+      const includeFile = process.env.OPENCLAW_VITEST_INCLUDE_FILE;
+      return { test: {
+        dir: resolve("extensions"),
+        include: includeFile
+          ? JSON.parse(readFileSync(includeFile, "utf8")).map(file => file.slice("extensions/".length))
+          : ["**/*.test.ts"],
+        exclude: [resolve(${JSON.stringify(excludedTest)})],
+      } };
+    },
+  }],
+};
+`,
+          [sourceTest]: "",
+          [rootTest]: "",
+          [packagedTest]: "",
+          ...(configKind === "hook-only" ? { [excludedTest]: "" } : {}),
+        },
+        "junction",
+      );
+      const matrix = runPluginPrereleaseManifest(root, true);
+      expect(
+        matrix.include
+          .filter((row) => row.task === "extensions-batch")
+          .map((row) => row.extensions_csv),
+      ).toEqual(["packaged"]);
+      const fileRows = matrix.include.filter((row) => row.task === "extension-file-shard");
+      const expected = [rootTest, sourceTest].toSorted();
+      expect(fileRows.flatMap((row) => row.includePatterns).toSorted()).toEqual(expected);
+
+      if (configKind === "hook-only") {
+        const selections = fileRows.flatMap((row) => row.exclusion_configs);
+        const consumer = new URL("../../scripts/frv-test-exclusions.mjs", import.meta.url).href;
+        const result = spawnSync(
+          process.execPath,
+          [
+            "--input-type=module",
+            "--eval",
+            `
+import assert from "node:assert/strict";
+import { validateTestExclusions } from ${JSON.stringify(consumer)};
+const configs = ${JSON.stringify(selections)};
+await validateTestExclusions({ paths: ${JSON.stringify(expected)}, configs });
+for (const file of ${JSON.stringify([packagedTest, excludedTest])}) {
+  await assert.rejects(
+    () => validateTestExclusions({ paths: [file], configs }),
+    /are not selected test files/,
+  );
+}
+`,
+          ],
+          { cwd: root, encoding: "utf8" },
+        );
+        expect(result.status, result.stderr).toBe(0);
+      }
+    },
+  );
 
   it("keeps Telegram out of balanced batches and covers every extension exactly once", () => {
     const allShards = createExtensionTestShards({

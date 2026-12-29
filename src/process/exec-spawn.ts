@@ -44,6 +44,7 @@ import {
 } from "./spawn-broker/execa-protocol.js";
 import type { CommandSpawnOptions, CommandSubprocess } from "./spawn-broker/execa-types.js";
 import type { SpawnBrokerHost } from "./spawn-broker/host.js";
+import { SpawnBrokerError } from "./spawn-broker/protocol.js";
 import { prepareChildProcessSpawnRecorder, recordChildProcessSpawn } from "./spawn-diagnostics.js";
 import { resolveSafeChildProcessInvocation } from "./windows-command.js";
 
@@ -54,6 +55,7 @@ function spawnBrokerCommand(
   prepared: BrokerExecaOptions,
   executionIntent: ProcessExecutionIntent,
   executionScopeKey?: string,
+  joinBrokerCleanup?: true,
 ) {
   const remote = host.spawnExeca(
     argv,
@@ -70,13 +72,13 @@ function spawnBrokerCommand(
   if (options.cancelSignal?.aborted) {
     onAbort();
   }
-  const promise = remote.result
-    .then(async (result) => {
-      if (result.timedOut) {
+  const result = remote.result
+    .then(async (response) => {
+      if (response.timedOut) {
         child.killed = true;
       }
       await closed;
-      const restored = restoreExecaResult(result);
+      const restored = restoreExecaResult(response);
       if (
         restored instanceof Error &&
         (options.reject !== false || restored.code === "ERR_SPAWN_BROKER_UNAVAILABLE")
@@ -86,6 +88,23 @@ function spawnBrokerCommand(
       return restored;
     })
     .finally(() => options.cancelSignal?.removeEventListener("abort", onAbort));
+  const promise = joinBrokerCleanup
+    ? Promise.allSettled([result]).then(async ([outcome]) => {
+        await closed;
+        if (!child.notStarted && !(await child.waitForNativeClose())) {
+          await host.waitForCleanup().catch((cause: unknown) => {
+            throw new CommandProcessCleanupError({ cause });
+          });
+          if (options.detached && child.ownedPid === undefined) {
+            throw new CommandProcessCleanupError();
+          }
+        }
+        if (outcome.status === "rejected") {
+          throw outcome.reason;
+        }
+        return outcome.value;
+      })
+    : result;
   void promise.catch(() => {});
   void once(child, "spawn").then(
     () => {
@@ -686,6 +705,8 @@ export function spawnCommandWithInvocation<
     executionIntent = "gateway-internal",
     executionScopeKey,
     stdinFile,
+    stdinSocket,
+    joinBrokerCleanup,
     ...execaOptions
   }: SpawnCommandOptions = options;
   const commandEnv = preparedEnv ?? resolveCommandEnv({ argv, baseEnv, env });
@@ -713,11 +734,22 @@ export function spawnCommandWithInvocation<
   const broker = getSpawnBroker();
   const prepared = broker ? brokerExecaOptions(commandOptions) : "no-broker";
   const remoteOptions = typeof prepared === "string" ? undefined : prepared;
+  if (joinBrokerCleanup && !remoteOptions) {
+    throw new SpawnBrokerError("Command requires the spawn broker");
+  }
   if (stdinFile && broker) {
     if (!remoteOptions) {
       throw new TypeError("Command stdin file requires broker-compatible process options");
     }
     remoteOptions.stdinFile = stdinFile.source;
+  }
+  if (stdinSocket) {
+    if (!joinBrokerCleanup || !remoteOptions || stdinFile || commandOptions.input !== undefined) {
+      throw new TypeError(
+        "Command stdin socket requires a joined broker command without other input",
+      );
+    }
+    remoteOptions.stdinSocket = stdinSocket;
   }
   if (remoteOptions && executionTimeoutMs !== undefined) {
     remoteOptions.executionDeadlineMs = executionTimeoutMs + 1_000;
@@ -758,6 +790,7 @@ export function spawnCommandWithInvocation<
           remoteOptions,
           executionIntent,
           executionScopeKey,
+          joinBrokerCleanup,
         )
       : runWithMainThreadTask(
           "process:spawn",

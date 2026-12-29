@@ -16,11 +16,12 @@ import {
   type ErrorShape,
 } from "../../packages/gateway-protocol/src/index.js";
 import { formatCliCommand } from "../cli/command-format.js";
+import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import {
   resolveOpenClawInstallationRootSync,
   resolveOpenClawPackageRootSync,
 } from "../infra/openclaw-root.js";
-import { acquirePackageReleaseLease } from "../infra/package-release-lease.js";
+import { isPackageLifecyclePending } from "../infra/package-lifecycle-pending.js";
 import { hasNodeErrorCode, isPathInside } from "../infra/path-guards.js";
 import { resolveUpdateInstallRoot } from "../infra/update-install-root.js";
 import { listActiveDiagnosticPhases } from "../logging/diagnostic-phase.js";
@@ -30,6 +31,7 @@ import {
   getGatewaySuspendAdmissionPhase,
   onGatewaySuspendAdmissionChange,
 } from "../process/gateway-work-admission.js";
+import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { LegacyTrial } from "../update/legacy-trial-record.js";
 import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
@@ -78,11 +80,14 @@ type InstallationObserver = {
   onReplacement: (fact: GatewayInstallationReplacement) => void;
   replacement?: GatewayInstallationReplacement;
   check?: Promise<boolean>;
+  settle?: Promise<void>;
   readiness?: PreparedReadinessChecker;
   legacyTrial?: LegacyTrial;
   legacyTrialChecked?: boolean;
   legacyTrialCheck?: Promise<void>;
+  legacyTrialSettlement: Deferred<boolean>;
   recoverTrialHistory?: () => Promise<boolean>;
+  pluginMaintenanceRunning?: boolean;
 };
 
 const installationState = resolveGlobalSingleton<{
@@ -101,15 +106,10 @@ export function registerGatewayInstallationReplacementHandler(
     installationRoot,
     updateKey: installationRoot ? resolveUpdateInstallRoot(installationRoot) : null,
     running: { version: VERSION, buildId: resolveRuntimeServiceBuildId() },
+    legacyTrialSettlement: createDeferredCore<boolean>(),
     onReplacement,
   };
   installationState.observer = observer;
-  let releaseLease = () => {};
-  try {
-    releaseLease = gatewayInstallRoot
-      ? acquirePackageReleaseLease(gatewayInstallRoot)
-      : releaseLease;
-  } catch {}
   const releaseSuspension = onGatewaySuspendAdmissionChange((phase) => {
     if (phase !== "accepting") {
       observer.replacement = undefined;
@@ -117,13 +117,21 @@ export function registerGatewayInstallationReplacementHandler(
   });
   return () => {
     releaseSuspension();
-    try {
-      releaseLease();
-    } catch {}
+    observer.legacyTrialSettlement.resolve(false);
     if (installationState.observer === observer) {
       installationState.observer = undefined;
     }
   };
+}
+
+export function waitForLegacyTrialSettlement(buildId: string, signal: AbortSignal) {
+  const observer = installationState.observer;
+  if (!observer || observer.running.buildId !== buildId) {
+    throw new Error(
+      "Release trial is not settled. Start the Gateway to finish activation or rollback, then retry the database operation.",
+    );
+  }
+  return racePromiseWithAbortSignal(observer.legacyTrialSettlement.promise, signal);
 }
 
 export function getGatewayInstallationReplacement(): GatewayInstallationReplacement | undefined {
@@ -260,18 +268,52 @@ function disarmInstallationLegacyTrial(observer: InstallationObserver): Promise<
       }
       const { announceReady, observeLegacyTrialReadiness, schedulePluginMaintenance } =
         await import("../update/gateway-trial.js");
-      await announceReady(observer.running.buildId).finally(schedulePluginMaintenance);
+      await announceReady(observer.running.buildId).finally(() =>
+        schedulePluginMaintenance(observer),
+      );
       observer.recoverTrialHistory = await observeLegacyTrialReadiness(
         observer.running.buildId,
         observer.root,
         observer.legacyTrial,
       );
       observer.legacyTrialChecked = true;
+      observer.legacyTrialSettlement.resolve(Boolean(observer.recoverTrialHistory));
     })
     .finally(() => {
       observer.legacyTrialCheck = undefined;
     });
   return observer.legacyTrialCheck;
+}
+
+async function readInstalledIdentity(root: string): Promise<InstallationIdentity | undefined> {
+  const metadata = asNullableRecord(
+    await readInstallationMetadata(path.join(root, "dist", "build-info.json")),
+  );
+  const version = normalizeNullableString(metadata?.version);
+  const buildId = normalizeNullableString(metadata?.buildId);
+  if (!version || version.length > 96 || !buildId || buildId.length > 96) {
+    return undefined;
+  }
+  return { version, buildId };
+}
+
+// npm removes the old package before it writes the new one, so a missing chunk records the
+// replacement only once the new manifest exists and the lifecycle marker is gone.
+function settleMissingChunkReplacement(observer: InstallationObserver): void {
+  const root = observer.installationRoot ?? observer.root;
+  if (!root || observer.replacement || observer.settle) {
+    return;
+  }
+  observer.settle = (async () => {
+    await fs.access(path.join(root, "package.json"));
+    if (!(await isPackageLifecyclePending(root))) {
+      recordReplacement(observer, await readInstalledIdentity(root));
+    }
+  })()
+    .catch(() => {})
+    .finally(() => {
+      observer.settle = undefined;
+    });
 }
 
 export async function checkGatewayInstallationReplacement(): Promise<boolean> {
@@ -292,20 +334,19 @@ export async function checkGatewayInstallationReplacement(): Promise<boolean> {
   if (observer.check) {
     return observer.check;
   }
-  observer.check = readInstallationMetadata(path.join(root, "dist", "build-info.json"))
-    .then(async (value) => {
-      const metadata = asNullableRecord(value);
-      const version = normalizeNullableString(metadata?.version);
-      const buildId = normalizeNullableString(metadata?.buildId);
-      if (!version || version.length > 96 || !buildId || buildId.length > 96) {
+  observer.check = readInstalledIdentity(root)
+    .then(async (onDisk) => {
+      if (!onDisk) {
         return false;
       }
-      const replaced = version !== observer.running.version || buildId !== observer.running.buildId;
+      const replaced =
+        onDisk.version !== observer.running.version || onDisk.buildId !== observer.running.buildId;
       if (
         replaced &&
+        !(await isPackageLifecyclePending(root)) &&
         !(observer.updateKey && (await isInstallationHeldByUpdateRun(observer.updateKey)))
       ) {
-        recordReplacement(observer, { version, buildId });
+        recordReplacement(observer, onDisk);
       }
       return replaced;
     })
@@ -357,7 +398,7 @@ export function classifyGatewayStaleInstall(error: unknown): {
     return null;
   }
   if (observer) {
-    recordReplacement(observer);
+    settleMissingChunkReplacement(observer);
   }
   const restartCommand = formatCliCommand("openclaw gateway restart");
   return {

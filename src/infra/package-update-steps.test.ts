@@ -240,7 +240,7 @@ describe("runGlobalPackageUpdateSteps", () => {
           await expect(update).rejects.toBe(failure);
         } else {
           expect((await update).failedStep).toMatchObject({
-            name: "package-update",
+            name: "package-pack",
             stderrTail: "pack step threw",
           });
         }

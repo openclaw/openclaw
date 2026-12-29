@@ -4,6 +4,10 @@ import type {
   DurableComposerDraftScope,
   DurableDraftModelSelection,
 } from "../../lib/chat/composer-draft-store.runtime.ts";
+import {
+  readDurableComposerDraft,
+  retireDurableComposerDraft,
+} from "../../lib/chat/composer-draft-store.ts";
 import { nextDraftRevision } from "../../lib/chat/outbox-store-draft-state.ts";
 import { storageTargetForGateway } from "../../lib/chat/outbox-store.ts";
 import { chatAttachmentDraftSignature } from "../chat/composer-draft.ts";
@@ -48,10 +52,6 @@ const createMutation = (): DraftMutation => ({
   committedRevision: 0,
   writes: new Set(),
 });
-
-let durableComposerStore: Promise<typeof import("../../lib/chat/composer-draft-store.runtime.ts")>;
-const loadDurableComposerStore = () =>
-  (durableComposerStore ??= import("../../lib/chat/composer-draft-store.runtime.ts"));
 
 const NEW_SESSION_DRAFT_PERSIST_DELAY_MS = 200;
 
@@ -285,7 +285,6 @@ export class NewSessionDraftPersistence {
     const lineage = this.lineage(scope);
     lineage.localWriteIds.clear();
     lineage.retirement = (async () => {
-      const { retireDurableComposerDraft } = await loadDurableComposerStore();
       const minimumRevision = Math.max(requestedRevision, lineage.revision);
       const result = await retireDurableComposerDraft(scope, minimumRevision);
       if (result.status === "storage-failed") {
@@ -357,7 +356,6 @@ export class NewSessionDraftPersistence {
     if (!scope) {
       return;
     }
-    const { readDurableComposerDraft } = await loadDurableComposerStore();
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const current = await readDurableComposerDraft(scope);
       if (current.status === "storage-failed") {
@@ -448,7 +446,9 @@ export class NewSessionDraftPersistence {
           return;
         }
         if (result.status === "storage-failed") {
-          reportDurableComposerStorageError(snapshot.scope, this.onStorageError);
+          if (!snapshot.mutation.retired && snapshot.mutation === this.mutation) {
+            reportDurableComposerStorageError(snapshot.scope, this.onStorageError);
+          }
           return;
         }
         if (
@@ -534,7 +534,6 @@ export class NewSessionDraftPersistence {
     mutationGeneration: number,
     isCurrent: () => boolean,
   ): Promise<boolean> {
-    const { readDurableComposerDraft } = await loadDurableComposerStore();
     const result = await readDurableComposerDraft(scope);
     if (result.status === "storage-failed") {
       reportDurableComposerStorageError(scope, this.onStorageError);

@@ -1,22 +1,24 @@
-import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import {
   normalizeUniqueSingleOrTrimmedStringList,
   uniqueStrings,
 } from "@openclaw/normalization-core/string-normalization";
-import { getLoadedChannelPlugin } from "../channels/plugins/index.js";
 import { getLoadedChannelPluginEntryById } from "../channels/plugins/registry-loaded.js";
 import { resolveSessionConversation } from "../channels/plugins/session-conversation.js";
+import {
+  getToolPolicyChannelPlugin,
+  scheduledAccountStatus,
+} from "../channels/tool-policy-account.js";
 import { resolveChannelGroupToolsPolicy } from "../config/group-policy.js";
+import type { SessionConversationScope } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { AgentToolsConfig } from "../config/types.tools.js";
+import { MissingCronCreatorChannelError } from "../cron/scheduled-tool-policy.js";
+import { rememberBoundedKey } from "../infra/dedupe.js";
 import { logWarn } from "../logger.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "../routing/account-id.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
-import {
-  parseRawSessionConversationRef,
-  parseThreadSessionSuffix,
-} from "../sessions/session-key-utils.js";
+import { resolveSessionKeyConversationScope } from "../sessions/session-conversation-scope.js";
 import { formatConcreteConfigPath } from "../shared/dot-path.js";
 import {
   markFrozenTemplateToolAllowPolicy,
@@ -51,6 +53,9 @@ import { mergeAlsoAllowPolicy, resolveToolProfilePolicy } from "./tool-policy.js
 import { AUTOMATIONS_TOOL_NAME } from "./tools/automations-tool-name.js";
 
 export { resolveProviderToolPolicy };
+
+const MAX_MIGRATION_WARNINGS = 256;
+const seenMigrationWarnings = new Set<string>();
 
 const SUBAGENT_TOOL_DENY_ALWAYS = [
   "gateway",
@@ -159,44 +164,20 @@ function resolveScopedGroupIds(channel: string, kind: "group" | "channel", rawId
   ]);
 }
 
-function resolveGroupContextFromSessionKey(sessionKey?: string | null): {
+function resolveGroupContext(scope: SessionConversationScope | undefined): {
   channel?: string;
   groupIds?: string[];
 } {
-  const raw = (sessionKey ?? "").trim();
-  if (!raw) {
-    return {};
-  }
-  const { baseSessionKey, threadId } = parseThreadSessionSuffix(raw);
-  const conversationKey = threadId ? baseSessionKey : raw;
-  const conversation = parseRawSessionConversationRef(conversationKey);
-  if (conversation) {
-    return {
-      channel: conversation.channel,
-      groupIds: resolveScopedGroupIds(conversation.channel, conversation.kind, conversation.rawId),
-    };
-  }
-  const parts = (conversationKey ?? raw).split(":").filter(Boolean);
-  let body = parts[0] === "agent" ? parts.slice(2) : parts;
-  if (body[0] === "subagent") {
-    body = body.slice(1);
-  }
-  if (body.length < 3) {
-    return {};
-  }
-  const [channel, kind, ...rest] = body;
-  if (kind !== "group" && kind !== "channel") {
-    return {};
-  }
-  const groupId = rest.join(":").trim();
-  if (!groupId) {
-    return {};
-  }
-  const normalizedChannel = normalizeLowercaseStringOrEmpty(channel);
-  return {
-    channel: normalizedChannel,
-    groupIds: resolveScopedGroupIds(normalizedChannel, kind, groupId),
-  };
+  return scope
+    ? {
+        channel: scope.channel,
+        groupIds: resolveScopedGroupIds(scope.channel, scope.kind, scope.id),
+      }
+    : {};
+}
+
+function resolveGroupContextFromSessionKey(sessionKey?: string | null) {
+  return resolveGroupContext(resolveSessionKeyConversationScope(sessionKey));
 }
 
 export function resolveTrustedGroupId(params: {
@@ -413,36 +394,19 @@ export function resolveEffectiveToolPolicy(params: {
         .filter((entry) => entry.grants.length > 0);
       const uncovered = uncoveredEntries.flatMap((entry) => entry.grants);
       if (uncovered.length > 0) {
-        logWarn(
+        const warning =
           `tools policy: profile "${profile}"${agentId ? ` (agent "${agentId}")` : ""} has ` +
-            `configured tool sections (${uncoveredEntries.map((entry) => entry.section).join(" / ")}) that no longer implicitly widen ` +
-            `the profile. Add alsoAllow: [${uncovered.map((toolName) => `"${toolName}"`).join(", ")}] ` +
-            `explicitly if these tools should be available. See #47487.`,
-        );
+          `configured tool sections (${uncoveredEntries.map((entry) => entry.section).join(" / ")}) that no longer implicitly widen ` +
+          `the profile. Add alsoAllow: [${uncovered.map((toolName) => `"${toolName}"`).join(", ")}] ` +
+          `explicitly if these tools should be available. See #47487.`;
+        if (rememberBoundedKey(seenMigrationWarnings, warning, MAX_MIGRATION_WARNINGS)) {
+          logWarn(warning);
+        }
       }
     }
   }
 
   return { ...effectivePolicy, gatewayManagementActionsAllowed };
-}
-
-function scheduledAccountStatus(
-  plugin: ReturnType<typeof getLoadedChannelPlugin> | null,
-  config: OpenClawConfig,
-  accountId: string,
-) {
-  if (plugin === null) {
-    return "lookup failed";
-  }
-  try {
-    const matchesAccount = (id: string) => normalizeAccountId(id) === accountId;
-    if (plugin?.config.listAccountIds(config).some(matchesAccount) === true) {
-      return "account listed";
-    }
-    return plugin ? "account not listed" : "plugin not loaded";
-  } catch {
-    return "account list unreadable";
-  }
 }
 
 export function resolveGroupToolPolicy(params: {
@@ -451,24 +415,31 @@ export function resolveGroupToolPolicy(params: {
   spawnedBy?: string | null;
   messageProvider?: string;
   groupId?: string | null;
+  groupParentId?: string | null;
   groupChannel?: string | null;
   groupSpace?: string | null;
   accountId?: string | null;
   requireConfiguredAccount?: boolean;
   senderPolicyMode?: "always" | "never";
   senderId?: string | null;
+  senderAliases?: readonly string[];
   senderName?: string | null;
   senderUsername?: string | null;
   senderE164?: string | null;
+  /** Room recorded on the session named by `sessionKey`; used only when neither that key nor the turn names a group. */
+  conversationScope?: SessionConversationScope;
 }): SandboxToolPolicy | undefined {
   if (!params.config) {
     return undefined;
   }
-  const sessionContext = resolveGroupContextFromSessionKey(params.sessionKey);
+  const admittedGroupId = params.groupId?.trim();
+  const sessionContext = resolveGroupContext(
+    resolveSessionKeyConversationScope(params.sessionKey) ??
+      (admittedGroupId ? undefined : params.conversationScope),
+  );
   const spawnedContext = resolveGroupContextFromSessionKey(params.spawnedBy);
   const channelRaw = sessionContext.channel ?? spawnedContext.channel ?? params.messageProvider;
   const channel = normalizeMessageChannel(channelRaw);
-  const admittedGroupId = params.groupId?.trim();
   const groupIds = normalizeUniqueSingleOrTrimmedStringList([
     ...(sessionContext.groupIds ?? []),
     ...(spawnedContext.groupIds ?? []),
@@ -478,18 +449,11 @@ export function resolveGroupToolPolicy(params: {
   const accountId = normalizeAccountId(params.accountId);
   if (!channel) {
     if (params.requireConfiguredAccount && accountId !== DEFAULT_ACCOUNT_ID) {
-      throw new Error(
-        `Scheduled account "${accountId}" is unavailable: the job has no recorded creator channel, so its scheduled authority cannot be resolved. Re-save the job's tool cap from the creator's authenticated turn to record it, or recreate the automation from the intended account.`,
-      );
+      throw new MissingCronCreatorChannelError(accountId);
     }
     return undefined;
   }
-  let plugin;
-  try {
-    plugin = getLoadedChannelPlugin(channel);
-  } catch {
-    plugin = null;
-  }
+  const plugin = getToolPolicyChannelPlugin(channel);
   if (params.requireConfiguredAccount && accountId !== DEFAULT_ACCOUNT_ID) {
     const processStatus = scheduledAccountStatus(plugin, params.config, accountId);
     if (processStatus !== "account listed") {
@@ -518,11 +482,13 @@ export function resolveGroupToolPolicy(params: {
     const toolsConfig = plugin?.groups?.resolveToolPolicy?.({
       cfg: params.config,
       groupId,
+      groupParentId: params.groupParentId,
       groupChannel: params.groupChannel,
       groupSpace: params.groupSpace,
       accountId,
       senderPolicyMode: params.senderPolicyMode,
       senderId: params.senderId,
+      senderAliases: params.senderAliases,
       senderName: params.senderName,
       senderUsername: params.senderUsername,
       senderE164: params.senderE164,
@@ -541,6 +507,7 @@ export function resolveGroupToolPolicy(params: {
     accountId,
     senderPolicyMode: params.senderPolicyMode,
     senderId: params.senderId,
+    senderAliases: params.senderAliases,
     senderName: params.senderName,
     senderUsername: params.senderUsername,
     senderE164: params.senderE164,

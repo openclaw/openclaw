@@ -28,14 +28,16 @@ import {
 } from "../node-host/gateway-cloudflare-access.js";
 import { loadResumableNodeHostGateway, runNodeHost } from "../node-host/runner.js";
 import { isDevicePairingJoinCode } from "../pairing/join-code.js";
-import { decodePairingSetupCode, encodePairingSetupCode } from "../pairing/setup-code.js";
+import { decodePairingSetupCode, encodePairingSetupCode } from "../pairing/setup-code-payload.js";
 import { defaultRuntime } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { formatCliCommand } from "./command-format.js";
+import { formatCliFailureLines } from "./failure-output.js";
 import { formatDocsHelp, formatHelpExamples } from "./help-format.js";
 import { addNodeCommandOptions } from "./node-cli/command-options.js";
-import { runNodeDaemonInstall } from "./node-cli/daemon.js";
+import { findNodeServiceConfigMismatch, runNodeDaemonInstall } from "./node-cli/daemon.js";
 import { resolveNodePairGatewayPayload } from "./node-cli/gateway-options.js";
+import { getProgramContext } from "./program/program-context.js";
 import { quoteCliArg, quotePowerShellArg } from "./quote-cli-arg.js";
 
 type ConnectCommandOptions = {
@@ -47,6 +49,7 @@ type ConnectCommandOptions = {
   displayName?: string;
   commands?: string[];
   allCommands?: boolean;
+  debug?: boolean;
 };
 
 type PairingSetupPayload = ReturnType<typeof decodePairingSetupCode>;
@@ -225,6 +228,7 @@ async function resolveConnectTarget(
 }
 
 export function registerConnectCli(program: Command): void {
+  const shell = getProgramContext(program)?.runtimeRecoveryEnv ?? process.env;
   addNodeCommandOptions(
     program.command("connect").description("Connect this machine to an OpenClaw Gateway as a node"),
   )
@@ -239,6 +243,7 @@ export function registerConnectCli(program: Command): void {
     .option("--target-file <path>", "Read the connect target from a private file and remove it")
     .option("--display-name <name>", "Override the node display name")
     .option("--discovery-url <url>", "Discovery API origin for an openclaw-node invitation")
+    .option("--debug", "Show stack traces and nested error details on startup failure", false)
     .addHelpText(
       "after",
       () =>
@@ -262,6 +267,13 @@ export function registerConnectCli(program: Command): void {
         if (opts.ephemeral && opts.service) {
           throw new Error("--ephemeral cannot be combined with --service.");
         }
+        const configMismatch =
+          opts.service && (target || opts.targetFile)
+            ? await findNodeServiceConfigMismatch()
+            : undefined;
+        if (configMismatch) {
+          throw new Error(configMismatch);
+        }
         const resolvedTarget = await resolveConnectTarget(target, opts.targetFile);
         if (!resolvedTarget) {
           throw new Error(formatMissingTargetError(opts, await loadResumableNodeHostGateway()));
@@ -274,6 +286,8 @@ export function registerConnectCli(program: Command): void {
           }
           const { runNodeJoin } = await import("../node-host/openclaw-id-join.js");
           await runNodeJoin(resolvedTarget, {
+            shellProxyUrl: shell.OPENCLAW_PROXY_URL,
+            shellExtraCaCerts: shell.NODE_EXTRA_CA_CERTS,
             service: opts.service,
             discoveryUrl: opts.discoveryUrl,
             displayName: opts.displayName,
@@ -348,6 +362,7 @@ export function registerConnectCli(program: Command): void {
           displayName: opts.displayName,
           commands: opts.commands,
           allCommands: opts.allCommands,
+          ...(opts.targetFile || joinTarget ? { targetConsumed: true } : {}),
         };
 
         if (!opts.service) {
@@ -371,13 +386,21 @@ export function registerConnectCli(program: Command): void {
           });
         }
         await runNodeDaemonInstall({
+          shellProxyUrl: shell.OPENCLAW_PROXY_URL,
+          shellExtraCaCerts: shell.NODE_EXTRA_CA_CERTS,
           displayName: opts.displayName,
           commands: opts.commands,
           allCommands: opts.allCommands,
           force: true,
         });
       } catch (error) {
-        defaultRuntime.error(error instanceof Error ? error.message : String(error));
+        for (const line of formatCliFailureLines({
+          title: "OpenClaw failed to connect.",
+          error,
+          argv: [process.execPath, "openclaw", "connect", ...(opts.debug ? ["--debug"] : [])],
+        })) {
+          defaultRuntime.error(line);
+        }
         defaultRuntime.exit(1);
       }
     });

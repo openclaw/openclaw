@@ -20,6 +20,7 @@ export function buildScheduledTaskXml(params: {
   const principalLogon = params.taskUser
     ? `\n      <UserId>${escapeXml(params.taskUser)}</UserId>\n      <LogonType>${unattended ? "S4U" : "InteractiveToken"}</LogonType>`
     : "\n      <GroupId>S-1-5-32-545</GroupId>";
+  const priority = params.interactive ? 7 : 4;
   const triggerUser = params.taskUser
     ? `\n      <UserId>${escapeXml(params.taskUser)}</UserId>`
     : "";
@@ -59,7 +60,7 @@ export function buildScheduledTaskXml(params: {
       <Interval>PT1M</Interval>
       <Count>3</Count>
     </RestartOnFailure>
-    <Priority>7</Priority>
+    <Priority>${priority}</Priority>
   </Settings>
   <Actions Context="Author">
     <Exec>

@@ -24,6 +24,7 @@ import { readBuildIdFromBuildInfoForModuleUrl } from "../../src/version.ts";
 import { stopChild, stopGatewayGracefully } from "../lib/gateway-bench-child.ts";
 import { createGatewayBenchEnv, waitForInitialProbe } from "../lib/gateway-bench-runtime.ts";
 import { createGatewayWsClient } from "../lib/gateway-ws-client.ts";
+import { listenOnLoopback } from "../lib/loopback-listen.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 import { TEAM_STRESS_PLUGIN_IDS } from "./team-shape-stress-fixture.ts";
 
@@ -213,10 +214,7 @@ const mockProvider = createHttpServer((_request, response) => {
   response.writeHead(200, { "content-type": "application/json" });
   response.end(JSON.stringify({ object: "list", data: [] }));
 });
-await new Promise<void>((resolve, reject) => {
-  mockProvider.once("error", reject);
-  mockProvider.listen(0, "127.0.0.1", resolve);
-});
+await listenOnLoopback(mockProvider);
 mockProvider.unref();
 const mockAddress = mockProvider.address();
 assert(mockAddress && typeof mockAddress !== "string");

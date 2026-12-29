@@ -155,7 +155,6 @@ async function selectCatalogDelete(
   const item = sidebar.querySelector<HTMLButtonElement>(
     'openclaw-catalog-session-menu [data-value="delete"]',
   );
-  expect(item).not.toBeNull();
   item!.click();
   return waitForConfirmDialogActions();
 }
@@ -230,7 +229,6 @@ describe("AppSidebar catalog deletion", () => {
         const loadMore = sidebar.querySelector<HTMLButtonElement>(
           '[data-session-catalog-load-more="codex"]',
         );
-        expect(loadMore).not.toBeNull();
         loadMore!.click();
         await vi.advanceTimersByTimeAsync(0);
         expect(request).toHaveBeenCalledWith("sessions.catalog.list", {

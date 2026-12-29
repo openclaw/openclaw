@@ -149,7 +149,7 @@ export const signalDmPolicy = createChannelDmPolicy({
         "- +15555550123",
         "- uuid:123e4567-e89b-12d3-a456-426614174000",
         t("wizard.signal.multipleEntries"),
-        `Docs: ${formatDocsLink("/signal", "signal")}`,
+        `Docs: ${formatDocsLink("/channels/signal", "signal")}`,
       ],
       message: t("wizard.signal.allowFromPrompt"),
       placeholder: "+15555550123, uuid:123e4567-e89b-12d3-a456-426614174000",
@@ -223,8 +223,8 @@ export const signalCompletionNote = {
   lines: [
     t("wizard.signal.nextLinkDevice"),
     t("wizard.signal.nextScanQr"),
-    `Then run: ${formatCliCommand("openclaw gateway call channels.status --params '{\"probe\":true}'")}`,
-    `Docs: ${formatDocsLink("/signal", "signal")}`,
+    `Then run: ${formatCliCommand("openclaw channels status --probe")}`,
+    `Docs: ${formatDocsLink("/channels/signal", "signal")}`,
   ],
 };
 

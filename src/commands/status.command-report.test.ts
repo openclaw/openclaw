@@ -51,16 +51,16 @@ it.each([true, false])("orders and trims report sections (full=%s)", async (full
   if (full) {
     expect(output).toContain("# Overview\ntable:Item+Value:1\n\n# Plugin compatibility");
     expect(output).toContain(
-      "# System events\ntable:Event:5\n… +1 more\n\n# Health\ntable:Item+Status+Detail:1\n\n# Usage\nusage line\n\nFAQ: https://docs.openclaw.ai/faq",
+      "# System events\ntable:Event:5\n… +1 more\n\n# Health\ntable:Item+Status+Detail:1\n\n# Usage\nusage line\n\nFAQ: https://docs.openclaw.ai/help/faq",
     );
   } else {
     expect(output).toContain(
-      "# Channels\nNo channels configured\n\n# Sessions\nNo sessions\n\nFAQ: https://docs.openclaw.ai/faq",
+      "# Channels\nNo channels configured\n\n# Sessions\nNo sessions\n\nFAQ: https://docs.openclaw.ai/help/faq",
     );
   }
   expect(output).not.toContain(" \n\t");
   expect(output).toContain(
-    "FAQ: https://docs.openclaw.ai/faq\nTroubleshooting: https://docs.openclaw.ai/troubleshooting\nSupport: https://community.openclaw.ai/",
+    "FAQ: https://docs.openclaw.ai/help/faq\nTroubleshooting: https://docs.openclaw.ai/help/troubleshooting\nSupport: https://community.openclaw.ai/",
   );
   expect(lines.at(-1)).toBe("  Need to test channels? openclaw status --deep");
 });

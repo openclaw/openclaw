@@ -9,6 +9,7 @@ import type { SkillSnapshot } from "../../skills/types.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { createBaseOnlyToolConstructionPlan } from "../test-helpers/tool-construction-plan.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import { createAdmittedHostCapabilityTestFixture } from "./host-capability.test-support.js";
 
@@ -17,13 +18,7 @@ const config = { plugins: { enabled: false }, tools: { fs: { workspaceOnly: true
 const toolOptions = {
   config,
   runtimeToolAllowlist: ["read"],
-  toolConstructionPlan: {
-    includeBaseCodingTools: true,
-    includeShellTools: false,
-    includeChannelTools: false,
-    includeOpenClawTools: false,
-    includePluginTools: false,
-  },
+  toolConstructionPlan: createBaseOnlyToolConstructionPlan(),
 };
 let state: Awaited<ReturnType<typeof createOpenClawTestState>>;
 let fixture: Awaited<ReturnType<typeof createFixture>>;

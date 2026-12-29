@@ -37,6 +37,8 @@ import {
 } from "../infra/sqlite-private-directory.js";
 import { publishVerifiedSqliteFile } from "../infra/sqlite-snapshot.js";
 import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
+import { shellEscape } from "../shared/shell-quote.js";
 import {
   capturePostgresBackup,
   readBackupEngine,
@@ -1096,13 +1098,23 @@ async function withPrivateSqliteStagingDirectory<T>(options: {
   return outcome.value;
 }
 
-export async function ensurePrivateSnapshotRepositoryRoot(rootPath: string): Promise<string> {
-  const stat = await lstatIfExists(rootPath);
-  if (stat) {
-    return await assertTrustedStagingRoot(stat, rootPath);
-  }
+export async function ensurePrivateSnapshotRepositoryRoot(
+  rootPath: string,
+  admit?: () => Promise<void>,
+): Promise<string> {
+  const identity =
+    (await lstatIfExists(rootPath)) ??
+    (await ensurePrivateDirectory(rootPath, "Git backup repository")).exactIdentity;
+  await assertTrustedStagingRoot(identity, rootPath);
+  await admit?.();
   const receipt = await ensurePrivateDirectory(rootPath, "Git backup repository");
-  return await assertTrustedStagingRoot(receipt.exactIdentity, rootPath);
+  const trustedRootPath = await assertTrustedStagingRoot(receipt.exactIdentity, rootPath);
+  if (process.platform !== "win32" && ((await fs.stat(trustedRootPath)).mode & 0o077) !== 0) {
+    createSubsystemLogger("backup").warn(
+      `Backup repository is still accessible to other users because its filesystem ignored chmod: ${trustedRootPath}. Run chmod 700 ${shellEscape(trustedRootPath)} or move it to storage that supports owner-only permissions.`,
+    );
+  }
+  return trustedRootPath;
 }
 
 async function removePublishedSnapshotDirectoryIfOwned(

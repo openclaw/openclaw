@@ -9,7 +9,10 @@ import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { PluginsHubHeader } from "./plugins-hub-header.tsx";
 import type { PluginsHubTab } from "./plugins-hub.ts";
 
-function templatesFlag(templates?: boolean) {
+function mountHeader(
+  templates?: boolean,
+  renderHeader: () => JSX.Element = () => <PluginsHubHeader active="plugins" onSelect={() => {}} />,
+) {
   const context = {
     runtimeConfig: {
       state: {
@@ -19,11 +22,11 @@ function templatesFlag(templates?: boolean) {
       subscribe: () => () => undefined,
     },
   } as unknown as ApplicationContext;
-  return {
+  return mountSolid(renderHeader, {
     wrapper: (props: { children: JSX.Element }) => (
       <ApplicationProvider value={context}>{props.children}</ApplicationProvider>
     ),
-  };
+  });
 }
 
 beforeEach(() => {
@@ -35,20 +38,14 @@ afterEach(() => {
 
 it("leaves the Customize pages to the sidebar outside the native apps", () => {
   Reflect.deleteProperty(window, "__OPENCLAW_NATIVE_EMBED__");
-  const view = mountSolid(
-    () => <PluginsHubHeader active="plugins" onSelect={() => {}} />,
-    templatesFlag(true),
-  );
+  const view = mountHeader(true);
   expect(view.getByRole("heading", { level: 1 }).textContent).toBe("Plugins");
   expect(view.queryAllByRole("tab")).toEqual([]);
 });
 
 it("lists Templates by default unless explicitly disabled", () => {
   const tabs = (templates?: boolean) =>
-    mountSolid(
-      () => <PluginsHubHeader active="plugins" onSelect={() => {}} />,
-      templatesFlag(templates),
-    )
+    mountHeader(templates)
       .getAllByRole("tab")
       .map((tab) => tab.textContent);
   expect(tabs(true)).toEqual(["Plugins", "Skills", "Skill workshop", "Templates"]);
@@ -60,16 +57,13 @@ it("keeps Plugins hub tabs and actions live in the shared hub header", () => {
   const [active, setActive] = createSignal<PluginsHubTab>("plugins");
   const onSelect = vi.fn();
   const onSettings = vi.fn();
-  const view = mountSolid(
-    () => (
-      <PluginsHubHeader
-        active={active()}
-        onSelect={onSelect}
-        secondaryAction={{ label: "Manage plugins", onClick: onSettings }}
-      />
-    ),
-    templatesFlag(false),
-  );
+  const view = mountHeader(false, () => (
+    <PluginsHubHeader
+      active={active()}
+      onSelect={onSelect}
+      secondaryAction={{ label: "Manage plugins", onClick: onSettings }}
+    />
+  ));
 
   expect(view.container.querySelector(".plugins-hub-header.hub-page-header h1")?.textContent).toBe(
     "Plugins",
@@ -88,16 +82,41 @@ it("keeps Plugins hub tabs and actions live in the shared hub header", () => {
   );
 });
 
+it("groups a page filter with the settings action and creates it once", () => {
+  const filter = vi.fn(() => <button type="button">Filter plugins</button>);
+  const plugins = mountHeader(false, () => (
+    <PluginsHubHeader
+      active="plugins"
+      onSelect={() => {}}
+      filter={filter}
+      secondaryAction={{ label: "Plugin settings", onClick: () => {} }}
+    />
+  ));
+  const group = plugins.container.querySelector(".plugins-hub-header__actions");
+  expect(
+    Array.from(group?.querySelectorAll("button") ?? [], (button) => button.textContent),
+  ).toEqual(["Filter plugins", "Plugin settings"]);
+  expect(filter).toHaveBeenCalledOnce();
+
+  const skills = mountHeader(false, () => (
+    <PluginsHubHeader
+      active="skills"
+      onSelect={() => {}}
+      secondaryAction={{ label: "Skill settings", onClick: () => {} }}
+    />
+  ));
+  expect(skills.getByRole("button", { name: "Skill settings" }).parentElement?.className).toBe(
+    "hub-page-header__actions",
+  );
+});
+
 it("restores keyboard focus to the destination tab when its route replaces the header", async () => {
   const [active, setActive] = createSignal<PluginsHubTab>("skills");
-  const view = mountSolid(
-    () => (
-      <Show when={active()} keyed>
-        {(tab) => <PluginsHubHeader active={tab} onSelect={setActive} />}
-      </Show>
-    ),
-    templatesFlag(false),
-  );
+  const view = mountHeader(false, () => (
+    <Show when={active()} keyed>
+      {(tab) => <PluginsHubHeader active={tab} onSelect={setActive} />}
+    </Show>
+  ));
   const workshop = view.getByRole("tab", { name: "Skill workshop" });
   workshop.focus();
   workshop.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));

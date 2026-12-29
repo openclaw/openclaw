@@ -18,10 +18,6 @@ export async function readPipedStdin(
   return decodeUtf8Input(bytes, "Piped auth input");
 }
 
-export function resolveDefaultTokenProfileId(provider: string): string {
-  return `${normalizeProviderId(provider)}:manual`;
-}
-
 export function resolveManualTokenExpiryMs(expiresIn: string | undefined): number | undefined {
   const normalizedExpiresIn = normalizeStringifiedOptionalString(expiresIn);
   if (!normalizedExpiresIn) {

@@ -2,6 +2,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { TranscriptDisplayPosition } from "../chat/transcript-display-position.js";
 import type { PendingTurnBoundary } from "../config/sessions/session-history-types.js";
 import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
+import { isOpenClawDeliveryMirrorAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import { isPendingAssistantError } from "./chat-display-projection.core.js";
 import {
   createCurrentUserProfileMessageProjector,
@@ -9,6 +10,7 @@ import {
   projectChatDisplayMessagesWithState,
 } from "./chat-display-projection.js";
 import { readChatHistoryReplyMessageId } from "./chat-history-reply-messages.js";
+import { isSilentChatTurnEnd } from "./chat-turn-visibility.js";
 import { resolveCurrentUserProfileDisplay } from "./current-user-profile-display.js";
 import {
   attachOpenClawTranscriptMeta,
@@ -30,6 +32,7 @@ function readTranscriptMessageSenderIsOwner(message: unknown): boolean | undefin
 export function projectSessionMessagePayload(params: {
   agentId?: string;
   historyDelta?: boolean;
+  omitSessionSnapshot?: boolean;
   includePluginSteering?: boolean;
   maxChars?: number;
   toolResultMaxChars?: number;
@@ -115,6 +118,10 @@ export function projectSessionMessagePayload(params: {
     assistantErrorPending: projected.assistantErrorPending,
     turnBoundaryPending: projected.turnBoundaryPending,
   };
+  // A silent end changes how earlier rows of its turn show, even if its own row stays.
+  if (isSilentChatTurnEnd(rawMessage)) {
+    return { projectionState, requiresHistoryReset: true };
+  }
   const message = projected.messages[0];
   if (!message) {
     return {
@@ -122,7 +129,13 @@ export function projectSessionMessagePayload(params: {
       ...(isPendingAssistantError(rawMessage) ? { deferredAssistantError: true as const } : {}),
     };
   }
-  if (readChatHistoryReplyMessageId(message)) {
+  if (
+    readChatHistoryReplyMessageId(message) ||
+    (messageRunId &&
+      isOpenClawDeliveryMirrorAssistantMessage(rawMessage) &&
+      (params.sessionSnapshot?.hasActiveRun !== true ||
+        asOptionalRecord(message.openclawDeliveryMirror)?.final !== false))
+  ) {
     return { projectionState, requiresHistoryReset: true };
   }
   const projectCurrentUserProfile =
@@ -138,7 +151,7 @@ export function projectSessionMessagePayload(params: {
       message: projectedMessage,
       ...(params.messageId ? { messageId: params.messageId } : {}),
       ...(params.messageSeq !== undefined ? { messageSeq: params.messageSeq } : {}),
-      ...params.sessionSnapshot,
+      ...(params.omitSessionSnapshot ? {} : params.sessionSnapshot),
       ...(params.runId ? { runId: params.runId } : {}),
     },
     projectionState,

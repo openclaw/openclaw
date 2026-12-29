@@ -462,7 +462,6 @@ test.each(["generated key", "junction"])(
         testState.sessionStorePath = path.join(alias, path.basename(storePath));
         const config = await getGatewayConfigModule();
         config.clearRuntimeConfigSnapshot();
-        config.clearConfigCache();
       }
       const requestedKey =
         mode === "generated key" ? undefined : "agent:ops:dashboard:publication-owner";
@@ -538,9 +537,8 @@ test("sessions.create applies configured fixed-store ownership to bare keys", as
     entries: { ops: {}, research: {} },
   };
   testState.agentConfig = { sessionStore: { agentId: "ops" } };
-  const { clearConfigCache, clearRuntimeConfigSnapshot } = await getGatewayConfigModule();
+  const { clearRuntimeConfigSnapshot } = await getGatewayConfigModule();
   clearRuntimeConfigSnapshot();
-  clearConfigCache();
   try {
     const created = await directSessionReq<{ key?: string; sessionId?: string }>(
       "sessions.create",

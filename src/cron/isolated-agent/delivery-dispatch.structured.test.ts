@@ -66,7 +66,7 @@ it("keeps admitted isolated reasoning in the physical notification", async () =>
     const result = await dispatchCronDelivery(params);
     expect(result.deliveryState.status).toBe("delivered");
     expect(send.mock.calls.map(([, text]) => text)).toEqual([
-      "[Structured report]\nAdmitted reasoning",
+      "Admitted reasoning",
       "Prepared final",
     ]);
   });
@@ -158,7 +158,7 @@ it.each(["cli", "descendant"] as const)(
             text: sentText,
             mediaUrl: options?.mediaUrl,
           })),
-        ).toEqual([{ text: "[Structured report]\nReport", mediaUrl }]);
+        ).toEqual([{ text: "Report", mediaUrl }]);
       },
     );
   },
@@ -185,9 +185,7 @@ it.each(["original", "reset"])(
         sessionGeneration,
       });
       await expect(operation).resolves.toMatchObject({ status: "sent" });
-      expect(send.mock.calls.map(([, text]) => text)).toEqual([
-        "[structured-report]\nAdmitted reasoning",
-      ]);
+      expect(send.mock.calls.map(([, text]) => text)).toEqual(["Admitted reasoning"]);
     });
   },
 );

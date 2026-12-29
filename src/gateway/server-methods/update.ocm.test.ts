@@ -21,6 +21,7 @@ import { captureFullEnv, deleteTestEnvValue, setTestEnvValue } from "../../test-
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { createTempHomeEnv, type TempHomeEnv } from "../../test-utils/temp-home.js";
 import { gatewayRequest } from "../request-frame.test-support.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 import { routedUpdateHandlers } from "./update-run.js";
 
@@ -172,7 +173,9 @@ it.each([
         job.result = result;
       }
       const respond = vi.fn();
-      await invokeUpdateRun({}, respond, { update: { channel: "beta" } });
+      // `update --channel beta` saved the file; the runtime snapshot has not reloaded yet.
+      await fs.writeFile(resolveConfigPath(), JSON.stringify({ update: { channel: "beta" } }));
+      await invokeUpdateRun({}, respond, { update: { channel: "stable" } });
       expect(respond).toHaveBeenCalledWith(
         true,
         expect.objectContaining({ runId: `ocm:${job.id}`, ok: true }),
@@ -438,17 +441,13 @@ it.each(["authority", "stop", "scope", "git-target", "consent"])(
         );
       if (refusal === "git-target" || refusal === "consent") {
         await start();
-        expect(respond).toHaveBeenCalledWith(
-          false,
-          undefined,
-          expect.objectContaining({
-            code: "INVALID_REQUEST",
-            message:
-              refusal === "consent"
-                ? "OCM owns this update and cannot apply capability consent. Run the update without --accept-capabilities."
-                : "This OCM version does not support an explicit Git update target.",
-          }),
-        );
+        expectRpcError(respond, {
+          code: "INVALID_REQUEST",
+          message:
+            refusal === "consent"
+              ? "OCM owns this update and cannot apply capability consent. Run the update without --accept-capabilities."
+              : "This OCM version does not support an explicit Git update target.",
+        });
       } else {
         await expect(start()).rejects.toThrow(
           { authority: "revoked", stop: "stopped" }[refusal] ??

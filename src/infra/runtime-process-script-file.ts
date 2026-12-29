@@ -12,9 +12,17 @@ export async function materializeRuntimeProcessScriptFileAsync(
   entry: { fileName: string; source: string },
   options: RuntimeProcessScriptFileOptions = {},
 ): Promise<{ url: URL; dispose(): Promise<void> }> {
-  const directory = await fsp.mkdtemp(
-    path.join(options.parentDirectory ?? os.tmpdir(), "openclaw-script-"),
-  );
+  let directory: string;
+  try {
+    directory = await fsp.mkdtemp(
+      path.join(options.parentDirectory ?? os.tmpdir(), "openclaw-script-"),
+    );
+  } catch (error) {
+    if (options.parentDirectory !== undefined || process.platform === "win32") {
+      throw error;
+    }
+    directory = await fsp.mkdtemp(path.join("/tmp", "openclaw-script-"));
+  }
   const filename = path.join(directory, entry.fileName);
   let disposal: Promise<void> | undefined;
   const dispose = () =>
@@ -37,9 +45,17 @@ export function materializeRuntimeProcessScriptFile(
   entry: { fileName: string; source: string },
   options: RuntimeProcessScriptFileOptions = {},
 ): RuntimeProcessScriptFile {
-  const directory = fs.mkdtempSync(
-    path.join(options.parentDirectory ?? os.tmpdir(), "openclaw-script-"),
-  );
+  let directory: string;
+  try {
+    directory = fs.mkdtempSync(
+      path.join(options.parentDirectory ?? os.tmpdir(), "openclaw-script-"),
+    );
+  } catch (error) {
+    if (options.parentDirectory !== undefined || process.platform === "win32") {
+      throw error;
+    }
+    directory = fs.mkdtempSync(path.join("/tmp", "openclaw-script-"));
+  }
   const filename = path.join(directory, entry.fileName);
   let disposed = false;
   const dispose = () => {

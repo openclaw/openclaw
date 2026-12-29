@@ -995,6 +995,30 @@ describe("prepared node workspace ownership", () => {
     );
   });
 
+  it.runIf(process.platform === "linux")(
+    "keeps prepared Node for local sessions and uses host Node for container commands",
+    async () => {
+      const f = await fixture();
+      await f.runtime.prepare(f.registration);
+      await f.runtime.prepare(binding);
+      const bin = path.join(f.homeDir, ".local", "bin");
+      await fsp.mkdir(bin, { recursive: true });
+      await fsp.writeFile(path.join(bin, "node"), "#!/bin/sh\nprintf prepared\n", { mode: 0o700 });
+      const container = new NodeWorkerWorkspaceRuntime({ ...f.options, containerIsolation: true });
+      for (const nativeProcessOwner of [undefined, true] as const) {
+        const command = { ...f.command, nativeProcessOwner };
+        await expect(f.runtime.exec(command)).resolves.toMatchObject({
+          code: 0,
+          stdout: "prepared",
+        });
+        await expect(container.exec(command)).resolves.toMatchObject({
+          code: 0,
+          stdout: `${f.workspaceDir}\n${f.homeDir}`,
+        });
+      }
+    },
+  );
+
   it("keeps fixed paths and HOME through exact bind replay and restart, rejecting other owners", async () => {
     const f = await fixture();
     const registered = await f.runtime.prepare(f.registration);

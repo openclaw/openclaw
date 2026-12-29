@@ -90,7 +90,7 @@ export function captureReplyExecutionSelection(params: {
       agentDir: run.agentDir,
       sessionFile: run.sessionFile,
       workspaceDir: run.workspaceDir,
-      cwd: run.cwd,
+      cwd: run.cwd ?? run.workspaceDir,
       authProfile: selectedAuth ? { id: run.authProfileId } : undefined,
     },
     session: captureReplySessionExecutionSelection({

@@ -412,8 +412,36 @@ fetch_canonical_main() {
   fi
 }
 
+published_pr_objects_present() (
+  local head="$1" predecessor="$2" commits parents missing
+  local -a revisions
+  export GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=
+  [ "$(pr_git --no-lazy-fetch rev-parse --verify HEAD)" = "$head" ] || return 1
+  parents=$(pr_run_bounded pr_git --no-lazy-fetch log --no-show-signature --no-decorate \
+    --no-notes --format='%H %P' --first-parent --max-count=33 "$head" -- 2>/dev/null) || return 1
+  commits=$(printf '%s\n' "$parents" | awk -v predecessor="$predecessor" -v main="$PR_MAIN_SHA" '
+    $1 == predecessor { found = 1; exit }
+    NF != 2 && !(NF == 3 && $3 == main) { exit 1 }
+    { printf "%s ", $1 }
+    END { if (!found) exit 1 }
+  ') || return 1
+  [ -n "$commits" ] || return 1
+  IFS=' ' read -r -a revisions <<< "$commits"
+  missing=$(pr_run_bounded pr_git --no-lazy-fetch rev-list --objects --no-walk --quiet \
+    --missing=print "${revisions[@]}" -- 2>/dev/null) && [ -z "$missing" ]
+)
+
+published_pr_ref_is_idle() {
+  local common gitdir
+  common=$(pr_git rev-parse --path-format=absolute --git-common-dir) || return 1
+  for gitdir in "$common" "$common"/worktrees/*; do
+    [ ! -e "$gitdir/rebase-merge" ] && [ ! -e "$gitdir/rebase-apply" ] &&
+      [ ! -e "$gitdir/BISECT_START" ] || return 1
+  done
+}
+
 fetch_pr_head() {
-  local pr="$1" expected_sha="$2" destination="${3:-}"
+  local pr="$1" expected_sha="$2" destination="${3:-}" published_from="${5:-}"
   if ! [[ "$expected_sha" =~ ^[0-9a-f]{40}$ ]]; then
     echo "PR head acquisition requires a full lowercase commit SHA for #$pr." >&2
     return 1
@@ -436,18 +464,30 @@ fetch_pr_head() {
   before_identity=$(printf '%s\n' "$before" | pr_identity_json '{number,url,baseRepository,baseRefName,headRefName,headRefOid,headRepository,headRepositoryOwner}' -cS) || return 1
   refspec="$expected_sha"
   [ -z "$destination" ] || refspec="+$expected_sha:$destination"
-  local reused=false local_ref="" visibility_status=0
+  local reused=false local_ref="" current_ref="" visibility_status=0
   if [ -n "$destination" ]; then
     pr_git config --get-regexp '^(fetch|transfer)\.hiderefs$' >/dev/null 2>&1 || visibility_status=$?
     if [ "$visibility_status" -eq 1 ]; then
       local_ref=$(GIT_NO_LAZY_FETCH=1 pr_git --no-lazy-fetch for-each-ref \
         --format='%(refname) %(objectname) %(objecttype) %(symref)' "$destination" 2>/dev/null) || local_ref=""
       if [ "$local_ref" = "$destination $expected_sha commit " ]; then
-        # A dangling commit can need objects that fetch repairs. Reuse only the
-        # already-bound ref, retaining Git's checked-out/rebasing branch refusal.
         GIT_NO_LAZY_FETCH=1 pr_git branch --force --no-track \
           "${destination#refs/heads/}" "$expected_sha" || return 1
         reused=true
+      elif [[ "$published_from" =~ ^[0-9a-f]{40}$ ]] &&
+        [ "$local_ref" = "$destination $published_from commit " ] &&
+        published_pr_objects_present "$expected_sha" "$published_from" && published_pr_ref_is_idle; then
+        current_ref=$(GIT_NO_LAZY_FETCH=1 pr_git --no-lazy-fetch for-each-ref \
+          --format='%(refname) %(objectname) %(objecttype) %(symref)%09%(worktreepath)' "$destination") || return 1
+        if [ "${current_ref%%$'\t'*}" != "$local_ref" ]; then
+          echo "Local PR ref changed during acquisition for #$pr. Re-run review-init." >&2
+          return 1
+        fi
+        if [ "$current_ref" = "$local_ref"$'\t' ]; then
+          GIT_NO_LAZY_FETCH=1 pr_git update-ref --no-deref -m 'publish prepared PR head' \
+            "$destination" "$expected_sha" "$published_from" || return 1
+          reused=true
+        fi
       fi
     fi
   fi
@@ -515,7 +555,8 @@ enter_worktree() {
   ensure_gh_api_auth || { PR_MAIN_SHA=""; return 1; }
   # Existing-only entry is validation. Fetch/transition-capable entry retains
   # the normal sticky ownership contract before any possible mutation.
-  if [ "$existing_only" != true ]; then
+  local expected_review_state="${PR_EXISTING_REVIEW_WORKTREE_STATE:-}"
+  if [ "$existing_only" = false ] && [ -z "$expected_review_state" ]; then
     mark_pr_operation_side_effects_started || return 1
   fi
 
@@ -524,13 +565,24 @@ enter_worktree() {
   state=$(pr_worktree_state "$dir" "" entry) || return $?
   resolved_dir=$(printf '%s\n' "$state" | jq -r '.path') || return $?
   registration=$(worktree_registration_state "$resolved_dir") || return $?
-
-  if [ "$registration" != registered ] ||
-    ! printf '%s\n' "$state" | jq -e '.present' >/dev/null; then
-    if [ "$existing_only" = true ]; then
-      echo "Publisher resume requires the retained registered PR worktree; no checkout was created." >&2
+  if [ -n "$expected_review_state" ]; then
+    if [ "$state" != "$expected_review_state" ] || [ "$registration" != registered ] ||
+      ! printf '%s\n' "$state" | jq -e '.present' >/dev/null; then
+      echo "Existing-only review setup refused: could not verify that the PR #$pr checkout remained unchanged after qualification. Inspect the checkout and operation state." >&2
       return 1
     fi
+  elif [ "$registration" != registered ] ||
+    ! printf '%s\n' "$state" | jq -e '.present' >/dev/null; then
+    case "$existing_only" in
+      review)
+        echo "Existing-only review setup requires a registered PR #$pr worktree; no checkout was created." >&2
+        return 1
+        ;;
+      true)
+        echo "Publisher resume requires the retained registered PR worktree; no checkout was created." >&2
+        return 1
+        ;;
+    esac
     if [ "$registration" = registered ] ||
       printf '%s\n' "$state" | jq -e '.present or .admin != ""' >/dev/null; then
       echo "Removing exact stale PR worktree .worktrees/pr-$pr"
@@ -567,9 +619,16 @@ enter_worktree() {
     return 1
   fi
 
-  # Resume consumes retained publication authority only. It must not provision,
-  # refresh main, complete a review transition, or change the prepared checkout.
-  [ "$existing_only" != true ] || return 0
+  if [ "$existing_only" = review ]; then
+    # Read the first PR metadata from the canonical root. Keep the locked
+    # snapshot for the next guarded entry.
+    cd "$root" || return 1
+    PR_EXISTING_REVIEW_WORKTREE_STATE="$state"
+  fi
+  [ "$existing_only" = false ] || return 0
+  if [ -n "$expected_review_state" ]; then
+    mark_pr_operation_side_effects_started || return 1
+  fi
 
   [ -n "$PR_MAIN_SHA" ] || refresh_main_snapshot || return 1
   recover_review_transition "$pr" || return 1
@@ -607,7 +666,7 @@ verify_pr_metadata_identity() {
 pr_meta_json() {
   local pr="$1"
   local revalidate="${2:-true}"
-  local metadata files expected_file_count actual_file_count head_before head_after_json
+  local metadata expected_file_count actual_file_count head_before head_after_json
   local repo_json repo_nwo repo_url identity_filter identity_before
   metadata=$(read_pr_view_json "$pr" "number,title,state,isDraft,author,baseRefName,baseRefOid,baseRepository,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,url,body,labels,assignees,changedFiles,additions,deletions,files") || return 1
   repo_json=$(printf '%s\n' "$metadata" | jq -c .baseRepository) || return 1
@@ -645,7 +704,6 @@ pr_meta_json() {
     echo "Invalid PR file metadata for #$pr: files must be an explicit array of unique valid entries consistent with changedFiles; null or missing files are unavailable." >&2
     return 1
   fi
-  files=$(printf '%s\n' "$metadata" | jq -c '.files') || return 1
 
   if [ "$revalidate" = true ]; then
     head_after_json=$(GH_REPO="$repo_url" read_pr_observation "$pr") || return 1
@@ -653,13 +711,9 @@ pr_meta_json() {
   fi
 
   if ! actual_file_count=$(
-    printf '%s\n' "$files" | jq -er '
-      def count: type == "number" and . >= 0 and . == floor;
-      if type == "array" and all(.[];
-          (.path | type == "string" and length > 0)
-          and (.additions | count) and (.deletions | count)
-          and (.changeType | type == "string" and length > 0))
-        and (map(.path) | length == (unique | length))
+    printf '%s\n' "$metadata" | jq -er '
+      .files
+      | if all(.[]; .changeType | type == "string" and length > 0)
       then length else error("invalid or duplicate file entries") end'
   ); then
     echo "Invalid paginated PR file metadata for #$pr: expected unique valid file entries." >&2
@@ -670,7 +724,7 @@ pr_meta_json() {
     return 1
   fi
 
-  printf '%s\n%s\n' "$metadata" "$files" | jq -cs '.[0] + {files: .[1]}'
+  printf '%s\n' "$metadata" | jq -c '.'
 }
 
 write_pr_meta_files() {
@@ -817,6 +871,51 @@ gc_finalized_task() (
       echo "removed worktree $selected; branches preserved"
     fi
   fi
+)
+
+# Explicit selections authorize these current refs, not a historical branch
+# incarnation inferred from its reserved name or retained ancestry.
+gc_orphan_pr_refs() (
+  local key
+  [ -z "${GIT_CONFIG+x}" ] || { echo "Orphan-ref recovery refuses inherited GIT_CONFIG." >&2; return 1; }
+  for key in GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_ATTR_SOURCE GIT_GRAFT_FILE; do
+    [ -z "${!key:-}" ] || { echo "Orphan-ref recovery refuses inherited $key." >&2; return 1; }
+  done
+  # Prove physical history without replacement refs or legacy graft files.
+  export GIT_NO_REPLACE_OBJECTS=1
+  local dry_run="$1" pr="$2" expected="$3"
+  shift 3
+  local root graft existing lock_ref="" lock_oid=""
+  local MERGE_OUTCOME_REF MERGE_OUTCOME_OID MERGE_OUTCOME_RECORD MERGE_REPO
+  local MERGE_REPO_URL MERGE_REPO_HOST MERGE_REPO_NAME MERGE_TRANSPORT MERGE_ENTRY_OBSERVATION
+  root=$(repo_root) || return 1
+  cd "$root" || return 1
+  graft=$(pr_git rev-parse --git-path info/grafts) || return 1
+  if [ -e "$graft" ] || [ -L "$graft" ]; then
+    echo "Orphan-ref recovery refuses legacy graft metadata." >&2
+    return 1
+  fi
+  if [ "$dry_run" = true ]; then
+    existing=$(pr_git for-each-ref --format='%(refname)' -- "refs/openclaw/pr-operation-locks/$pr" 2>&1) || return 1
+    [ -z "$existing" ] || { echo "Preserving orphan refs: native PR operation requires recovery or release." >&2; return 1; }
+  else
+    try_acquire_pr_operation_lock "$pr" || return 1
+    lock_ref="$PR_OPERATION_LOCK_REF"
+    lock_oid="$PR_OPERATION_LOCK_OWNER_OID"
+    trap release_pr_operation_lock EXIT
+  fi
+  merge_outcome_init "$pr" || return 1
+  [ "$MERGE_OUTCOME_OID" = "$expected" ] &&
+    printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -e '
+      .version == 1 and .accepted == true and (.phase | IN("merged","commented","complete"))
+    ' >/dev/null || { echo "Preserving orphan refs: select the exact accepted version-1 merged receipt." >&2; return 1; }
+  merge_outcome_read_remote "$pr" true || return 1
+  printf '%s\n%s\n' "$MERGE_OUTCOME_RECORD" "$MERGE_REMOTE_OBSERVATION" | jq -se '
+    .[0] as $record | .[1].pr |
+    .state == "MERGED" and .id == $record.prId and .baseRefName == $record.base and
+    .headRefOid == ($record.headDrift.mergedHead // $record.head) and .mergeCommit.oid == $record.landed
+  ' >/dev/null || { echo "Preserving orphan refs: live merged PR identity differs from the receipt." >&2; return 1; }
+  node "${BASH_SOURCE[0]%/*}/orphan-refs.mjs" "$root" "$pr" "$expected" "$dry_run" "$lock_ref" "$lock_oid" "$@"
 )
 
 gc_pr_worktrees() {

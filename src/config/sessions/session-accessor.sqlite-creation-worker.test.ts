@@ -789,3 +789,45 @@ it("rolls back a failed fresh entry and recovers a previously committed standalo
   expect(transcriptRows(reopened, "failed-create")).toEqual(header);
   expect(readEntry(reopened, sessionKey)?.entry.sessionId).toBe("failed-create");
 });
+
+it("rolls back a prepared transcript that fails midway and publishes it whole and once on retry", async () => {
+  const { database, sessionKey, scope } = creationFixture("agent:main:prepared-retry");
+  const sessionId = "prepared-retry";
+  const transcriptEvents = [
+    { type: "session", version: 3, id: sessionId, parentSession: "parent" },
+    ...Array.from({ length: 60 }, (_, index) => ({
+      type: "message",
+      id: `event-${index}`,
+      parentId: index === 0 ? null : `event-${index - 1}`,
+      message: { role: "user", content: `message ${index}` },
+    })),
+  ];
+  const history = () =>
+    transcriptRows(database, sessionId).map(({ eventJson }) => JSON.parse(eventJson));
+  const committed = vi.fn();
+  const create = () =>
+    createEntry(
+      scope,
+      ({ existingEntry }) =>
+        existingEntry
+          ? { ok: false as const, error: "exists" }
+          : { ok: true as const, entry: { sessionId, updatedAt: 1 }, transcriptEvents },
+      { onLifecycleCommitted: committed },
+    );
+  await createEntry({ ...scope, sessionKey: "agent:main:open-worker" }, () =>
+    accepted({ sessionId: "open-worker", updatedAt: 1 }),
+  );
+  database.db.exec(
+    "CREATE TRIGGER reject_midway BEFORE INSERT ON transcript_events WHEN NEW.seq = 40 BEGIN SELECT RAISE(ABORT, 'midway failure'); END",
+  );
+  await expect(create()).rejects.toThrow("midway failure");
+  expect(history()).toEqual([]);
+  expect(readEntry(database, sessionKey)).toBeUndefined();
+  expect(committed).not.toHaveBeenCalled();
+
+  database.db.exec("DROP TRIGGER reject_midway");
+  expect(await create()).toMatchObject({ ok: true });
+  expect(await create()).toMatchObject({ ok: false, error: "exists" });
+  expect(history()).toEqual(transcriptEvents);
+  expect(committed).toHaveBeenCalledOnce();
+});

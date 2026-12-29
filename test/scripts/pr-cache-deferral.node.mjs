@@ -114,7 +114,8 @@ async function operation() {
     const refusingHelper = join(process.env.HOME, "refusing-helper.mjs");
     writeFileSync(
       refusingHelper,
-      `import { DatabaseSync } from "node:sqlite";
+      `import { spawnSync } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
 import { writeFileSync } from "node:fs";
 import { withDependencyCacheLock } from ${JSON.stringify(pathToFileURL(owner).href)};
 // Invalidate only this fixture's hold after the caller's successful preflight.
@@ -125,15 +126,30 @@ withDependencyCacheLock(${JSON.stringify(cache)}, () => {
 });
 writeFileSync(${JSON.stringify(join(entry, "node_modules/tsx/package.json"))}, "{");
 process.on("exit", code => console.error("selected-helper-exit=" + code));
-process.argv[1] = ${JSON.stringify(materializer)};
-await import(${JSON.stringify(pathToFileURL(materializer).href)});
+const result = spawnSync(process.execPath, [${JSON.stringify(materializer)}, ...process.argv.slice(2)], {
+  stdio: "inherit",
+});
+if (result.error) throw result.error;
+process.exitCode = result.status ?? 2;
 `,
     );
     const bootstrap = readFileSync("scripts/pr", "utf8")
       .split("<<'EOF_TOOLING'\n")[1]
       .split("\nEOF_TOOLING")[0];
     const refused = run(
-      ["--input-type=module", "-", refusingHelper, process.env.HOME, destination, "", owner],
+      [
+        "--input-type=module",
+        "-",
+        refusingHelper,
+        process.env.HOME,
+        destination,
+        "",
+        owner,
+        "",
+        "bash",
+        "-p",
+        resolve("scripts/pr-lib/export-tree.sh"),
+      ],
       {
         ...process.env,
         OPENCLAW_PR_GIT: "git",

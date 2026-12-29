@@ -59,6 +59,30 @@ function writeFixture(cwd: string, file: string) {
 }
 afterEach(() => vi.restoreAllMocks());
 
+it("groups scheduled runtime consumers without moving Boat, source-only or private QA shards", () => {
+  const polling = "extensions/telegram/src/polling-session.test.ts";
+  const sticker = "extensions/telegram/src/sticker-cache.selection.test.ts";
+  const native = "extensions/telegram/src/bot.create-telegram-bot.native-pipeline.test.ts";
+  const privateQa = "extensions/qa-lab/src/suite-process-lifecycle.test.ts";
+  const chunks = [
+    [native, "boat-a.test.ts"],
+    ["boat-b.test.ts"],
+    [polling, "unbuilt-z.test.ts"],
+    ["separate-source.test.ts"],
+    [privateQa, "private-source.test.ts"],
+    [sticker, "unbuilt-a.test.ts"],
+  ];
+
+  expect(extensionTestPlan.groupScheduledExtensionRuntimeTargets(chunks, 2)).toEqual([
+    chunks[0],
+    chunks[1],
+    [polling, sticker],
+    chunks[3],
+    chunks[4],
+    ["unbuilt-a.test.ts", "unbuilt-z.test.ts"],
+  ]);
+});
+
 describe("extension executable test plans", () => {
   it("reuses singleton invocation costs across envelopes without pricing multi-file pools as serial", () => {
     const [one, two] = ["one", "two"].map(telegramFile);

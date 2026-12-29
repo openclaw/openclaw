@@ -1,10 +1,11 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { UserProfile } from "../../../../packages/gateway-protocol/src/index.ts";
+import { beforeEach, expect, it } from "vitest";
+import type { UsersSelfProfile } from "../../../../packages/gateway-protocol/src/index.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import "../../app/user-prefs-request.ts";
 import { i18n } from "../../i18n/index.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
   createConnectedContext,
@@ -23,7 +24,7 @@ const organization = {
 
 function mount(
   entries: Record<string, unknown>,
-  profile: UserProfile = { ...modelAccountProfile, gitCoauthorAvailable: false },
+  profile: UsersSelfProfile = { ...modelAccountProfile, gitCoauthorAvailable: false },
   handlers: Parameters<typeof mockRpc>[0] = {},
 ) {
   const request = mockRpc({
@@ -50,9 +51,22 @@ beforeEach(async () => {
   await i18n.setLocale("en");
 });
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.restoreAllMocks();
+useMockCleanup({ clearBody: true });
+
+it("shows the read-only SSO email with Git credit disabled", async () => {
+  const { page, request } = mount(
+    { [consentKey]: false, [organizationKey]: organization },
+    { ...modelAccountProfile, emails: [], ssoEmail: organization.email },
+  );
+  const toggle = () =>
+    page.querySelector<HTMLInputElement>('#settings-profile-attribution [role="switch"]');
+  await waitForSolid(() => expect(toggle()).toMatchObject({ checked: false, disabled: false }));
+  const identity = page.querySelector("#settings-profile-identity")!;
+  expect(identity.textContent).toContain("SSO email");
+  expect(identity.textContent).toContain(organization.email);
+  expect(identity.querySelector(".identity-emails")).toBeNull();
+  expect(identity.querySelector("input[type=email]")).toBeNull();
+  expect(request.mock.calls.some(([method]) => method === "users.prefs.set")).toBe(false);
 });
 
 it("shows unavailable credit as not configured without editable co-author fields", async () => {

@@ -1,6 +1,6 @@
 import { canonicalizeBase64 } from "@openclaw/media-core/base64";
 import { maxBytesForKind } from "@openclaw/media-core/constants";
-import { extensionForMime } from "@openclaw/media-core/mime";
+import { detectMime, extensionForMime } from "@openclaw/media-core/mime";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { readProviderBinaryResponse } from "../agents/provider-http-errors.js";
@@ -120,12 +120,10 @@ export async function downloadGeneratedMusicAsset(params: {
         requestFailedMessage: params.requestFailedMessage,
       });
   try {
-    const mimeType =
+    const declared =
       handle.mimeType ??
       normalizeSpecificAudioMimeType(handle.response.headers.get("content-type")) ??
-      normalizeSpecificAudioMimeType(params.candidate.mimeType) ??
-      "audio/mpeg";
-    const ext = extensionForMime(mimeType)?.replace(/^\./u, "") || "mp3";
+      normalizeSpecificAudioMimeType(params.candidate.mimeType);
     const maxBytes = params.maxBytes ?? maxBytesForKind("audio");
     const readOptions = {
       maxBytes,
@@ -141,6 +139,9 @@ export async function downloadGeneratedMusicAsset(params: {
     const buffer = params.validateBinaryResponse
       ? await readProviderBinaryResponse(handle.response, deadline.label, "audio", readOptions)
       : await readResponseWithLimit(handle.response, maxBytes, readOptions);
+    const detected = declared === undefined ? await detectMime({ buffer }) : undefined;
+    const mimeType = declared ?? (detected?.startsWith("audio/") ? detected : "audio/mpeg");
+    const ext = extensionForMime(mimeType)?.replace(/^\./u, "") || "mp3";
     return {
       buffer,
       mimeType,

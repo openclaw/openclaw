@@ -122,6 +122,10 @@ it("offers permitted claim reads without trusting a namesake workspace reader", 
   expect(await hint({ ...event, prompt: "Reply READY." })).toBeUndefined();
   expect(await hint(event, "knowledge_grep")).toBeUndefined();
   expect(await hint(event, "knowledge_record")).toBeUndefined();
+  expect(await hint({ ...event, prompt: "club ".repeat(64).trim() })).toContain(correction);
+  for (const prompt of ["***", "club ".repeat(65).trim()]) {
+    await expect(hint({ ...event, prompt })).resolves.toBeUndefined();
+  }
   const passage = "Rasa designed the ferry and Ivo built its hull.";
   f.tool.tool.resolveUserMessageExcerpt = (quote: string) =>
     quote === passage ? passage : undefined;
@@ -262,6 +266,24 @@ it("omits the index for conversation, missing and sandboxed audiences and revoke
   expect(await hook(event, hookContext(f, { sandboxed: true }))).toBeUndefined();
   f.revoke();
   expect(await hook(event, hookContext(f))).toBeUndefined();
+});
+
+it("skips an unpinned index at debug once the prompt budget is spent, and still fails on real errors", async () => {
+  const f = await memoryFixture(tempDirs);
+  await f.save("Private page title");
+  const debug = vi.fn();
+  f.api.logger = { debug, info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+  const hook = f.hooks.before_prompt_build;
+  const pinned = { prompt: "hi", messages: [{ timestamp: Date.now() }] };
+  expect((await hook(pinned, hookContext(f))).appendSystemContext).toContain("Private page title");
+  const cacheOnly = { hookInvocation: { cacheOnly: true, assertActive() {} } };
+  const unpinned = { prompt: "hi", messages: [{ timestamp: 5 }] };
+  await expect(hook(unpinned, hookContext(f, cacheOnly))).resolves.toBeUndefined();
+  expect(debug).toHaveBeenCalledWith(
+    "knowledge index omitted: Error: project memory budget exhausted; no pinned Knowledge index",
+  );
+  f.revoke();
+  await expect(hook(pinned, hookContext(f, cacheOnly))).rejects.toThrow("caller revoked");
 });
 
 it("injects the index into conversations an owner granted read access, threads included", async () => {

@@ -1,6 +1,6 @@
 import type { Model } from "openclaw/plugin-sdk/llm";
 import { resolveThinkingProfile } from "../auto-reply/thinking.js";
-import { projectModelThinkingCompat } from "./model-catalog-lookup.js";
+import { projectRuntimeThinkingEntry } from "./model-thinking-compat.js";
 
 export function resolveLiveTestReasoning(
   model: Model,
@@ -25,15 +25,7 @@ export function resolveLiveTestReasoning(
   const profile = resolveThinkingProfile({
     provider: model.provider,
     model: model.id,
-    catalog: [
-      {
-        provider: model.provider,
-        id: model.id,
-        api: model.api,
-        reasoning: model.reasoning,
-        compat: projectModelThinkingCompat(model.compat),
-      },
-    ],
+    catalog: [projectRuntimeThinkingEntry(model)],
     agentRuntime: "openclaw",
   });
   if (profile.levels.some((level) => level.id === preferred)) {

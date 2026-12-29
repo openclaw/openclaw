@@ -261,6 +261,9 @@ it.each<DecisionBatchV2>([
     criteria: Object.fromEntries(Array.from({ length: 121 }, (_, i) => [String(i), null])),
   }),
   questionBatch("s", { type: "sort" }),
+  { ...batch, state: { type: "audio", dataUri: "data:audio/wav;base64,AA==" } },
+  { ...batch, state: { type: "video", dataUri: "data:video/mp4;base64,AA==" } },
+  { ...batch, state: { type: "document", dataUri: "data:application/pdf;base64,AA==" } },
   boxBatch,
 ])("rejects unsupported native input before an effect %#", async (input) => {
   if (input === boxBatch) {

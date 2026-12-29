@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { performance as monotonicPerformance } from "node:perf_hooks";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -259,6 +260,10 @@ it("preserves a due legacy one-shot through Doctor ownership repair, then runs i
   await repair();
   expect(await backups()).toHaveLength(1);
   const { cron, execute, clock, state: cronState } = createCron("research");
+  const monotonicOffsetMs = monotonicPerformance.now() - clock.clock.now();
+  using _ = vi
+    .spyOn(monotonicPerformance, "now")
+    .mockImplementation(() => clock.clock.now() + monotonicOffsetMs);
   const { wake } = await captureCronSchedulerWakeForTest(() => cron.start());
   expect(execute).not.toHaveBeenCalled();
   expect(readReceipts()).toEqual([]);

@@ -55,6 +55,7 @@ function logMediaMaterializationFailure(params: {
 
 export async function enrichWhatsAppInboundMessage(params: {
   msg: WAMessage;
+  revoke?: boolean;
   sock: WASocket;
   mediaMaxMb?: number;
   authDir?: string;
@@ -70,7 +71,7 @@ export async function enrichWhatsAppInboundMessage(params: {
   if (locationText) {
     body = [body, locationText].filter(Boolean).join("\n").trim();
   }
-  if (!body && !mediaKind) {
+  if (!body && !mediaKind && !params.revoke) {
     return null;
   }
   body = body ?? "";

@@ -3,8 +3,9 @@
 import type { TtsSpeakResult } from "@openclaw/gateway-protocol";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.ts";
-import { GatewayRequestError } from "../../../api/gateway-connect-errors.ts";
 import { prepareChatMessageRender } from "../../../lib/chat/message-display.ts";
+import { GatewaySpeechPlayback } from "../../../lib/speech-playback.ts";
+import { gatewayRequestError } from "../../../test-helpers/gateway-errors.test-support.ts";
 import { restoreMocksAndGlobals } from "../../../test-helpers/mock-cleanup.ts";
 import { cleanupSolid, mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { createSolidApplicationContextProvider } from "../../../test-helpers/solid-application-context.tsx";
@@ -89,9 +90,7 @@ it("uses the failed speech provider in its pane and opens speech settings", asyn
         ? betaCatalog.promise
         : { speech: { providers: [{ id: "xai", apiKeyRequired: true }] } };
     }
-    throw new GatewayRequestError({
-      code: "UNAVAILABLE",
-      message: "OpenAI is not configured",
+    throw gatewayRequestError("UNAVAILABLE", "OpenAI is not configured", {
       details: { unconfiguredSpeechProvider: "openai" },
     });
   });
@@ -339,4 +338,19 @@ it("stops same-tick and pending playback without accepting late synthesis", asyn
   next.resolve(speech);
   await waitForSolid(() => expect(audio[0]?.src).toBe("blob:synthetic-speech"));
   expect(request).toHaveBeenCalledTimes(2);
+});
+
+it("supersedes pending dictation when replaying the same reply", async () => {
+  request.mockResolvedValue(speech);
+  const view = mount();
+  readButton(view).click();
+  await waitForSolid(() => expect(play).toHaveBeenCalledTimes(2));
+  audio[0]!.dispatchEvent(new Event("ended"));
+  await waitForSolid(() => expect(readButton(view)).toBeDefined());
+  const pendingCapture = new GatewaySpeechPlayback();
+  const cancelled = vi.fn();
+  pendingCapture.reserve(context.gateway.snapshot.client!, cancelled);
+  readButton(view).click();
+  await waitForSolid(() => expect(request).toHaveBeenCalledTimes(2));
+  expect(cancelled).toHaveBeenCalledOnce();
 });

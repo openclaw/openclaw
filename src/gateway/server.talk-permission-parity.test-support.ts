@@ -5,6 +5,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, vi, type MockInstance } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { readRunExecutionGrant } from "../agents/admitted-run-context.js";
 import { createExecTool } from "../agents/bash-tools.js";
 import { createAgentHarnessHostCapabilities } from "../agents/harness/host-capability.js";
 import { projectEffectiveExecPolicy } from "../agents/session-permission-exec-mode.js";
@@ -254,7 +255,7 @@ export async function runTalkNodePermissionParity({
         const policy = projectEffectiveExecPolicy({
           base: config.tools.exec,
           overrides: params.execOverrides,
-          permissionPolicy: { mode: params.permissionMode ?? "read-only" },
+          permissionPolicy: { mode: readRunExecutionGrant(params)?.permissionMode ?? "read-only" },
         });
         observed.push({
           principal: admission.readOperatorAuthority?.()?.profileId,

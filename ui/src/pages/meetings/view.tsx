@@ -250,7 +250,6 @@ function Library(props: TranscriptsViewProps) {
             <>
               {days().size ? (
                 <section class="meetings-timeline" aria-label={t("meetings.listLabel")}>
-                  <p class="transcripts-caption">{t("meetings.newestFirst")}</p>
                   <For each={[...days().keys()]}>
                     {(day) => (
                       <section class="meetings-day">
@@ -402,7 +401,9 @@ function Reader(props: TranscriptsViewProps) {
                     scope={readScope()}
                     error={<p>{t("meetings.liveRetrying")}</p>}
                   >
-                    <p>{t(props.reader.error ? "meetings.liveRetrying" : "meetings.liveHint")}</p>
+                    <Show when={props.reader.error}>
+                      <p>{t("meetings.liveRetrying")}</p>
+                    </Show>
                   </ReadBoundary>
                 </div>
               ) : null}
