@@ -1,5 +1,6 @@
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import type { RunEntryThinkingInput } from "../../agents/embedded-agent-runner/run-entry-runtime.js";
+import type { NormalizedUsage } from "../../agents/usage.js";
 import type { AgentLifecycleTerminalBackstop } from "../../auto-reply/reply/agent-lifecycle-terminal.js";
 import type { AgentDefaultsConfig } from "../../config/types.agent-defaults.js";
 import type { CronAgentExecutionPhaseUpdate } from "../types.js";
@@ -71,5 +72,7 @@ export type CronRunExecutionParams = Pick<
     ) => void;
     onPromptFailure?: (denial: CronCompletedPromptRun["carriedExecDenial"]) => void;
     onPromptCompleted?: (runs: readonly CronCompletedPromptRun[]) => void;
+    beforeCandidate?: () => void;
+    onFailedCandidateUsage?: (usage: NormalizedUsage | undefined) => void;
     runStartedAt?: number;
   };

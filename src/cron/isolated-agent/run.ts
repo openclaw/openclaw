@@ -82,6 +82,7 @@ import { prepareCronRunContext } from "./run-prepare-context.js";
 import type { RunCronAgentTurnParams } from "./run-prepare-runtime.js";
 import type { PreparedCronRunContext } from "./run-prepare.js";
 import type { MutableCronSession } from "./run-session-state.js";
+import { CronTokenBudgetReachedError, createCronRunTokenBudget } from "./run-token-budget.js";
 import { applyCronRunUsage, recordCronRunUsage } from "./run-usage.js";
 import { logWarn } from "./run.runtime.js";
 import type { CronCompletedPromptRun, RunCronAgentTurnResult } from "./run.types.js";
@@ -133,6 +134,19 @@ async function runCronIsolatedAgentTurnInTrace(
   const abortSignal = upstreamAbortSignal
     ? AbortSignal.any([upstreamAbortSignal, lifecycleAbortController.signal])
     : lifecycleAbortController.signal;
+  const tokenBudget = createCronRunTokenBudget({
+    tokenBudget:
+      params.job.payload.kind === "agentTurn" ? params.job.payload.tokenBudget : undefined,
+    stop: (error) => {
+      if (!abortSignal.aborted) {
+        lifecycleAbortController.abort(error);
+      }
+    },
+  });
+  const tokenBudgetReached = () =>
+    lifecycleAbortController.signal.reason instanceof CronTokenBudgetReachedError
+      ? lifecycleAbortController.signal.reason
+      : undefined;
   const isAborted = () => abortSignal?.aborted ?? false;
   const abortReason = () =>
     resolveCronAbortReasonText(abortSignal?.reason) ?? "cron: job execution timed out";
@@ -346,6 +360,9 @@ async function runCronIsolatedAgentTurnInTrace(
               info: Pick<CronAgentExecutionPhaseUpdate, "phase"> &
                 Partial<Omit<CronAgentExecutionPhaseUpdate, "jobId" | "phase">>,
             ) => {
+              if (info.phase === "model_call_started" || info.phase === "tool_execution_started") {
+                tokenBudget?.noteStepStarted();
+              }
               params.onExecutionPhase?.({
                 jobId: params.job.id,
                 agentId: prepared.context.agentId,
@@ -473,6 +490,10 @@ async function runCronIsolatedAgentTurnInTrace(
                   abortSignal,
                   lifecycle: {
                     ...lifecycle,
+                    note: (evt) => {
+                      tokenBudget?.noteAgentEvent(evt);
+                      lifecycle.note(evt);
+                    },
                     capture: (phase, resultOrError, extraData) =>
                       lifecycle.capture(phase, resultOrError, {
                         ...extraData,
@@ -486,12 +507,16 @@ async function runCronIsolatedAgentTurnInTrace(
                   onExecutionStarted: notifyExecutionStarted,
                   onExecutionPhase: notifyExecutionPhase,
                   onLaneWait: params.onLaneWait,
+                  beforeCandidate: () => tokenBudget?.noteCandidateStarted(),
+                  onFailedCandidateUsage: (failedUsage) =>
+                    tokenBudget?.noteFailedCandidate(failedUsage),
                   onPromptFailure: (denial) => {
                     latestPromptDenial = denial;
                   },
                   onPromptCompleted: (runs) => {
                     latestPromptDenial = runs.at(-1)?.carriedExecDenial;
                     completedPromptRuns = runs;
+                    tokenBudget?.notePromptsCompleted(runs);
                     if (
                       !hadPotentialSideEffects &&
                       runs.at(-1)?.runResult.meta?.hadPotentialSideEffects
@@ -560,7 +585,15 @@ async function runCronIsolatedAgentTurnInTrace(
                 finalized.interruptedByRestart =
                   resolveAgentRunErrorLifecycleFields(undefined, abortSignal).stopReason ===
                   "restart";
-                if (finalized.interruptedByRestart || lifecycleAbortController.signal.aborted) {
+                const budgetReached = tokenBudgetReached();
+                if (budgetReached) {
+                  finalized.errorClassification = budgetReached.errorClassification;
+                  finalized.failureNotificationDetail = budgetReached.failureNotificationDetail;
+                  finalized.agentTerminal = undefined;
+                } else if (
+                  finalized.interruptedByRestart ||
+                  lifecycleAbortController.signal.aborted
+                ) {
                   finalized.errorClassification = { kind: "aborted" };
                   finalized.agentTerminal = undefined;
                 } else if (
@@ -637,8 +670,10 @@ async function runCronIsolatedAgentTurnInTrace(
                   ? cronCreatorChannelRefusal(err, params.job)
                   : undefined;
               const missingCreatorChannel = channelRefusal?.errorClassification;
-              const error =
-                recoveryClassification?.trim() && !interruptedByRestart
+              const budgetReached = interruptedByRestart ? undefined : tokenBudgetReached();
+              const error = budgetReached
+                ? budgetReached.message
+                : recoveryClassification?.trim() && !interruptedByRestart
                   ? resolveRecoveryClassification(true)
                   : isCronLaneTimeout
                     ? abortReason()
@@ -665,8 +700,9 @@ async function runCronIsolatedAgentTurnInTrace(
                   }
                 }
               }
-              const errorClassification: CronRunErrorClassification | undefined =
-                err instanceof CronOperatorSourceError
+              const errorClassification: CronRunErrorClassification | undefined = budgetReached
+                ? budgetReached.errorClassification
+                : err instanceof CronOperatorSourceError
                   ? { kind: "permanent" }
                   : err instanceof CronSessionLifecycleClaimError
                     ? { kind: "session-conflict" }
@@ -695,10 +731,12 @@ async function runCronIsolatedAgentTurnInTrace(
                 ...(missingCreatorChannel || routeFailure
                   ? { delivered: false, deliveryAttempted: false }
                   : {}),
-                failureNotificationDetail: interruptedByRestart
-                  ? undefined
-                  : (missingCreatorChannel ??
-                    resolveCronRecoveryFailureDetail(recoveryClassification)),
+                failureNotificationDetail: budgetReached
+                  ? budgetReached.failureNotificationDetail
+                  : interruptedByRestart
+                    ? undefined
+                    : (missingCreatorChannel ??
+                      resolveCronRecoveryFailureDetail(recoveryClassification)),
                 agentTerminal:
                   !isCronLaneTimeout &&
                   !interruptedByRestart &&
