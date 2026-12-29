@@ -377,7 +377,7 @@ export async function prepareCliSessionHistoryReader(
       } else {
         cached = {
           key,
-          cursorKey: key,
+          cursorKey: JSON.stringify([key, displaySource]),
           index,
           readWindow,
           displaySource,

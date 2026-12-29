@@ -248,7 +248,13 @@ async function continueConversationPage(
     ) {
       return reset;
     }
-    return { ...page, offset, messages: page.messages.slice(0, -offset) };
+    return {
+      ...page,
+      olderCursor: undefined,
+      newerCursor: undefined,
+      offset,
+      messages: page.messages.slice(0, -offset),
+    };
   }
   if (!history.tailCursor || !sameHistorySource(page, history.olderCursor)) {
     return reset;

@@ -697,7 +697,7 @@ it("observes newly available reset archives and refuses changed archive bodies u
     const params = historyParams({ scope, entry }, fixture.homeDir);
     const read = () => readNativePage(params, readers);
     const archive = (id: string, content: string) =>
-      [fixture.header, local(id, null, content, 0)]
+      [fixture.header, local(`${id}-older`, null, content, 0), local(id, `${id}-older`, content, 0)]
         .map((event) => JSON.stringify(event))
         .join("\n") + "\n";
     await fixture.owner.run(fixture.target.database, async () => {
@@ -717,10 +717,8 @@ it("observes newly available reset archives and refuses changed archive bodies u
         generation: revision.generation,
         indexedSeq: revision.indexedSeq,
       });
-      expect((await read()).messages.map(readChatHistoryMessageId)).toEqual([
-        "retained",
-        "native-only",
-      ]);
+      const first = await readNativePage({ ...params, max: 2 }, readers);
+      expect(first.messages.map(readChatHistoryMessageId)).toEqual(["retained", "native-only"]);
 
       await withCliReader(params, readers, async (cli) => {
         const replacement = `${archived.archivedPath}.replacement`;
@@ -731,8 +729,23 @@ it("observes newly available reset archives and refuses changed archive bodies u
           reason: "window-changed",
         });
       });
+      const continued = await readNativePage(
+        {
+          ...params,
+          messageId: "native-only",
+          pageCursor: {
+            sessionId: scope.sessionId,
+            messageId: "native-only",
+            direction: "older",
+            source: first.anchor!.source,
+          },
+        },
+        readers,
+      );
+      expect(continued.windowReset).toBe(true);
       const refreshed = await read();
       expect(refreshed.messages).toMatchObject([
+        { __openclaw: { id: "replacement-older" } },
         { content: "Replacement body", __openclaw: { id: "replacement" } },
         { __openclaw: { id: "native-only" } },
       ]);

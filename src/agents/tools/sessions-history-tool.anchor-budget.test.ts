@@ -607,11 +607,12 @@ it.each([true, false])("bounds retries per chat (cursors: %s)", async (cursors) 
     generation: string,
     offset: number,
     maxChars?: number,
+    observe = true,
   ) => {
-    const rows = [1, 2].map((timestamp) => ({
+    const rows = [1, 2, 3].map((timestamp) => ({
       role: "user",
       timestamp,
-      content: sessionKey === other && timestamp === 2 ? "x".repeat(9000) : generation,
+      content: sessionKey === other && timestamp === 3 ? "x".repeat(9000) : generation,
     }));
     const source = pagedSource(rows, 1, generation);
     const { tool } = historyFixture(
@@ -622,7 +623,9 @@ it.each([true, false])("bounds retries per chat (cursors: %s)", async (cursors) 
           ...row,
           content: row.content.slice(0, cap),
         }));
-        return cursors ? page : { ...page, olderCursor: undefined, newerCursor: undefined };
+        return cursors || (sessionKey === other && page.messages.length > 1)
+          ? page
+          : { ...page, olderCursor: undefined, newerCursor: undefined };
       },
       {
         agentSessionKey: sessionKey,
@@ -636,16 +639,26 @@ it.each([true, false])("bounds retries per chat (cursors: %s)", async (cursors) 
       limit: 1,
       conversationOnly: true,
     });
-    work.observe("sessions_history", result, false);
+    if (observe) {
+      work.observe("sessions_history", result, false);
+    }
     return result;
   };
   expect((await read(other, "stable", 0)).details).toMatchObject({ contentTruncated: true });
   expect((await read(other, "stable", 0, 64_000)).details).toMatchObject({
     contentTruncated: false,
   });
+  let previousReset: Awaited<ReturnType<typeof read>> | undefined;
   for (const generation of ["first", "second"]) {
     await read(busy, generation, 0);
-    const reset = await read(busy, "changed", 1);
+    if (previousReset) {
+      work.observe("sessions_history", previousReset, false);
+    }
+    const reset = await read(busy, "changed", 1, undefined, false);
+    expect((await read(busy, generation, 1)).details).toMatchObject({ nextOffset: 2 });
+    expect(work.publicationWindow(busy, 3, true)).toMatchObject({ partialBefore: 2 });
+    work.observe("sessions_history", reset, false);
+    previousReset = reset;
     expect(reset.details).toMatchObject({ windowReset: true, messages: [], offset: 0 });
     expect(reset.content).toContainEqual({
       type: "text",
@@ -655,13 +668,17 @@ it.each([true, false])("bounds retries per chat (cursors: %s)", async (cursors) 
           : /Discard .*lessons for this chat.*checkpoint unchanged and continue with other chats/,
       ),
     });
-    expect(() => work.publicationWindow(busy, 2, true)).toThrow("No contiguous unread pages");
+    expect(() => work.publicationWindow(busy, 3, true)).toThrow("No contiguous unread pages");
   }
   expect((await read(other, "stable", 1)).details).toMatchObject({
     messages: [{ content: "stable" }],
+    nextOffset: 2,
+  });
+  expect((await read(other, "stable", 2)).details).toMatchObject({
+    messages: [{ content: "stable" }],
     hasMore: false,
   });
-  expect(work.publicationWindow(other, 2)).toBe(3);
+  expect(work.publicationWindow(other, 3)).toBe(3);
   expect(work.check()).not.toContain(busy);
 });
 
