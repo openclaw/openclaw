@@ -8,7 +8,6 @@ import { CodexAppServerRpcError, type CodexAppServerClient } from "./client.js";
 import { neutralizeCodexExplicitMentionSigils } from "./context-engine-projection.js";
 import { isCodexInferenceTransportFailure } from "./inference-transport.js";
 import { CODEX_INFERENCE_REQUEST_TOO_LARGE } from "./inference-upload.js";
-import { isJsonObject } from "./protocol.js";
 import {
   assertCodexBindingMayBeReplaced,
   clearCodexBindingForClient,
@@ -104,15 +103,10 @@ export function shouldUseFreshCodexThreadAfterContextOverflow(params: {
 }
 
 export function isCodexActiveCompactTurnError(error: unknown): boolean {
-  if (!(error instanceof CodexAppServerRpcError)) {
-    return false;
-  }
-  const data = isJsonObject(error.data) ? error.data : undefined;
-  const codexErrorInfo = isJsonObject(data?.codexErrorInfo) ? data.codexErrorInfo : undefined;
-  const activeTurn = isJsonObject(codexErrorInfo?.activeTurnNotSteerable)
-    ? codexErrorInfo.activeTurnNotSteerable
-    : undefined;
-  return activeTurn?.turnKind === "compact";
+  return (
+    error instanceof CodexAppServerRpcError &&
+    error.message.includes("ActiveTurnNotSteerable { turn_kind: Compact }")
+  );
 }
 
 export function prependCurrentInboundContext(
