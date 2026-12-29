@@ -756,6 +756,35 @@ export class SessionManagerCore extends SessionManagerNavigation {
     };
   }
 
+  /**
+   * Whether the stored size is over its limit mostly through tool results that the model has not
+   * read. Compacting would free little, and the next request reads them.
+   */
+  isHistoryGuardFilledByUnreadResults(defaultLimits: { maxBytes: number; maxEvents: number }) {
+    const { shouldCompact, historyDropped } = this.getHistoryGuardPressure(defaultLimits);
+    const { maxBytes, maxEvents } = this.getHistoryGuardLimits(defaultLimits);
+    const stored = this.historyGuardSnapshot;
+    if (!shouldCompact || historyDropped || !stored || stored.events >= maxEvents * 0.8) {
+      return false;
+    }
+    const branch = this[sessionManagerReadTranscriptBranch]();
+    let read = stored.bytes;
+    for (let index = branch.length - 1; index >= 0; index--) {
+      const entry = branch[index]!;
+      if (
+        entry.type === "compaction" ||
+        entry.type === "reset" ||
+        (entry.type === "message" && entry.message.role === "assistant")
+      ) {
+        break;
+      }
+      if (entry.type === "message" && entry.message.role === "toolResult") {
+        read -= Buffer.byteLength(JSON.stringify(this.byId.get(entry.id)), "utf8") + 1;
+      }
+    }
+    return read < maxBytes * 0.4;
+  }
+
   getHeader(): SessionHeader | null {
     this.assertTranscriptViewAvailable();
     this.ownTranscriptEntries([this.fileEntries.find((entry) => entry.type === "session")]);

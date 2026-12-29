@@ -403,11 +403,23 @@ export function findCutPointFromFacts(
     let retainedBytes = 0;
     let retainedEvents = 0;
     let fittingCut = endIndex;
+    // The model has not read a trailing tool batch yet, so it stays whatever its size.
+    let newestMessage = endIndex - 1;
+    while (newestMessage > cutIndex && !entries[newestMessage]?.hasMessage) {
+      newestMessage--;
+    }
+    const unreadStart =
+      entries[newestMessage]?.pairing?.role === "toolResult"
+        ? resolveCutPoint(newestMessage)
+        : endIndex;
     for (let i = endIndex - 1; i >= cutIndex; i--) {
       const entry = entries[i];
       retainedBytes += entry ? (stored.entryBytes.get(entry.id) ?? 0) : 0;
       retainedEvents++;
-      if (retainedBytes > stored.maxBytes || retainedEvents > stored.maxEvents) {
+      if (
+        i < unreadStart &&
+        (retainedBytes > stored.maxBytes || retainedEvents > stored.maxEvents)
+      ) {
         break;
       }
       if (i <= lastAllowedCut && entry?.isCutPoint && resolveCutPoint(i) === i) {

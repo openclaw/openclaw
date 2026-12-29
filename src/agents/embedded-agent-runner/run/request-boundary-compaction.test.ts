@@ -827,6 +827,63 @@ describe("history guard compaction at the request boundary", () => {
     expect(requests.every(isSummaryRequest)).toBe(true);
   });
 
+  it("shows every image of a large step before a compaction can replace it", async () => {
+    const limits = { maxBytes: 262_144, maxEvents: 1_000 };
+    const imageModel = { ...guardModel, input: ["text" as const, "image" as const] };
+    const { scope, writer } = await stored();
+    await writer.appendMessageAsync({ role: "user", content: "Read every page", timestamp: 1 });
+    const outcomes: string[][] = [];
+    for (let step = 0; step < 3; step++) {
+      const history = await open(scope, limits);
+      const id = `call-${step}`;
+      await history.appendMessageAsync({
+        ...createAssistant(imageModel, "looking", "toolUse", 100),
+        content: [{ type: "toolCall", id, name: "read", arguments: {} }],
+      });
+      const images = Array.from({ length: 50 }, (_, index) => `S${step}P${index}E`);
+      await history.appendMessageAsync({
+        role: "toolResult",
+        toolCallId: id,
+        toolName: "read",
+        isError: false,
+        timestamp: 10 + step,
+        content: images.map((name) => ({
+          type: "image" as const,
+          data: `${name}${"A".repeat(4_680)}`,
+          mimeType: "image/jpeg",
+        })),
+      });
+      const attempts: string[] = [];
+      for (let attempt = 0; attempt < 3 && attempts.at(-1) !== "sent"; attempt++) {
+        const reopened = await open(scope, limits);
+        const f = await fixture({
+          history: reopened,
+          initialHistoryGuard: true,
+          model: imageModel,
+          contextTokenBudget: 128_000,
+          settingsManager: settings(),
+        });
+        f.session.agent.state.messages = reopened.buildSessionContext().messages;
+        replies = ["summary"];
+        attempts.push(
+          await f.prepareRequest(100).then(
+            () => "sent",
+            (error: unknown) => (error instanceof Error ? error.name : String(error)),
+          ),
+        );
+        const view = JSON.stringify(f.session.agent.state.messages);
+        expect(images.filter((name) => !view.includes(name))).toEqual([]);
+        f.session.dispose();
+      }
+      outcomes.push(attempts);
+    }
+    expect(outcomes).toEqual([
+      ["sent"],
+      ["RequestBoundaryCompactedSignal", "sent"],
+      ["RequestBoundaryCompactedSignal", "sent"],
+    ]);
+  });
+
   it("summarizes the live chat when only its stored size trips the guard", async () => {
     const limits = { maxBytes: 65_536, maxEvents: 1_000 };
     const { scope, writer } = await stored();
