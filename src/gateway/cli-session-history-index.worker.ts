@@ -77,6 +77,7 @@ export class CliSessionHistoryIndex {
   private readonly coverage = createCliAssistantCoverage();
   private readonly nativeToolResultImports: boolean[] = [];
   count = 0;
+  fileBytes = 0;
 
   constructor() {
     this.database = openNodeSqliteDatabase("");
@@ -527,6 +528,13 @@ export class CliSessionHistoryIndex {
       });
     }
     this.count = order.length;
+    // sqlite-allow-raw -- Page cache of the private temporary database; reads need far less than the build.
+    this.database.exec("PRAGMA cache_size = -256; PRAGMA shrink_memory");
+    // sqlite-allow-raw -- Size of the private temporary database; no Kysely table exists for it.
+    const size = this.database
+      .prepare("SELECT page_count * page_size AS bytes FROM pragma_page_count, pragma_page_size")
+      .get();
+    this.fileBytes = Number(size?.bytes);
   }
 
   get importedCount(): number {
