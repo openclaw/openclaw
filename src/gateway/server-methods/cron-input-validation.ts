@@ -416,10 +416,10 @@ export async function captureCronCreatorSession(
     if (
       operatorAuthority?.participationCeiling &&
       !caller.unchanged &&
-      (job.payload.kind !== "agentTurn" || job.trigger !== undefined)
+      (job.payload.kind === "systemEvent" || job.payload.kind === "command")
     ) {
       throw new TypeError(
-        "Guests can only schedule a message to the agent. Ask the session's owner to set up anything else.",
+        "Guests can schedule a message to the agent or a script. Ask the session's owner to set up anything else.",
       );
     }
     const admitted = operatorAuthority ?? client?.internal?.scheduledRequesterCeiling;

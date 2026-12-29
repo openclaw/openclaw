@@ -17,6 +17,11 @@ import { isCronEventSchedule } from "./source-schedule.js";
 import { parseCronStreamSandboxTarget } from "./stream-sandbox-target.js";
 import type { CronJobState } from "./types.js";
 
+export const GUEST_PAYLOAD_KINDS = new Map<unknown, "agentTurn" | "script">([
+  ["guestAgentTurn", "agentTurn"],
+  ["guestScript", "script"],
+]);
+
 const CRON_STATE_TIMESTAMP_FIELDS = [
   "nextRunAtMs",
   "scheduleActivatedAtMs",
@@ -247,20 +252,21 @@ export function getInvalidPersistedCronJobReason(
   if (payloadRecord.kind === "accessAgentTurn" && candidate.cyberAccessProgram === undefined) {
     return "invalid-execution-policy";
   }
+  const guestKind = GUEST_PAYLOAD_KINDS.get(payloadRecord.kind);
   if (
-    payloadRecord.kind === "guestAgentTurn" || candidate.guestLimit !== undefined
-      ? !boundSessionParticipationSchema.safeParse(candidate.guestLimit).success ||
-        (payloadRecord.kind !== "guestAgentTurn" && payloadRecord.kind !== "agentTurn")
-      : false
+    (guestKind || candidate.guestLimit !== undefined) &&
+    (!boundSessionParticipationSchema.safeParse(candidate.guestLimit).success ||
+      !["agentTurn", "script"].includes(String(guestKind ?? payloadRecord.kind)))
   ) {
     return "invalid-execution-policy";
   }
   const payloadKind =
-    payloadRecord.kind === "accessAgentTurn" || payloadRecord.kind === "guestAgentTurn"
+    guestKind ??
+    (payloadRecord.kind === "accessAgentTurn"
       ? "agentTurn"
       : payloadRecord.kind === "operatorScript"
         ? "script"
-        : payloadRecord.kind;
+        : payloadRecord.kind);
   if (payloadKind === "pluginCommand" || candidate.pluginCommand !== undefined) {
     const stored =
       payloadKind === "pluginCommand" &&

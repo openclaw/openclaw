@@ -230,14 +230,15 @@ export async function admitScheduledOccurrence(
     generation?.release();
     return unadmittedScheduledOccurrence(error instanceof Error ? error.message : String(error));
   }
+  const startScope =
+    job.payload.kind === "command" ||
+    job.schedule.kind === "on-exit" ||
+    job.schedule.kind === "stream"
+      ? "operator.write"
+      : "operator.cron";
   const admitGuest = async (agentId: string) => {
     if (!job.guestLimit) {
       return undefined;
-    }
-    if (job.payload.kind !== "agentTurn" || job.trigger) {
-      throw new TypeError(
-        operatorRefusalText("automation-script-source-unsupported", "run this automation"),
-      );
     }
     const { admitCronGuest } = await import("../gateway/operator-run-recovery.js");
     return admitCronGuest(
@@ -245,6 +246,7 @@ export async function admitScheduledOccurrence(
       agentId,
       job.guestLimit,
       params.resolveGatewayContext?.(),
+      startScope,
     );
   };
   const admitRequester = async (run: Parameters<ScheduledOccurrence["admitRequester"]>[0]) => {
@@ -256,13 +258,7 @@ export async function admitScheduledOccurrence(
       run.agentId,
       requester,
       undefined,
-      !checksCronOwnerAtStart(job)
-        ? null
-        : job.payload.kind === "command" ||
-            job.schedule.kind === "on-exit" ||
-            job.schedule.kind === "stream"
-          ? "operator.write"
-          : "operator.cron",
+      checksCronOwnerAtStart(job) ? startScope : null,
     );
     noteActiveCronJobOperator(
       job.id,
@@ -295,6 +291,9 @@ export async function admitScheduledOccurrence(
       try {
         guest = run.operatorAuthority ? undefined : await admitGuest(run.agentId);
         run = guest ? { ...run, operatorAuthority: guest.authority } : run;
+        if (guest && (job.payload.kind === "script" || job.trigger)) {
+          assertCronScriptToolScopes(guest.authority, run.toolsAllow);
+        }
         const requesterAdmission = await admitRequester(run);
         if (
           requesterAdmission?.ceiling &&

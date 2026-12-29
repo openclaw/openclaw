@@ -1,6 +1,7 @@
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { hashCronJobDefinition } from "../definition-hash.js";
+import { GUEST_PAYLOAD_KINDS } from "../persisted-shape.js";
 import { PLUGIN_COMMAND_SCHEDULE_MESSAGE } from "../plugin-command-schedule.types.js";
 import { stripCronPinnedExecGrant } from "../scheduled-tool-policy.js";
 import { parseCronStreamSandboxTarget } from "../stream-sandbox-target.js";
@@ -49,14 +50,23 @@ export function stripJobRuntimeFields(job: CronStoreFile["jobs"][number]): Recor
     ...(payload && storedToolsAllow
       ? { payload: { ...payload, toolsAllow: storedToolsAllow } }
       : {}),
-    ...((rest.cyberAccessProgram !== undefined || rest.guestLimit !== undefined) &&
+    ...(rest.cyberAccessProgram !== undefined &&
     payload?.kind === "agentTurn" &&
     rest.pluginCommand === undefined
       ? {
           payload: {
             ...payload,
             ...(storedToolsAllow ? { toolsAllow: storedToolsAllow } : {}),
-            kind: rest.guestLimit ? "guestAgentTurn" : "accessAgentTurn",
+            kind: "accessAgentTurn",
+          },
+        }
+      : {}),
+    ...(rest.guestLimit && payload
+      ? {
+          payload: {
+            ...payload,
+            ...(storedToolsAllow ? { toolsAllow: storedToolsAllow } : {}),
+            kind: payload.kind === "script" ? "guestScript" : "guestAgentTurn",
           },
         }
       : {}),
@@ -96,6 +106,7 @@ export function decodeStoredCronJobConfig(
 ): Record<string, unknown> {
   const schedule = isRecord(jobJson.schedule) ? jobJson.schedule : undefined;
   const payload = isRecord(jobJson.payload) ? jobJson.payload : undefined;
+  const guestKind = GUEST_PAYLOAD_KINDS.get(payload?.kind);
   const streamSandbox = parseCronStreamSandboxTarget(jobJson.streamSandbox);
   const config = decodeDeliveryConfig(jobJson);
   return {
@@ -104,8 +115,10 @@ export function decodeStoredCronJobConfig(
     ...(schedule?.kind === "sandbox-stream" && streamSandbox
       ? { schedule: { ...schedule, kind: "stream" }, streamSandbox }
       : {}),
-    ...((payload?.kind === "accessAgentTurn" && jobJson.cyberAccessProgram !== undefined) ||
-    (payload?.kind === "guestAgentTurn" && jobJson.guestLimit !== undefined)
+    ...(guestKind && jobJson.guestLimit !== undefined
+      ? { payload: { ...payload, kind: guestKind } }
+      : {}),
+    ...(payload?.kind === "accessAgentTurn" && jobJson.cyberAccessProgram !== undefined
       ? { payload: { ...payload, kind: "agentTurn" } }
       : {}),
     ...(payload?.kind === "pluginCommand" && isRecord(jobJson.pluginCommand)

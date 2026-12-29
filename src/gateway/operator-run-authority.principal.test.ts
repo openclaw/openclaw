@@ -1466,9 +1466,7 @@ it.for([
         );
         expect(ownerControl).toMatchObject({ ok: true, ran: true });
         expect(observed.at(-1)).toMatchObject({ marker: "WAKE-OWNER", owner: true });
-        expect(JSON.stringify(observed.at(-1)?.result)).toContain(
-          "Profile roles require an authenticated Gateway operator",
-        );
+        expect(ensureProfileForEmail("owner-control@example.test").role).toBe("reader");
         if (lifecycle === "pending-one-shot" || lifecycle === "failed-one-shot") {
           const patch = {
             schedule: { kind: "at" as const, at: new Date(now + 60_000).toISOString() },

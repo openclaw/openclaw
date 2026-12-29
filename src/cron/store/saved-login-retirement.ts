@@ -128,7 +128,7 @@ export function retireSavedCronLogin(config: Record<string, unknown>): {
     (snapshot) => snapshot.participationCeiling !== undefined,
   )?.participationCeiling;
   const guestLimit =
-    payload?.kind === "agentTurn" || payload?.kind === "accessAgentTurn"
+    ["agentTurn", "accessAgentTurn", "script"].includes(String(payload?.kind)) && !signedScript
       ? boundSessionParticipationSchema.safeParse(savedGuestLimit).data
       : undefined;
   const disabledError =

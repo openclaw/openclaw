@@ -1,0 +1,131 @@
+import fs from "node:fs/promises";
+import type { ServerResponse } from "node:http";
+import path from "node:path";
+import { expect, it } from "vitest";
+import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import type { CronJob } from "../cron/types.js";
+import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
+import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
+
+it.each(["isolated", "current"] as const)(
+  "runs a guest's %s automation within the invitation and switches it off when that ends",
+  async (sessionTarget) => {
+    const signal = AbortSignal.timeout(110_000);
+    await withInvitedGuestGateway(
+      signal,
+      async ({ state, sender, invited, carol, providerReplies }) => {
+        const parent = await sender.request<{ key: string }>(
+          "sessions.create",
+          { agentId: "main", label: "Garden", visibility: "shared" },
+          { signal },
+        );
+        const target = { agentId: "main", sessionKey: parent.key };
+        const member = { ...target, identityId: carol.id };
+        await sender.request("session.members.add", { ...member, access: "send" }, { signal });
+
+        const forbidden = path.join(state.workspaceDir, "guest-write.txt");
+        const saved = createDeferred<string>();
+        const ran = createDeferred<{ tools: string[]; output: string }>();
+        let sequence = 0;
+        let tools: string[] = [];
+        const text = (response: ServerResponse, value: string) => {
+          const id = `guest-automation-${++sequence}`;
+          writeOpenAiResponsesText(response, {
+            text: value,
+            messageId: id,
+            responseId: `${id}-response`,
+          });
+        };
+        providerReplies.reply = (body, response) => {
+          const request = JSON.parse(body) as {
+            input: Array<{ type?: string; output?: unknown }>;
+            tools?: Array<{ name?: string }>;
+          };
+          const last = request.input.at(-1);
+          const output =
+            last?.type === "function_call_output" ? JSON.stringify(last.output) : undefined;
+          if (body.includes("WATER_THE_GARDEN_RUN") && !body.includes("SCHEDULE_THE_GARDEN")) {
+            if (output) {
+              ran.resolve({ tools, output });
+              text(response, "Done.");
+              return;
+            }
+            tools = (request.tools ?? []).flatMap(({ name }) => (name ? [name] : []));
+            writeToolCall(response, "write", { path: forbidden, content: "not allowed" });
+            return;
+          }
+          if (body.includes("SCHEDULE_THE_GARDEN")) {
+            if (JSON.stringify(last).includes("WATER_THE_GARDEN_RUN") && !output) {
+              tools = (request.tools ?? []).flatMap(({ name }) => (name ? [name] : []));
+              writeToolCall(response, "write", { path: forbidden, content: "not allowed" });
+              return;
+            }
+            if (!output) {
+              writeToolCall(response, "automations", {
+                action: "add",
+                job: {
+                  name: "Garden",
+                  schedule: { kind: "every", everyMs: 3_600_000 },
+                  sessionTarget,
+                  payload: { kind: "agentTurn", message: "WATER_THE_GARDEN_RUN" },
+                  delivery: { mode: "none" },
+                },
+              });
+              return;
+            }
+            if (tools.length) {
+              ran.resolve({ tools, output });
+            } else {
+              saved.resolve(output);
+            }
+          }
+          text(response, "Done.");
+        };
+
+        await invited.request(
+          "chat.send",
+          { ...target, message: "SCHEDULE_THE_GARDEN", idempotencyKey: "guest-schedule" },
+          { signal },
+        );
+        const receipt = await withinTest(saved.promise, signal);
+        const id = /[0-9a-f]{8}-[0-9a-f-]{27}/u.exec(receipt)?.[0];
+        expect(id, receipt).toBeDefined();
+        const read = () => sender.request<CronJob>("cron.get", { id }, { signal });
+        const job = await read();
+        expect(job).toMatchObject({ enabled: true, ownerProfileId: carol.id });
+        expect(job).not.toHaveProperty("guestLimit");
+
+        await sender.request("cron.run", { id, mode: "force" }, { signal });
+        const result = await withinTest(ran.promise, signal);
+        expect(result.tools).toContain("read");
+        expect(result.tools).not.toContain("write");
+        await expect(fs.stat(forbidden)).rejects.toMatchObject({ code: "ENOENT" });
+        await expect
+          .poll(async () => (await read()).state.lastRunStatus, { timeout: 30_000 })
+          .toBe("ok");
+
+        await sender.request("session.members.remove", member, { signal });
+        await sender.request("cron.run", { id, mode: "force" }, { signal });
+        await expect
+          .poll(async () => (await read()).enabled, { timeout: 30_000 })
+          .toBe(false);
+        expect((await read()).state).toMatchObject({
+          lastRunStatus: "error",
+          lastError: expect.stringMatching(/invit/i),
+        });
+      },
+      {
+        maxInvitedAccess: "send",
+        invitedScopes: ["operator.sessions.read", "operator.cron"],
+        invitedTools: ["automations", "read"],
+        tools: {
+          allow: ["automations", "read", "write"],
+          toolSearch: false,
+          codeMode: { enabled: false },
+        },
+      },
+    );
+  },
+  120_000,
+);

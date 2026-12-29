@@ -549,6 +549,7 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
       }
       admission = prepareCronRunAdmission({
         scheduledExecution,
+        operatorAuthority: scheduledExecution.operatorAuthority,
         cfg: runtime.context.config,
         runId,
         agentId: runtime.context.agentId,

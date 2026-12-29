@@ -203,16 +203,18 @@ export async function admitCronGuest(
   agentId: string,
   ceiling: BoundParticipationCeiling,
   context: GatewayRequestContext | undefined,
+  startScope: "operator.cron" | "operator.write",
 ) {
   if (!context) {
     throw new GatewayOperatorAccessUnavailableError();
   }
   const facts = { kind: "person", snapshot: { profileId }, agentId } as const;
-  return admitParticipation(
-    decideOperatorAdmission(facts, await prepareOperatorAdmission(facts, context)),
-    ceiling,
-    context,
-  );
+  const admitted = decideOperatorAdmission(facts, await prepareOperatorAdmission(facts, context));
+  if (!operatorScopeSatisfied(startScope, admitted.authority.scopes)) {
+    admitted.release();
+    throw new OperatorRefusalError("role-denies", { action: "run this automation" });
+  }
+  return admitParticipation(admitted, ceiling, context);
 }
 
 async function admitParticipation<T extends RestoredGatewayOperatorAuthority>(
