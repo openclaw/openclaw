@@ -75,7 +75,7 @@ export async function preserveThreadBindingWindows(params: {
   defaults: ThreadBindingDefaults;
   persist: boolean;
   isCurrent: () => boolean;
-}): Promise<boolean> {
+}): Promise<"saved" | "changed" | "deferred"> {
   let store: ReturnType<typeof openThreadBindingsStoreAsync> | undefined;
   for (const [key, record] of BINDINGS_BY_THREAD_ID) {
     if (record.accountId !== params.accountId || !inheritsThreadBindingWindow(record)) {
@@ -86,8 +86,8 @@ export async function preserveThreadBindingWindows(params: {
       idleTimeoutMs: record.idleTimeoutMs ?? params.defaults.idleTimeoutMs,
       maxAgeMs: record.maxAgeMs ?? params.defaults.maxAgeMs,
     };
-    // A prior best-effort save can disable bulk persistence. Changing effective
-    // defaults still requires this row to survive restart, or startup must fail.
+    // Bulk persistence may already be degraded. Try this row separately
+    // before letting another provider change the limits it still inherits.
     if (params.persist) {
       let invalidated = false;
       const assertCurrent = () => {
@@ -97,26 +97,33 @@ export async function preserveThreadBindingWindows(params: {
           throw new Error("Discord binding changed while preserving its expiry");
         }
       };
-      store ??= openThreadBindingsStoreAsync();
       try {
         assertCurrent();
+        store ??= openThreadBindingsStoreAsync();
         await store.register(key, stripUndefinedFields(next), { assertCurrent });
       } catch (error) {
-        if (invalidated) {
-          return false;
+        if (invalidated || !params.isCurrent() || BINDINGS_BY_THREAD_ID.get(key) !== record) {
+          return "changed";
         }
-        throw error;
+        createPluginStateErrorReporter(
+          getThreadBindingsRuntime,
+          "discord",
+          "thread-bindings",
+          "Could not save Discord binding expiry. Keeping the previous limits until the next provider start.",
+          () => ({ accountId: params.accountId }),
+        )(error);
+        return "deferred";
       }
       // Synchronous SDK updates bypass both queues. Replan from the newer
       // value instead of resurrecting a row or erasing a concurrent touch.
       if (BINDINGS_BY_THREAD_ID.get(key) !== record) {
-        return false;
+        return "changed";
       }
       THREAD_BINDINGS_STATE.loadedPersistentBindings = true;
     }
     setBindingRecord(next);
   }
-  return true;
+  return "saved";
 }
 
 export async function commitBindingRecord(params: {

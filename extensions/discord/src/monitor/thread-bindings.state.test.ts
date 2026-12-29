@@ -435,7 +435,89 @@ it.each([
   });
 });
 
-it("requires a durable expiry save even after a failed best-effort touch", async () => {
+it("keeps routing while an inherited expiry save is deferred across provider stops", async () => {
+  await withOpenClawTestState({ label: "discord-expiry-deferred" }, async () => {
+    try {
+      let writes = 0;
+      installSQLiteStore("before", async () => {
+        writes++;
+        if (writes === 2 || writes === 3) {
+          throw new Error("expiry write unavailable");
+        }
+      });
+      const store = nativeStore();
+      const at = Date.now() - 7_200_000;
+      const ids = ["thread-1", "thread-2"];
+      for (const threadId of ids) {
+        const row = persistedBinding(undefined, { threadId, boundAt: at, lastActivityAt: at });
+        store.register(row.key, row.value);
+      }
+      const start = (maxAgeMs: number) =>
+        createThreadBindingManager(
+          {
+            cfg: EMPTY_DISCORD_TEST_CONFIG,
+            accountId: "work",
+            persist: true,
+            enableSweeper: false,
+            idleTimeoutMs: 0,
+            maxAgeMs,
+          },
+          {},
+        );
+      const expectBoth = async () => {
+        for (const conversationId of ids) {
+          await expect(
+            getSessionBindingService().resolveByConversationAsync({
+              ...bindingScope,
+              conversationId,
+            }),
+          ).resolves.toMatchObject({ targetSessionKey: "agent:main:subagent:child" });
+        }
+      };
+      const original = await start(0);
+      assert(original);
+      expect(writes).toBe(2);
+      expect(ids.filter((id) => store.lookup("work:" + id)?.maxAgeMs === 0)).toHaveLength(1);
+      await expectBoth();
+      await original.stop();
+
+      const deferred = await start(3_600_000);
+      assert(deferred);
+      expect(writes).toBe(3);
+      expect(deferred.getMaxAgeMs()).toBe(0);
+      await expectBoth();
+      await expect(
+        deferred.bindTarget({ ...replacementTarget, threadId: "during" }),
+      ).resolves.toMatchObject({ idleTimeoutMs: 0, maxAgeMs: 0 });
+      await deferred.stop();
+
+      const beforeRecovery = writes;
+      const recovered = await start(3_600_000);
+      assert(recovered);
+      expect(writes).toBe(beforeRecovery + 1);
+      expect(recovered.getMaxAgeMs()).toBe(3_600_000);
+      await expect(
+        recovered.bindTarget({ ...replacementTarget, threadId: "after" }),
+      ).resolves.toMatchObject({ idleTimeoutMs: 0, maxAgeMs: 3_600_000 });
+      for (const id of ids) {
+        expect(store.lookup("work:" + id)).toMatchObject({ idleTimeoutMs: 0, maxAgeMs: 0 });
+      }
+      await recovered.stop();
+      await resetThreadBindingsForTests();
+      const reopened = await start(3_600_000);
+      assert(reopened);
+      await expectBoth();
+      expect(reopened.getByThreadId("during")?.maxAgeMs).toBe(0);
+      expect(reopened.getByThreadId("after")?.maxAgeMs).toBe(3_600_000);
+      await reopened.stop();
+    } finally {
+      await resetThreadBindingsForTests();
+      resetPluginStateStoreForTests();
+    }
+  });
+});
+
+it("defers new expiry limits even after a failed best-effort touch", async () => {
   const row = persistedBinding();
   const rows = installCanonicalRows([row]);
   const current = await persistentManager();
@@ -454,7 +536,10 @@ it("requires a durable expiry save even after a failed best-effort touch", async
       },
       {},
     );
-  await expect(replace()).rejects.toThrow("window save failed");
+  const deferred = await replace();
+  assert(deferred);
+  expect(deferred.getMaxAgeMs()).toBe(0);
+  await deferred.stop();
   expect(current.getMaxAgeMs()).toBe(0);
   expect(current.getByThreadId("thread-1")?.maxAgeMs).toBeUndefined();
   expect(rows.get(row.key)).toEqual(row.value);

@@ -139,8 +139,8 @@ it.each(["channel-lookup", "webhook-create", "child-create"] as const)(
   },
 );
 
-it.each(["parent lookup", "pre-POST lookup", "child creation"] as const)(
-  "settles child binds at the POST boundary when the provider is replaced during %s",
+it.each(["parent lookup", "pre-POST lookup", "child creation", "webhook creation"] as const)(
+  "settles binds at the POST boundary when the provider is replaced during %s",
   async (phase) => {
     const options = {
       cfg: EMPTY_DISCORD_TEST_CONFIG,
@@ -148,12 +148,15 @@ it.each(["parent lookup", "pre-POST lookup", "child creation"] as const)(
       persist: false,
       enableSweeper: false,
     };
-    const provider = await createThreadBindingManager(options, {});
+    const original = { idleTimeoutMs: 0, maxAgeMs: 0 };
+    const next = { idleTimeoutMs: 1_800_000, maxAgeMs: 3_600_000 };
+    const provider = await createThreadBindingManager({ ...options, ...original }, {});
     assert(provider);
     const entered = createDeferred<void>();
     const resume = createDeferred<void>();
     const resolvingParent = phase === "parent lookup";
-    const creating = phase === "child creation";
+    const creatingWebhook = phase === "webhook creation";
+    const creating = creatingWebhook || phase === "child creation";
     const pause = async () => {
       entered.resolve();
       await resume.promise;
@@ -161,20 +164,22 @@ it.each(["parent lookup", "pre-POST lookup", "child creation"] as const)(
     // The service drops a parent identical to the conversation. The adapter resolves
     // it before manager admission, then thread creation reads it again before POST.
     const parent = { id: PARENT, type: ChannelType.GuildText };
-    if (!resolvingParent) {
-      fixture.get.mockResolvedValueOnce(parent);
-    }
-    fixture.get.mockImplementationOnce(async () => {
-      if (!creating) {
-        await pause();
+    if (!creatingWebhook) {
+      if (!resolvingParent) {
+        fixture.get.mockResolvedValueOnce(parent);
       }
-      return parent;
-    });
+      fixture.get.mockImplementationOnce(async () => {
+        if (!creating) {
+          await pause();
+        }
+        return parent;
+      });
+    }
     fixture.post.mockImplementationOnce(async () => {
       if (creating) {
         await pause();
       }
-      return { id: CHILD };
+      return creatingWebhook ? webhook : { id: CHILD };
     });
     const service = getSessionBindingService();
     const binding = service.bind({
@@ -183,21 +188,25 @@ it.each(["parent lookup", "pre-POST lookup", "child creation"] as const)(
       conversation: {
         channel: "discord",
         accountId: "default",
-        conversationId: `channel:${PARENT}`,
-        parentConversationId: `channel:${PARENT}`,
+        conversationId: creatingWebhook ? THREAD : `channel:${PARENT}`,
+        ...(creatingWebhook ? {} : { parentConversationId: `channel:${PARENT}` }),
       },
-      placement: "child",
-      metadata: { introText: "Binding ready" },
+      placement: creatingWebhook ? "current" : "child",
+      metadata: { introText: "Binding ready", boundBy: "operator" },
     });
     try {
       await Promise.race([entered.promise, binding]);
       const parentPath = `/channels/${PARENT}`;
       expect(fixture.get.mock.calls.map(([path]) => path)).toEqual(
-        resolvingParent ? [parentPath] : [parentPath, parentPath],
+        creatingWebhook
+          ? [`/channels/${THREAD}`]
+          : resolvingParent
+            ? [parentPath]
+            : [parentPath, parentPath],
       );
       expect(fixture.post).toHaveBeenCalledTimes(creating ? 1 : 0);
       await provider.stop();
-      const replacement = await createThreadBindingManager(options, {});
+      const replacement = await createThreadBindingManager({ ...options, ...next }, {});
       assert(replacement);
       resume.resolve();
       if (!creating) {
@@ -212,16 +221,39 @@ it.each(["parent lookup", "pre-POST lookup", "child creation"] as const)(
         expect(fixture.post).not.toHaveBeenCalled();
         expect(replacement.getByThreadId(CHILD)).toBeUndefined();
       } else {
-        await expect(binding).resolves.toMatchObject({ targetSessionKey: sessionKey });
-        expect(replacement.getByThreadId(CHILD)).toMatchObject({ targetSessionKey: sessionKey });
-        await expect(
+        const accepted = creatingWebhook ? THREAD : CHILD;
+        const lookup = (conversationId: string) =>
           service.resolveByConversationAsync({
             channel: "discord",
             accountId: "default",
-            conversationId: CHILD,
-          }),
-        ).resolves.toMatchObject({ targetSessionKey: sessionKey });
-        expect(fixture.post.mock.calls[0]?.[0]).toBe(`/channels/${PARENT}/threads`);
+            conversationId,
+          });
+        await expect(binding).resolves.toMatchObject({
+          targetSessionKey: sessionKey,
+          expiresAt: undefined,
+        });
+        expect(replacement.getByThreadId(accepted)).toMatchObject({
+          targetSessionKey: sessionKey,
+          ...original,
+        });
+        await expect(lookup(accepted)).resolves.toMatchObject({
+          targetSessionKey: sessionKey,
+          expiresAt: undefined,
+        });
+        const fresh = await replacement.bindTarget({
+          threadId: "user:123",
+          targetKind: "session",
+          targetSessionKey: sessionKey,
+          boundBy: "operator",
+        });
+        assert(fresh);
+        expect(fresh).toMatchObject(next);
+        await expect(lookup(fresh.threadId)).resolves.toMatchObject({
+          expiresAt: fresh.lastActivityAt + next.idleTimeoutMs,
+        });
+        expect(fixture.post.mock.calls[0]?.[0]).toBe(
+          creatingWebhook ? `/channels/${PARENT}/webhooks` : `/channels/${PARENT}/threads`,
+        );
         expect(fixture.post).toHaveBeenCalledOnce();
       }
       expect([fixture.bot.mock.calls, fixture.webhook.mock.calls]).toEqual([[], []]);

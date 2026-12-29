@@ -145,25 +145,37 @@ export async function createThreadBindingManager(
         if (!isCurrent()) {
           return undefined;
         }
+        // Rows outlive the last lease. Keep the effective policy with the
+        // account until a later start can save the rows that still inherit it.
+        const deferred = THREAD_BINDINGS_STATE.deferredExpiryDefaults;
         if (pin) {
-          const preserved = await preserveThreadBindingWindows({
+          const previous = current
+            ? { idleTimeoutMs: current.getIdleTimeoutMs(), maxAgeMs: current.getMaxAgeMs() }
+            : (deferred.get(accountId) ?? defaults);
+          const preservation = await preserveThreadBindingWindows({
             accountId,
-            defaults: current
-              ? { idleTimeoutMs: current.getIdleTimeoutMs(), maxAgeMs: current.getMaxAgeMs() }
-              : defaults,
+            defaults: previous,
             persist: policy.persist,
             isCurrent,
           });
-          if (!preserved || !isCurrent()) {
+          if (preservation === "changed" || !isCurrent()) {
             return undefined;
           }
+          if (preservation === "deferred") {
+            deferred.set(accountId, previous);
+          } else {
+            deferred.delete(accountId);
+          }
+        } else if (provider) {
+          deferred.delete(accountId);
         }
+        const effective = deferred.get(accountId) ?? defaults;
         rememberThreadBindingToken({ accountId, token: params.token });
         const owner =
           current ??
-          createLoadedThreadBindingManager({ ...params, ...policy }, accountId, defaults);
+          createLoadedThreadBindingManager({ ...params, ...policy }, accountId, { ...effective });
         return owner.acquireLease(
-          provider && { defaults, ...policy, abortSignal: provider.abortSignal },
+          provider && { defaults: effective, ...policy, abortSignal: provider.abortSignal },
         );
       }),
     );
@@ -471,6 +483,9 @@ function createLoadedThreadBindingManager(
       return runOwnedMutation(async () => {
         const assertCurrent = bindParams.assertCurrent;
         assertCurrent?.();
+        // A native create can settle after handoff. Its accepted work still
+        // belongs to the policy in force when the bind was admitted.
+        const { idleTimeoutMs, maxAgeMs } = defaults;
         const cfg = resolveCurrentCfg();
         let threadId = normalizeOptionalStringifiedId(bindParams.threadId);
         let channelId = normalizeOptionalString(bindParams.channelId) ?? "";
@@ -585,14 +600,8 @@ function createLoadedThreadBindingManager(
             "system",
           boundAt: now,
           lastActivityAt: now,
-          idleTimeoutMs:
-            typeof existingValue?.idleTimeoutMs === "number"
-              ? existingValue.idleTimeoutMs
-              : defaults.idleTimeoutMs,
-          maxAgeMs:
-            typeof existingValue?.maxAgeMs === "number"
-              ? existingValue.maxAgeMs
-              : defaults.maxAgeMs,
+          idleTimeoutMs: existingValue?.idleTimeoutMs ?? idleTimeoutMs,
+          maxAgeMs: existingValue?.maxAgeMs ?? maxAgeMs,
           metadata,
         };
 
