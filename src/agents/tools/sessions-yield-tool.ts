@@ -15,7 +15,7 @@ const WAIT_FOR_NOT_APPLIED_NOTE =
   'waitFor: "message" was not applied: this turn yielded for its own pending child completions or background commands, which resume this session. Omit waitFor when yielding for them.';
 
 const ACKNOWLEDGMENT_REQUIRED_NOTE =
-  "A user message arrived during this turn and has no visible reply yet. This call did not end your turn. Send the user a short reply with the message tool, or call sessions_yield again with a brief acknowledgment.";
+  "The user is still waiting for a visible reply. This call did not end your turn. If you still need to wait, call sessions_yield again with a brief acknowledgment. Otherwise, reply to the user now.";
 
 const EXEC_EXITED_MESSAGE =
   "Your background command already exited, so nothing is left to wait for and this call did not end your turn. Its result is in results; use it and continue.";
@@ -137,7 +137,9 @@ export function createSessionsYieldTool(opts?: {
   claimYield?: (
     intent?: SessionsYieldIntent,
   ) => SessionsYieldClaimResult | Promise<SessionsYieldClaimResult>;
-  claimAcknowledgmentGate?: () => "required" | "already_requested" | undefined;
+  claimAcknowledgmentGate?: (
+    waitingForChild: boolean,
+  ) => "required" | "already_requested" | undefined;
   onYield?: SessionsYieldCallback;
 }): AnyAgentTool {
   const tool: AnyAgentTool = {
@@ -207,7 +209,7 @@ export function createSessionsYieldTool(opts?: {
       const resumingPendingChild = pendingChildren && hasResumingPendingChild(pendingChildren);
       const acknowledgmentGate =
         !acknowledgment && (!pendingChildren || resumingPendingChild)
-          ? opts.claimAcknowledgmentGate?.()
+          ? opts.claimAcknowledgmentGate?.(claim === true)
           : undefined;
       if (acknowledgmentGate === "required") {
         return jsonResult({

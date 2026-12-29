@@ -11,6 +11,7 @@ type SteeredInputState = {
   steers: number;
   steeredAtSourceReplies?: number;
   gatedSteers?: number;
+  initialWaitHandled?: true;
 };
 
 const steeredInputByOperation = resolveGlobalSingleton(
@@ -116,6 +117,19 @@ export function hasUnansweredSteeredUserInput(operation: object | undefined): bo
     state?.steeredAtSourceReplies !== undefined &&
     state.sourceReplies === state.steeredAtSourceReplies
   );
+}
+
+export function noteReplyOperationSourceProgress(operation: object): void {
+  readState(operation).initialWaitHandled = true;
+}
+
+export function claimInitialUserInputAcknowledgmentGate(operation: object) {
+  const state = readState(operation);
+  if (state.steers || state.sourceReplies || state.initialWaitHandled) {
+    return undefined;
+  }
+  state.initialWaitHandled = true;
+  return "required" as const;
 }
 
 export function claimSteeredUserInputAcknowledgmentGate(

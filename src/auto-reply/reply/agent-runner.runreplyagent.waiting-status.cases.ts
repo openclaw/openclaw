@@ -2,6 +2,10 @@ import { randomUUID } from "node:crypto";
 import { assert, expect, it, onTestFinished, vi, type Mock } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { prepareAgentRunTerminalReply } from "../../agents/agent-run-terminal-reply.js";
+import {
+  projectEmbeddedMessageDeliveryFact,
+  recordSourceReplySettlement,
+} from "../../agents/embedded-agent-message-delivery.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import { hasPendingGeneratedMediaTaskForSessionKey } from "../../agents/media-generation-activity.js";
@@ -9,6 +13,10 @@ import {
   admitMediaHandle,
   resetGeneratedMediaTaskActivityForTests,
 } from "../../agents/media-generation-activity.test-support.js";
+import {
+  createRequesterAcknowledgmentGate,
+  createRequesterYieldCallback,
+} from "../../agents/openclaw-tools.requester-yield.js";
 import { createSubagentRunParams } from "../../agents/subagent-test-fixtures.test-helpers.js";
 import {
   markRequesterTurnYielded,
@@ -17,6 +25,10 @@ import {
 } from "../../agents/subagents/registry/subagent-registry.test-helpers.js";
 import type { MediaGenerationTaskHandle } from "../../agents/tools/media-generate-background-completion.js";
 import { createMediaGenerationTaskLifecycle } from "../../agents/tools/media-generate-background-shared.js";
+import {
+  createSessionsYieldTool,
+  type SessionsYieldCallback,
+} from "../../agents/tools/sessions-yield-tool.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import {
   noteReplyOperationSourceReply,
@@ -29,6 +41,7 @@ import type { ReplyPayload } from "../types.js";
 import { createBlockReplySource, setBlockReplyDelivery } from "./block-reply-delivery.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import * as pendingToolTaskDrain from "./pending-tool-task-drain.js";
+import { prepareReplySourceInput } from "./reply-source-binding.js";
 
 type WaitingStatusFixture = {
   createMinimalRun: (params?: {
@@ -86,6 +99,87 @@ export function registerWaitingStatusCases({
   createMinimalRun,
   runEmbeddedAgentMock,
 }: WaitingStatusFixture): void {
+  it.each([
+    { scenario: "a waiting reply", acknowledgment: "I’ll reply when the review is done." },
+    { scenario: "a second yield without a reply" },
+    { scenario: "progress already sent", progress: "sent" },
+    { scenario: "only partial progress delivery", progress: "partial" },
+  ])("handles the original user request with $scenario", async ({ acknowledgment, progress }) => {
+    const { options } = await prepareReplySourceInput(
+      {
+        SessionKey: "main",
+        Provider: "telegram",
+        SenderId: "sender-42",
+        InboundEventKind: "user_request",
+      },
+      {},
+      { runId: randomUUID() },
+    );
+    const onYield = vi.fn<SessionsYieldCallback>();
+    let first: unknown;
+    await mockAcceptedWaitingStatusRun(runEmbeddedAgentMock, async (params) => {
+      const operation = findSessionControllerOperationByRunId(params.runId);
+      assert(operation);
+      if (progress) {
+        const result = {
+          kind: "send",
+          action: "send",
+          channel: "telegram",
+          handledBy: "plugin",
+          to: "chat",
+          dryRun: false,
+          payload: { ok: true, messageId: "1", sentBeforeError: progress === "partial" },
+        } as const;
+        const delivery = projectEmbeddedMessageDeliveryFact(result, true);
+        assert(
+          delivery?.status === "settled" && delivery.partialDelivery === (progress === "partial"),
+        );
+        recordSourceReplySettlement({
+          result,
+          delivery,
+          operation,
+          progress: undefined,
+          currentSourceReply: true,
+          final: false,
+        });
+        expect(operation.sourceReplyDelivered).toBe(false);
+      }
+      const requester = {
+        requesterSessionKey: params.sessionKey,
+        requesterAgentId: "main",
+        requesterTurnRunId: params.runId,
+      };
+      const tool = createSessionsYieldTool({
+        sessionId: params.sessionId,
+        claimYield: createRequesterYieldCallback(requester),
+        claimAcknowledgmentGate: createRequesterAcknowledgmentGate(requester),
+        onYield,
+      });
+      first = (await tool.execute("wait", { message: "private handoff" })).details;
+      if (!onYield.mock.calls.length) {
+        await tool.execute("retry", { acknowledgment });
+      }
+      return {
+        payloads: [],
+        meta: { durationMs: 0, yielded: true, yieldAcknowledgment: onYield.mock.calls[0]?.[1] },
+      };
+    });
+    const result = await createMinimalRun({
+      opts: options,
+      sessionCtx: { Provider: "telegram", Surface: "telegram" },
+      runOverrides: { messageProvider: "telegram" },
+    }).run();
+    expect(first).toMatchObject({
+      status: progress === "sent" ? "yielded" : "acknowledgment_required",
+    });
+    expect(onYield).toHaveBeenCalledOnce();
+    if (acknowledgment) {
+      expect(result).toMatchObject({ text: acknowledgment, replyToId: "msg" });
+    } else {
+      expect(result).toBeUndefined();
+    }
+  });
+
   it("retains pending media ownership for an explicit external NO_REPLY turn", async () => {
     onTestFinished(resetGeneratedMediaTaskActivityForTests);
     let handle: MediaGenerationTaskHandle | undefined;

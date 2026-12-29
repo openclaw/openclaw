@@ -13,6 +13,7 @@ import {
 } from "../infra/outbound/message-action-contracts.js";
 import type { MessagePollResult, MessageSendResult } from "../infra/outbound/message.js";
 import { copySentMediaDigests } from "../media/sent-media-digests.js";
+import { noteReplyOperationSourceProgress } from "../sessions/reply-operation-steered-input.js";
 import {
   readSourceReplyProgress,
   type ReplyOperation,
@@ -146,6 +147,9 @@ export function recordSourceReplySettlement({
   }
   if (!currentSourceReply || delivery?.status !== "settled" || delivery.partialDelivery) {
     return;
+  }
+  if (operation && result.kind === "send" && final === false) {
+    noteReplyOperationSourceProgress(operation);
   }
   const createsConversation = isMessageToolConversationCreateActionName(result.action);
   if (!createsConversation && final !== false) {

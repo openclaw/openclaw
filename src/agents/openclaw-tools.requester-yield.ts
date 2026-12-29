@@ -1,6 +1,10 @@
 import type { ScheduledToolTargets } from "../cron/execution-context-registry.js";
 import { captureExecRequestOwners } from "../infra/exec-request-context.js";
-import { claimSteeredUserInputAcknowledgmentGate } from "../sessions/reply-operation-steered-input.js";
+import {
+  claimInitialUserInputAcknowledgmentGate,
+  claimSteeredUserInputAcknowledgmentGate,
+} from "../sessions/reply-operation-steered-input.js";
+import { getSessionControllerEntryForOperation } from "../sessions/session-controller.identity.js";
 import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
 import {
   isCronRunSessionKey,
@@ -37,7 +41,7 @@ export function createRequesterAcknowledgmentGate(params: {
   requesterTurnRunId?: string;
   swarmCollector?: boolean;
   scheduledToolTargets?: Pick<ScheduledToolTargets, "placement">;
-}): (() => ReturnType<typeof claimSteeredUserInputAcknowledgmentGate>) | undefined {
+}) {
   const runId = params.requesterTurnRunId;
   if (
     !runId ||
@@ -47,8 +51,23 @@ export function createRequesterAcknowledgmentGate(params: {
   ) {
     return undefined;
   }
-  return () =>
-    claimSteeredUserInputAcknowledgmentGate(findSessionControllerOperationByRunId(runId));
+  return (waitingForChild: boolean) => {
+    const operation = findSessionControllerOperationByRunId(runId);
+    const steered = claimSteeredUserInputAcknowledgmentGate(operation);
+    if (steered || !operation || !waitingForChild) {
+      return steered;
+    }
+    const turn = getSessionControllerEntryForOperation(operation).mailbox?.claim;
+    if (
+      turn?.operation === operation &&
+      turn.inputs.some(
+        (input) => input.fromPerson && input.source?.run.terminalReplyExpectation === "required",
+      )
+    ) {
+      return claimInitialUserInputAcknowledgmentGate(operation);
+    }
+    return undefined;
+  };
 }
 
 type YieldCompletionClaim = (
