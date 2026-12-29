@@ -53,12 +53,15 @@ export function* scenarioHistory(input: ResponsesInputItem[], boundary?: Scenari
   const origin = boundary?.taskOrigin ?? input.findLast(isResponsesToolCallOutput);
   const originIndex = origin ? input.lastIndexOf(origin) : -1;
   const unanchored = origin !== undefined && isResponsesToolCallOutput(origin);
+  const originCallId = baseCallId(readToolOutputCallId(origin));
   // When the call was compacted away, another receipt on either side of
   // a resume can separate an older prompt from the current task.
   const lastOtherReceipt = unanchored
     ? input.findLastIndex(
         (item, i) =>
-          i < Math.max(lastUser, originIndex) && item !== origin && isResponsesToolCallOutput(item),
+          i < Math.max(lastUser, originIndex) &&
+          isResponsesToolCallOutput(item) &&
+          baseCallId(readToolOutputCallId(item)) !== originCallId,
       )
     : -1;
   for (let index = lastUser; index >= 0; index--) {
@@ -459,6 +462,11 @@ export function stringifyFunctionCallOutput(output: unknown): string {
     return JSON.stringify(output);
   }
   return "";
+}
+
+export function baseCallId(id: string) {
+  const separator = id.indexOf("|");
+  return separator < 0 ? id : id.slice(0, separator);
 }
 
 export function readToolOutputCallId(item: ResponsesInputItem | undefined) {

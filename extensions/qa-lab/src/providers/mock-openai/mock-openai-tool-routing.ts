@@ -22,6 +22,7 @@ import {
 } from "./mock-openai-directives.js";
 import { buildAssistantEvents, extractPlannedTool } from "./mock-openai-events.js";
 import {
+  baseCallId,
   extractAllRequestTexts,
   hasToolOutput,
   extractToolOutput,
@@ -124,11 +125,6 @@ export function resolveCurrentToolDeclarationSurface(
     ),
     tools: [...(Array.isArray(body.tools) ? body.tools : []), ...additionalTools],
   };
-}
-
-function baseCallId(id: string) {
-  const separator = id.indexOf("|");
-  return separator < 0 ? id : id.slice(0, separator);
 }
 
 function parseToolCallArguments(toolCall: ResponsesInputItem) {

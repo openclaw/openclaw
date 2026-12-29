@@ -1835,6 +1835,24 @@ describe("qa mock openai server", () => {
     },
   );
 
+  it.each([false, true])(
+    "dates a replacement across a redelivered receipt (item ID: %s)",
+    async (withItem) => {
+      const server = await startMockServer();
+      const write = findToolCall(await respondOpenAi(server, compactionPrompt), "write");
+      const id = callIdOf(write, "write");
+      const success = JSON.stringify(compactionWriteResult);
+      const repeated = withItem ? `${id}|${String(write.id)}` : id;
+      const history = userInputs(
+        ferryPrompt,
+        "Continue after compaction.",
+        toolResult(id, success),
+        toolResult(repeated, success),
+      );
+      expect(await openAiReply(server, history)).toBe("FERRY-OK");
+    },
+  );
+
   it("honors an authored replacement followed by unrelated and current receipts", async () => {
     const server = await startMockServer();
     const write = findToolCall(await respondOpenAi(server, compactionPrompt), "write");
@@ -2236,9 +2254,9 @@ describe("qa mock openai server", () => {
       if (order !== "alone") {
         input.push(pending);
       }
-      const reply = await openAiReply(server, input, options);
-      expect(reply).toContain("aaaaaaaa-2222");
-      expect(reply).not.toContain("bbbbbbbb-3333");
+      const answer = await openAiReply(server, input, options);
+      expect(answer).toContain("aaaaaaaa-2222");
+      expect(answer).not.toContain("bbbbbbbb-3333");
       expectNoTool(await respondOpenAi(server, [pending], options));
     },
   );
