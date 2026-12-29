@@ -11,6 +11,7 @@ import { renderedPickers } from "../../pages/access/role-picker.test-support.tsx
 import type { Invite } from "../../pages/access/types.ts";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
+import "../modal-dialog.tsx";
 import { showMentionInviteDialog } from "./mention-invite-dialog.tsx";
 
 const createInvite = vi.hoisted(() => vi.fn());

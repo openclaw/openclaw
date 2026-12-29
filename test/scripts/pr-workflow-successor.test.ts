@@ -435,7 +435,7 @@ describePosix("incoming READY workflow succession", () => {
     writeFileSync(
       join(f.root, "bin/node"),
       `#!/bin/sh
-if [ "$#" -eq 8 ] && [ "$1" = --input-type=module ] && [ "$2" = - ]; then
+if [ "$1" = --input-type=module ] && [ "$2" = - ]; then
   case "$3" in
     */materialize-dependencies.mjs)
     bootstrap_cache=$("$OPENCLAW_PR_GIT" hash-object --no-filters "$7") || exit

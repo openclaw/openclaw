@@ -313,9 +313,6 @@ function missingRequiredTool(finding: HealthFinding): string | undefined {
 
 function setValueAtOcPath(cfg: ConfigRecord, ocPath: string, value: unknown): boolean {
   const segments = configPathSegments(ocPath);
-  if (segments.length === 0) {
-    return false;
-  }
   const current = configPathParent(cfg, segments, false);
   if (current === undefined) {
     return false;

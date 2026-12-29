@@ -3301,6 +3301,7 @@ jobs:
       - name: Run baseline ratchets
         timeout-minutes: 12
         env:
+          RATCHET_RUN_NODE: ${{ needs.preflight.outputs.run_node }}
           RATCHET_PR_HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
         shell: bash
         run: |
@@ -3336,7 +3337,9 @@ jobs:
           fi
           source .ci-harness/scripts/ci-collect-checks.sh
           prepare_ratchet_base_args "$base_ref"
-          if has_package_script check:baseline-ratchets; then
+          if [[ -n "${RATCHET_PR_HEAD_SHA:-}" && "${RATCHET_RUN_NODE:-}" == "false" ]]; then
+            run_check configurable-timeouts pnpm check:configurable-timeouts "${ratchet_base_args[@]}"
+          elif has_package_script check:baseline-ratchets; then
             run_check baseline-ratchets pnpm check:baseline-ratchets "${ratchet_base_args[@]}"
           else
             # Frozen targets retain their original commands and parsers.
@@ -3946,11 +3949,11 @@ jobs:
         with:
           semantic-checks: "true"
           cache-mode: ${{ needs.preflight.outputs.cache_mode }}
-          node-version: "${{ (matrix.runner == 'runson-c8i-8xlarge' || startsWith(matrix.check_name, 'checks-node-runson-cron-')) && env.NODE_VERSION || matrix.node_version || '24.24.0' }}"
+          node-version: &node_test_version "${{ (matrix.runner == 'runson-c8i-8xlarge' || startsWith(matrix.check_name, 'checks-node-runson-cron-')) && env.NODE_VERSION || matrix.node_version || '24.24.0' }}"
           native-secret-service: ${{ matrix.requires_native_secret_service == true && 'true' || 'false' }}
           install-bun: "false"
           # Only Node 24 consumes the trusted compile seed.
-          dependency-cache: ${{ (needs.preflight.outputs.effective_runner_backend == 'boat' || startsWith(matrix.runner_label || matrix.runner, 'boat')) && 'false' || ((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' || runner.environment != 'self-hosted' || (github.event_name == 'workflow_dispatch' && ((needs.preflight.outputs.node_runner_backend != 'runson' && needs.preflight.outputs.ci_qualification != 'true') || github.run_attempt != 1)) || (github.event_name == 'pull_request' && github.run_attempt > 1)) && 'false' || (github.repository == 'openclaw/openclaw' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'openclaw/openclaw') && 'true' || 'false') }}
+          dependency-cache: &node_test_dependency_cache ${{ (needs.preflight.outputs.effective_runner_backend == 'boat' || startsWith(matrix.runner_label || matrix.runner, 'boat')) && 'false' || ((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' || runner.environment != 'self-hosted' || (github.event_name == 'workflow_dispatch' && ((needs.preflight.outputs.node_runner_backend != 'runson' && needs.preflight.outputs.ci_qualification != 'true') || github.run_attempt != 1)) || (github.event_name == 'pull_request' && github.run_attempt > 1)) && 'false' || (github.repository == 'openclaw/openclaw' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'openclaw/openclaw') && 'true' || 'false') }}
           vitest-fs-cache: "false"
           vitest-worker-cache: "true"
           vitest-worker-preset: "full"
@@ -4038,11 +4041,11 @@ jobs:
         with:
           semantic-checks: "true"
           cache-mode: ${{ needs.preflight.outputs.cache_mode }}
-          node-version: "${{ (matrix.runner == 'runson-c8i-8xlarge' || startsWith(matrix.check_name, 'checks-node-runson-cron-')) && env.NODE_VERSION || matrix.node_version || '24.24.0' }}"
+          node-version: *node_test_version
           native-secret-service: ${{ matrix.requires_native_secret_service == true && 'true' || 'false' }}
           install-bun: "false"
           # Only Node 24 consumes the trusted compile seed.
-          dependency-cache: ${{ (needs.preflight.outputs.effective_runner_backend == 'boat' || startsWith(matrix.runner_label || matrix.runner, 'boat')) && 'false' || ((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' || runner.environment != 'self-hosted' || (github.event_name == 'workflow_dispatch' && ((needs.preflight.outputs.node_runner_backend != 'runson' && needs.preflight.outputs.ci_qualification != 'true') || github.run_attempt != 1)) || (github.event_name == 'pull_request' && github.run_attempt > 1)) && 'false' || (github.repository == 'openclaw/openclaw' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'openclaw/openclaw') && 'true' || 'false') }}
+          dependency-cache: *node_test_dependency_cache
           vitest-fs-cache: "true"
           vitest-worker-cache: ${{ needs.preflight.outputs.frozen_target != 'true' && matrix.pretest_build_mode == null && (matrix.node_version == null || matrix.node_version == '24.x') && 'true' || 'false' }}
           vitest-worker-preset: ${{ matrix.worker_cache_preset || 'full' }}
@@ -4118,6 +4121,7 @@ jobs:
             scripts/lib/managed-child-process.mts
             scripts/lib/managed-cleanup-handoff.mts
             scripts/lib/numeric-options.mjs
+            scripts/lib/vitest-child-env.mts
             scripts/lib/vitest-cli-mode.mts
             scripts/lib/vitest-outcome.mts
             scripts/lib/vitest-plan-scheduling.mts
@@ -5331,16 +5335,13 @@ jobs:
         continue-on-error: true
         timeout-minutes: 1
         run: |
-          python3 -I -S - <<'PYTHON'
-          import os
-          import sys
-          import time
-          assert sys.version_info >= (3, 10), "Native job clock requires Python 3.10+"
-          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              print(f"started={time.monotonic()}", file=output)
-              deadline = int(time.time()) + 60 * int(os.environ["JOB_TIMEOUT_MINUTES"])
-              print(f"deadline={deadline}", file=output)
-          PYTHON
+          env -i PATH="$PATH" ruby --disable=gems - "$GITHUB_OUTPUT" "${JOB_TIMEOUT_MINUTES-}" <<'RUBY'
+          # Match the MLX drivers' sleep-excluding Darwin uptime.
+          File.open(ARGV[0], "a") do |out|
+            out.puts "started=#{Process.clock_gettime(Process::CLOCK_UPTIME_RAW)}"
+            out.puts "deadline=#{Time.now.to_i + 60 * Integer(ARGV[1], 10)}"
+          end
+          RUBY
 
       - *platform_checkout_step
 
@@ -5859,23 +5860,22 @@ jobs:
           JOB_TIMEOUT_MINUTES: *macos_swift_timeout_minutes
           AUTOMATIC_TESTS: ${{ matrix.phase == 'tests' && (github.event_name == 'push' || github.event_name == 'schedule') && env.HISTORICAL_TARGET != 'true' }}
         run: |
-          python3 -I -S - <<'PYTHON'
-          import os
-          import time
-          try:
-              started = float(os.environ.get("CACHE_STARTED", ""))
-          except ValueError:
-              started = float("nan")
-          elapsed = time.monotonic() - started
-          early = 0 <= elapsed < 20 * 60
-          window = (int(os.environ["JOB_TIMEOUT_MINUTES"]) - 5) * 60
-          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              print(f"allowed={str(early).lower()}", file=output)
-              if 0 <= elapsed <= window - 60 and (early or os.environ["AUTOMATIC_TESTS"] == "true"):
-                  print(f"build_cutoff={started + window}", file=output)
-              else:
-                  print("::notice::Skipping optional Swift cache saves: insufficient or unknown job budget.")
-          PYTHON
+          env -i PATH="$PATH" ruby --disable=gems - "$GITHUB_OUTPUT" "${CACHE_STARTED-}" "${JOB_TIMEOUT_MINUTES-}" ${AUTOMATIC_TESTS+"$AUTOMATIC_TESTS"} <<'RUBY'
+          raw = ARGV[1].strip.sub(/(?<=\d)\.(?=[eE]|\z)/, ".0")
+          # Invalid decimal starts disable optional saves.
+          started = Float(raw, exception: false) unless raw.match?(/\A[+-]?0x/i)
+          elapsed = Process.clock_gettime(Process::CLOCK_UPTIME_RAW) - (started || Float::NAN)
+          early = elapsed >= 0 && elapsed < 20 * 60
+          window = (Integer(ARGV[2], 10) - 5) * 60
+          File.open(ARGV[0], "a") do |out|
+            out.puts "allowed=#{early}"
+            if elapsed >= 0 && elapsed <= window - 60 && (early || ARGV.fetch(3) == "true")
+              out.puts "build_cutoff=#{started + window}"
+            else
+              puts "::notice::Skipping optional Swift cache saves: insufficient or unknown job budget."
+            end
+          end
+          RUBY
 
       - name: Save SwiftPM cache
         continue-on-error: true
@@ -5895,13 +5895,13 @@ jobs:
           BUILD_CUTOFF: ${{ steps.swift-cache-budget.outputs.build_cutoff }}
         run: |
           node .ci-harness/scripts/swift-build-cache-metadata.mjs record
-          python3 -I -S - <<'PYTHON'
-          import os
-          import time
-          remaining = float(os.environ["BUILD_CUTOFF"]) - time.monotonic()
-          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              print(f"minutes={max(0, min(2, int(remaining // 60)))}", file=output)
-          PYTHON
+          env -i PATH="$PATH" ruby --disable=gems - "$GITHUB_OUTPUT" "${BUILD_CUTOFF-}" <<'RUBY'
+          raw = ARGV[1].strip.sub(/(?<=\d)\.(?=[eE]|\z)/, ".0")
+          raise ArgumentError, "invalid BUILD_CUTOFF" if raw.match?(/\A[+-]?0x/i)
+          cutoff = raw.match?(/\A[+-]?(?:nan|inf(?:inity)?)\z/i) ? Float::NAN : Float(raw)
+          remaining = cutoff - Process.clock_gettime(Process::CLOCK_UPTIME_RAW)
+          File.open(ARGV[0], "a") { |out| out.puts "minutes=#{remaining.div(60).clamp(0, 2)}" }
+          RUBY
 
       - name: Save Swift build directory cache
         continue-on-error: true
@@ -7352,20 +7352,18 @@ jobs:
     steps:
       - name: Report PR failure classification
         if: always() && needs.pr-failure-report.outputs.summary_json != ''
+        shell: bash
         env:
           SUMMARY_JSON: ${{ needs.pr-failure-report.outputs.summary_json }}
           FAILURES_JSON: ${{ needs.pr-failure-report.outputs.failures_json }}
         run: |
-          python3 - <<'PY'
-          import json
-          import os
-
-          summary = json.loads(os.environ["SUMMARY_JSON"])
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as output:
-              output.write(summary)
-          print(summary)
-          print(f"Failure classification JSON: {os.environ['FAILURES_JSON']}")
-          PY
+          # Decode before appending, and keep trailing newlines and embedded NULs out of shell variables.
+          summary=$(mktemp "$RUNNER_TEMP/pr-failure-summary.XXXXXXXX")
+          trap 'rm -f -- "$summary"' EXIT
+          jq -jn '$ENV.SUMMARY_JSON | fromjson | strings // error("expected a classification summary string")' > "$summary"
+          cat "$summary" >> "$GITHUB_STEP_SUMMARY"
+          cat "$summary"
+          printf '\nFailure classification JSON: %s\n' "$FAILURES_JSON"
       - name: Record published-driver dispatch limitation
         if: always() && needs.preflight.outputs.run_published_driver_update == 'true' && needs.preflight.outputs.checkout_revision != github.sha
         run: |

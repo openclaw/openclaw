@@ -9,6 +9,7 @@ import { readExternalReplyReference } from "../chat/external-reply.js";
 import { readTranscriptSenderIdentity } from "../chat/sender-identity.js";
 import { isVideoMediaFact, type MediaFactInput } from "../media/media-facts.js";
 import { normalizeInputProvenance } from "./input-provenance.js";
+import { readReplyRecipient } from "./reply-recipient.js";
 import type { PersistedUserTurnMessage, UserTurnInput } from "./user-turn-input.types.js";
 import type { UserTurnMessagePersistenceParams } from "./user-turn-transcript.types.js";
 
@@ -105,6 +106,7 @@ export function buildPersistedUserTurnMetadata(
       ? { humanMentions: input.mentions.map((mention) => ({ ...mention })) }
       : {}),
     ...(input.humanAddressed ? { humanAddressed: true } : {}),
+    ...(input.replyRecipient ? { replyRecipient: { ...input.replyRecipient } } : {}),
     ...(replyToId ? { replyToId } : {}),
     ...(replyPreviewText
       ? {
@@ -216,6 +218,11 @@ export function restorePreparedUserTurnOperationalMetaForRuntime<
   if (preparedMeta?.humanAddressed === true) {
     runtimeMeta.humanAddressed = true;
   }
+  delete runtimeMeta.replyRecipient;
+  const replyRecipient = readReplyRecipient(params.preparedMessage);
+  if (replyRecipient) {
+    runtimeMeta.replyRecipient = replyRecipient;
+  }
   delete nextMessage["__openclaw"];
   if (Object.keys(runtimeMeta).length > 0) {
     nextMessage["__openclaw"] = runtimeMeta;
@@ -297,6 +304,7 @@ export function preparePersistedUserTurnMessageForTranscriptWrite(
   const originalTransport = originalMeta?.transport;
   const steerTargetRunId = normalizePersistedSteerTargetRunId(originalMeta?.steerTargetRunId);
   const humanAddressed = originalMeta?.humanAddressed === true;
+  const replyRecipient = readReplyRecipient(message);
   const lateMedia = originalMeta?.lateMedia === true;
   const originalMedia = originalMeta?.media;
   const media = Array.isArray(originalMedia) ? structuredClone(originalMedia) : undefined;
@@ -361,6 +369,10 @@ export function preparePersistedUserTurnMessageForTranscriptWrite(
   delete protectedMeta.humanAddressed;
   if (humanAddressed) {
     protectedMeta.humanAddressed = true;
+  }
+  delete protectedMeta.replyRecipient;
+  if (replyRecipient) {
+    protectedMeta.replyRecipient = replyRecipient;
   }
   const protectedMessage: PersistedUserTurnMessage = {
     ...nextUserMessage,

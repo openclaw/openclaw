@@ -18,9 +18,9 @@ import { captureRuntimeConfigAsyncReader } from "../../config/io.runtime.js";
 import { loadExactSessionEntryReadOnly } from "../../config/sessions/session-accessor.js";
 import { LegacyContextEngine } from "../../context-engine/legacy.js";
 import { getActiveGatewayRootWorkCount } from "../../process/gateway-work-admission.js";
-import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { captureEnv, setTestEnvValue } from "../../test-utils/env.js";
 import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
+import { prepareUserProfileCatalogForTest } from "../../test-utils/user-profile-catalog.js";
 
 type RegisteredRun = Parameters<typeof registerSubagentRun>[0];
 type RunDefaults = "requesterAgentId" | "requesterDisplayKey" | "task" | "cleanup" | "collect";
@@ -74,8 +74,8 @@ export function useChatAbortRegistryFixture() {
     setTestEnvValue("OPENCLAW_CONFIG_PATH", path.join(stateDir, "openclaw.json"));
     await writeFile(path.join(stateDir, "openclaw.json"), JSON.stringify(config));
     clearRuntimeConfigSnapshot();
-    await captureRuntimeConfigAsyncReader()();
-    releaseProfileCatalog = (await prepareUserProfileCatalog()).release;
+    await captureRuntimeConfigAsyncReader({ observe: false })();
+    releaseProfileCatalog = (await prepareUserProfileCatalogForTest()).release;
     settleRootWork = observeRootWork();
   });
   afterEach(async () => {

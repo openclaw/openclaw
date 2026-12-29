@@ -97,7 +97,7 @@ export async function openSidebarAttentionItem(
     onNavigate?.(item.action.routeId);
     return;
   }
-  if (item.action.kind === "openClawIdStandby") {
+  if (item.action.kind === "openClawIdStandby" || item.action.kind === "guide") {
     return;
   }
   if (

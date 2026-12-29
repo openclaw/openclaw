@@ -1068,8 +1068,8 @@ function other(lineageCompletion: typeof lineageWriter) {
     for (const disconnected of [
       replaceFixture(
         wrapper,
-        '"$pr_bootstrap_root/scripts/pr-lib/cache-lifetime.mjs" "${pr_bootstrap_revision:-}" <<',
-        '"" "${pr_bootstrap_revision:-}" <<',
+        '"$pr_bootstrap_root/scripts/pr-lib/cache-lifetime.mjs" "${pr_bootstrap_revision:-}"',
+        '"" "${pr_bootstrap_revision:-}"',
       ),
       replaceFixture(wrapper, "pathToFileURL(process.argv[6])", "pathToFileURL(process.argv[5])"),
       replaceFixture(wrapper, "const { claimCreatedAnchor,", "// const { claimCreatedAnchor,"),
@@ -1111,9 +1111,9 @@ function other(lineageCompletion: typeof lineageWriter) {
     }
   });
 
-  it("removes projected MCP and Python edges with their actual consumers", () => {
+  it("removes projected MCP and session-row probe imports with their actual consumers", () => {
     const runtimePath = path.resolve("src/agents/agent-bundle-mcp-runtime.ts");
-    const instrumenterPath = path.resolve("scripts/perf/session-row-churn-instrument.py");
+    const instrumenterPath = path.resolve("scripts/perf/session-row-churn-instrument.mjs");
     const runtime = fs.readFileSync(runtimePath, "utf8");
     const instrumenter = fs.readFileSync(instrumenterPath, "utf8");
     const runtimeWithoutCatalogConsumer = replaceFixture(
@@ -1123,8 +1123,8 @@ function other(lineageCompletion: typeof lineageWriter) {
     );
     const instrumenterWithoutTaskConsumer = replaceFixture(
       instrumenter,
-      "edit('src/infra/main-thread-stall.ts',task)",
-      "# removed main-thread task instrumentation",
+      'edit(\n  "src/infra/main-thread-stall.ts"',
+      'skip(\n  "src/infra/main-thread-stall.ts"',
     );
     const compiled = createDynamicConsumerCompiler()(
       new Map([

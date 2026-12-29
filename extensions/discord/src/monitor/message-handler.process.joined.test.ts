@@ -101,6 +101,12 @@ it("finishes the turn when the joined reaction fails", async () => {
   react.mockRejectedValueOnce(new Error("Missing Permissions"));
   await expect(defer(unmentioned)).resolves.toBeUndefined();
   expect(getReactionEmojis()).toEqual(["👍"]);
+  const reactionLogs = h.logVerboseForTest.mock.calls
+    .flat()
+    .filter((line) => /ack|reaction/.test(line));
+  expect(reactionLogs).toEqual([
+    "discord joined reaction failed target=c1/1001: Error: Missing Permissions",
+  ]);
 });
 
 it("shows no joined reaction when the run failed", async () => {
