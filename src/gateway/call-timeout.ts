@@ -18,6 +18,7 @@ export function resolveGatewayCallTimeout(
   timeoutMs: number | null;
   startupTimeoutMs: number;
   safeTimerTimeoutMs: number;
+  handoffOnHello: boolean;
 } {
   const hasEnvHandshakeTimeout =
     Boolean(process.env.OPENCLAW_HANDSHAKE_TIMEOUT_MS) ||
@@ -37,7 +38,9 @@ export function resolveGatewayCallTimeout(
   const timeoutMs =
     timeoutValue === null ? null : (explicitTimeoutMs ?? requestDefaultMs ?? startupTimeoutMs);
   const safeTimerTimeoutMs = resolveSafeTimeoutDelayMs(timeoutMs ?? startupTimeoutMs);
-  return { timeoutMs, startupTimeoutMs, safeTimerTimeoutMs };
+  const handoffOnHello =
+    timeoutValue === null || (explicitTimeoutMs === undefined && requestDefaultMs !== undefined);
+  return { timeoutMs, startupTimeoutMs, safeTimerTimeoutMs, handoffOnHello };
 }
 
 export function modelRunWaitOptions(

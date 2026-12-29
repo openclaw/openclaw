@@ -340,11 +340,27 @@ describe("mutations", () => {
     await run("remove", "device-1");
     expectCall(0, "device.pair.remove", { params: { deviceId: "device-1" } });
   });
-  it("normalizes rejection ids and forwards integer timeouts", async () => {
-    callGateway.mockResolvedValueOnce({ requestId: "req-1", deviceId: "device-1" });
-    await run("reject", "  req-1  ", "--timeout", "15000");
-    expectCall(0, "device.pair.reject", { params: { requestId: "req-1" }, timeoutMs: 15000 });
-  });
+  it.each([
+    { setting: undefined, args: [], timeoutMs: 10_000 },
+    { setting: 500, args: [], timeoutMs: 500 },
+    { setting: 40_000, args: [], timeoutMs: 40_000 },
+    { setting: 500, args: ["--timeout", "15000"], timeoutMs: 15_000 },
+  ])(
+    "normalizes rejection ids and forwards $timeoutMs ms",
+    async ({ setting, args, timeoutMs }) => {
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({ "cli.devices-cli-gateway.devices": setting }),
+      );
+      try {
+        callGateway.mockResolvedValueOnce({ requestId: "req-1", deviceId: "device-1" });
+        await run("reject", "  req-1  ", ...args);
+        expectCall(0, "device.pair.reject", { params: { requestId: "req-1" }, timeoutMs });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
   it.each([
     ["remove", "unknown deviceId", "No paired device matches ghost."],
     ["reject", "unknown requestId", "No pending device request matches ghost."],

@@ -132,7 +132,7 @@ export function resolveTtsConfig(
   const cfg = selectLiveRuntimeConfig(cfgInput);
   const raw: TtsConfig = resolveEffectiveTtsConfig(cfg, contextOrAgentId);
   const providerSource = raw.provider ? "config" : "default";
-  const timeoutMs = raw.timeoutMs ?? resolveTimeoutMs("media.tts", DEFAULT_TTS_TIMEOUT_MS);
+  const timeoutMs = raw.timeoutMs ?? resolveTimeoutMs("media.tts", DEFAULT_TTS_TIMEOUT_MS, cfg);
   const timeoutMsSource = raw.timeoutMs === undefined ? "default" : "config";
   return {
     auto: normalizeTtsAutoMode(raw.auto) ?? (raw.enabled ? "always" : "off"),

@@ -115,6 +115,33 @@ it.each([
 });
 
 describe("resolveNpmSpecMetadata", () => {
+  it.each([
+    { configured: undefined, timeoutMs: undefined, expected: 60_000 },
+    { configured: 15_000, timeoutMs: undefined, expected: 15_000 },
+    { configured: 90_000, timeoutMs: 120_000, expected: 120_000 },
+    { configured: 90_000, timeoutMs: 5000, expected: 5000 },
+  ])(
+    "passes the metadata budget ($expected ms) to npm view",
+    async ({ configured, timeoutMs, expected }) => {
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({ "infra.install-source-utils.npm-spec-metadata": configured }),
+      );
+      try {
+        mockPackCommandResult({ stdout: JSON.stringify(packFields) });
+        await expect(
+          resolveNpmSpecMetadata({ spec: packFields.name, timeoutMs }),
+        ).resolves.toMatchObject({ ok: true });
+        expect(runCommandWithTimeoutMock).toHaveBeenCalledWith(
+          expect.arrayContaining(["view", packFields.name]),
+          expect.objectContaining({ timeoutMs: expected }),
+        );
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it("normalizes npm 12 view JSON", async () => {
     const openclaw = { extensions: ["./index.ts"] };
     mockPackCommandResult({

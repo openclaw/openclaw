@@ -559,9 +559,13 @@ export async function prepareUpdate(params: {
       await verifyServingRelease(serving);
       releaseRoot = await publishStaging(staging, { deadlineAtMs: deadline, signal });
       if (target.kind === "git") {
+        const leftMs = deadline - Date.now();
+        if (leftMs <= 0) {
+          return await timedOut();
+        }
         const repaired = await runCommandWithTimeout(
           ["git", "-C", target.checkout, "worktree", "repair", releaseRoot],
-          { timeoutMs: resolveTimeoutMs("update.run", 30_000) },
+          { timeoutMs: Math.min(leftMs, resolveTimeoutMs("update.run", 30_000)), signal },
         );
         if (repaired.code !== 0) {
           return await fail(

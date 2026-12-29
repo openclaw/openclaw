@@ -260,6 +260,50 @@ describe("operation timeout catalog", () => {
       ["wear", "watchRpc", "ms", "set by caller or enclosing policy"],
     ]);
   });
+  it("keeps standalone installer defaults separate from explicit seconds and PowerShell", () => {
+    const rows = buildTimeoutCatalog([
+      {
+        file: "scripts/install.sh",
+        text: [
+          'if [[ -n "${OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS:-}" ]]; then',
+          '  echo "$OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS"',
+          "else",
+          "    installer_timeout_ms installer.probe 5000",
+          "fi",
+          "# installer_timeout_ms installer.probe 1000",
+          "echo installer_timeout_ms installer.probe 7500",
+        ].join("\n"),
+      },
+      { file: "scripts/install.ps1", text: "Get-InstallerTimeoutMs installer.probe $budget" },
+    ]);
+    expect(rows).toEqual(
+      expect.arrayContaining([
+        {
+          surface: "environment operation",
+          key: "installer.probe",
+          unit: "ms",
+          fallback: 5000,
+          locations: ["scripts/install.sh:4"],
+        },
+        {
+          surface: "environment operation",
+          key: "installer.probe",
+          unit: "ms",
+          fallback: "runtime-dependent",
+          locations: ["scripts/install.ps1:1"],
+        },
+        {
+          surface: "env",
+          key: "OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS",
+          unit: "s",
+          fallback: "set by caller or enclosing policy",
+          locations: ["scripts/install.sh:1"],
+        },
+      ]),
+    );
+    expect(rows).toHaveLength(3);
+  });
+
   it("includes schema-only settings and shipped QA suite controls but not counters or test cases", () => {
     const suite =
       'import {resolveTimeoutMs} from "../../../src/config/timeout-defaults.js"; resolveTimeoutMs("qa.fetch", 2000);';

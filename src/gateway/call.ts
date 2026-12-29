@@ -486,15 +486,16 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
         getRuntimeConfigSnapshot() ?? readGatewayDispatchConfig({ configPath: context.configPath });
     } catch {}
   }
-  const { timeoutMs, startupTimeoutMs, safeTimerTimeoutMs } = resolveGatewayCallTimeout(
-    input.timeoutMs,
-    input.timeoutMs === null && input.startupTimeoutMs !== undefined
-      ? input.startupTimeoutMs
-      : preferences.gateway?.callTimeoutMs,
-    input.method === "openclaw.setup.detect"
-      ? resolveTimeoutMs("cli.gateway.setup-detect", 40_000, preferences)
-      : input.defaultRequestTimeoutMs,
-  );
+  const { timeoutMs, startupTimeoutMs, safeTimerTimeoutMs, handoffOnHello } =
+    resolveGatewayCallTimeout(
+      input.timeoutMs,
+      input.timeoutMs === null && input.startupTimeoutMs !== undefined
+        ? input.startupTimeoutMs
+        : preferences.gateway?.callTimeoutMs,
+      input.method === "openclaw.setup.detect"
+        ? resolveTimeoutMs("cli.gateway.setup-detect", 40_000, preferences)
+        : input.defaultRequestTimeoutMs,
+    );
   const urlOverrideSource = resolveGatewayUrlOverride({
     gatewayUrl: input.url,
     env: process.env,
@@ -659,7 +660,7 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
     const startAbort = new AbortController();
     let primaryRequestStarted = false;
     let suppressedPreHelloCleanCloses = 0;
-    let pendingDeadlineHandoff = timeoutMs !== startupTimeoutMs;
+    let pendingDeadlineHandoff = handoffOnHello;
     let connectionGeneration = 0;
     const cleanup = () => {
       startAbort.abort();

@@ -67,7 +67,7 @@ if (child.pid !== undefined) {
   pgid = child.pid;
   // Accepted edge case: if this write fails (disk full), the wrapper dies and the command
   // runs on unsupervised; the Gateway reports its outcome as unknown.
-  save({ phase: "running", pgid, startedAt });
+  save({ phase: "running", pgid, startedAt, killGraceMs: spec.killGraceMs });
   child.once("exit", (code, signal) => {
     const result = {
       exitCode: code,

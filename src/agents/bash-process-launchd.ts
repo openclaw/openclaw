@@ -3,6 +3,10 @@ import { chmod, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import {
+  asSafeIntegerInRange,
+  MAX_TIMER_TIMEOUT_MS,
+} from "@openclaw/normalization-core/number-coercion";
 import { isSupported, readProcessIdentity } from "@openclaw/proc-safe/identity";
 import { resolveRuntimeScriptEnv } from "../../cli-invocation.mjs";
 import { resolveStateDir } from "../config/paths.js";
@@ -23,7 +27,7 @@ import {
 import { DURABLE_LAUNCHD_WRAPPER_SOURCE } from "./bash-process-launchd-wrapper.js";
 
 type WrapperStatus =
-  | { phase: "running"; pgid: number; startedAt: number }
+  | { phase: "running"; pgid: number; startedAt: number; killGraceMs?: number }
   | {
       phase: "exited";
       exitCode: number | null;
@@ -271,9 +275,15 @@ ${environment}<key>WorkingDirectory</key>${strings([directory()])}
 
 async function stopDurableProcess(label: string, options: StopOptions = {}): Promise<void> {
   assertLabel(label);
+  const launched = await readStatus(label);
+  const graceMs =
+    launched?.phase === "running"
+      ? (asSafeIntegerInRange(launched.killGraceMs, { min: 1, max: MAX_TIMER_TIMEOUT_MS }) ??
+        10_000)
+      : getKillGraceMs();
   const deadline =
     Date.now() +
-    getKillGraceMs() +
+    graceMs +
     resolveTimeoutMs("agents.bash-process-launchd.stop-durable-process", 5_000);
   let signalled = false;
   let observed = await readDurableProcess(label);

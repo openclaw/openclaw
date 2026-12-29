@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
 import { createNodeWorkspaceTransferCommand } from "./node-workspace-transfer-command.js";
 
@@ -20,7 +20,14 @@ describe("node workspace transfer command", () => {
     ["closed authority", result, "initiating turn closed"],
   ] as const)("validates the %s transfer result and budget", async (mode, received, failure) => {
     let current = true;
-    const timeoutMs = mode === "explicit override" ? 42_000 : 600_000;
+    if (mode === "guarded" || mode === "explicit override") {
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "gateway.workspace.transfer": 900_000 }));
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
+    }
+    const timeoutMs =
+      mode === "explicit override" ? 42_000 : mode === "guarded" ? 900_000 : 600_000;
     const command =
       mode === "default"
         ? undefined

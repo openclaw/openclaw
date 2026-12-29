@@ -142,16 +142,23 @@ describe("createOpenAiCompatibleSpeechProvider", () => {
   });
 
   it.each([
-    ["global default", undefined, undefined, undefined, 30_000],
-    ["provider default", 120_000, undefined, undefined, 120_000],
-    ["explicit global-default value", 120_000, 30_000, undefined, 30_000],
-    ["configured timeout", 120_000, 45_000, undefined, 45_000],
-    ["per-call timeout", 120_000, 45_000, 5_000, 5_000],
+    ["global default", undefined, undefined, undefined, 30_000, undefined],
+    ["provider default", 120_000, undefined, undefined, 120_000, undefined],
+    ["explicit global-default value", 120_000, 30_000, undefined, 30_000, undefined],
+    ["configured timeout", 120_000, 45_000, undefined, 45_000, undefined],
+    ["per-call timeout", 120_000, 45_000, 5_000, 5_000, undefined],
+    ["operation equal to global default", 120_000, undefined, undefined, 30_000, 30_000],
+    ["extended operation", 120_000, undefined, undefined, 180_000, 180_000],
+    ["shorter operation", 120_000, undefined, undefined, 2000, 2000],
+    ["explicit over operation", 120_000, 45_000, undefined, 45_000, 2000],
   ] as const)(
     "uses the %s for the HTTP request",
-    async (_name, defaultTimeoutMs, configured, perCall, expected) => {
+    async (_name, defaultTimeoutMs, configured, perCall, expected, operation) => {
       const provider = createOpenAiCompatibleSpeechProvider({ ...demoOptions, defaultTimeoutMs });
-      const cfg = { tts: { timeoutMs: configured } };
+      const cfg = {
+        tts: { timeoutMs: configured },
+        timeouts: operation === undefined ? undefined : { "media.tts": operation },
+      };
       mockAudioResponse([1, 2, 3]);
 
       await provider.synthesize({

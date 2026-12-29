@@ -1412,6 +1412,40 @@ describe("guest worker queue", () => {
       await sweep;
     }
   });
+  it.each([
+    [undefined, undefined, 10_000],
+    [90_000, undefined, 90_000],
+    [90_000, 25_000, 25_000],
+    [15_000, 25_000, 15_000],
+  ] as const)(
+    "bounds the inspection (%s ms) by the provider budget (%s ms)",
+    async (inspection, providerBudget, expected) => {
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({ "gateway.guest-queue.inspect": inspection }),
+      );
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
+      const reconcile = vi.fn<GuestWorkerRoute["reconcile"]>(async () => undefined);
+      const { queue } = setup({ reconcile }, providerBudget);
+      await queue.submit(job(1));
+      await queue.reconcile();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+        const controller = new AbortController();
+        setTimeout(() => controller.abort(), ms);
+        return controller.signal;
+      });
+      await queue.reconcile();
+      const lookupSignal = reconcile.mock.lastCall?.[1];
+      vi.advanceTimersByTime(expected - 1);
+      expect(lookupSignal?.aborted).toBe(false);
+      vi.advanceTimersByTime(1);
+      expect(lookupSignal?.aborted).toBe(true);
+    },
+  );
+
   it("bounds a stalled lookup and ignores its late receipt without freeing the hold", async () => {
     const first = job(1);
     const late = createDeferred<ReturnType<typeof receipt>>();

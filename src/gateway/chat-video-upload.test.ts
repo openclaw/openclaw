@@ -58,10 +58,14 @@ it.each([undefined, 400, 600_000])(
   },
 );
 
-it.each(["stalled", "received"] as const)(
-  "limits only the admitted video body wait (%s)",
-  async (body) => {
-    const { client, binding, reserve, owner } = reservation(400);
+it.each([
+  { body: "stalled", admitted: 300, budget: 400 },
+  { body: "received", admitted: 300, budget: 400 },
+  { body: "received", admitted: 240_000, budget: 600_000 },
+] as const)(
+  "limits only the admitted video body wait ($body, $budget ms)",
+  async ({ body, admitted, budget }) => {
+    const { client, binding, reserve, owner } = reservation(budget);
     const { id, ticket } = reserve();
     const req = new IncomingMessage(new Socket());
     const res = new ServerResponse(req);
@@ -71,10 +75,10 @@ it.each(["stalled", "received"] as const)(
     const write = Promise.withResolvers<SavedMedia>();
     media.save.mockReturnValueOnce(write.promise);
     try {
-      vi.advanceTimersByTime(300);
+      vi.advanceTimersByTime(admitted);
       const receipt = receiveChatVideo(req, res, new Set([client]));
       expect(media.save).toHaveBeenCalledOnce();
-      vi.advanceTimersByTime(399);
+      vi.advanceTimersByTime(budget - 1);
       expect(res.headersSent).toBe(false);
       if (body === "received") {
         req.emit("end");

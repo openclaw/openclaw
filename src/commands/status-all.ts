@@ -178,8 +178,8 @@ async function resolveStatusAllLocalDiagnosis(params: {
     config: overview.cfg,
     gatewayProbeDeadlineMs: params.gatewayProbeDeadlineMs,
     timeoutMs: Math.min(
-      5000,
-      params.timeoutMs ?? resolveTimeoutMs("commands.status-all.local-diagnosis", 10_000),
+      params.timeoutMs ?? Infinity,
+      resolveTimeoutMs("commands.status-all.local-diagnosis", 5_000),
     ),
     gatewayReachable,
     ...(gatewayCallOverrides ? { callOverrides: gatewayCallOverrides } : {}),
@@ -192,8 +192,8 @@ async function resolveStatusAllLocalDiagnosis(params: {
           resolveStatusGatewayHealthSafe({
             ...diagnosticsParams,
             timeoutMs: Math.min(
-              8000,
-              params.timeoutMs ?? resolveTimeoutMs("commands.status-all", 10_000),
+              params.timeoutMs ?? Infinity,
+              resolveTimeoutMs("commands.status-all", 8_000),
             ),
             gatewayProbeError: gatewayProbe?.error ?? null,
           }),

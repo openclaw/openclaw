@@ -658,14 +658,10 @@ async function abortAndDrainCapturedEmbeddedAgentRun(
   operation: ReplyOperation | undefined,
   registration: ActiveEmbeddedRunAttachment | undefined,
 ): Promise<AbortAndDrainEmbeddedAgentRunResult> {
-  const settleMs = params.settleMs ?? 15_000;
-  const settleDeadline =
-    monotonicNow() +
-    resolveTimerTimeoutMs(
-      settleMs,
-      resolveTimeoutMs("agents.runs.abort-and-drain-captured-embedded-agent-run", 100),
-      100,
-    );
+  const settleMs =
+    params.settleMs ??
+    resolveTimeoutMs("agents.runs.abort-and-drain-captured-embedded-agent-run", 15_000);
+  const settleDeadline = monotonicNow() + resolveTimerTimeoutMs(settleMs, 100, 100);
   const handle = registration?.handle;
   let aborted = false;
   if (params.reason === "stuck_recovery" && operation) {

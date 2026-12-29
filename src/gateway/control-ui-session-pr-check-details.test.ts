@@ -209,6 +209,28 @@ it.each(["github.com", "ghe.example.test"])(
   },
 );
 
+it.each([
+  [undefined, 25_000, "ready"],
+  [undefined, 25_001, "stale"],
+  [45_000, 30_000, "ready"],
+  [45_000, 45_001, "stale"],
+] as const)(
+  "applies the %s ms detail budget across requests after %i ms",
+  async (timeoutMs, elapsed, status) => {
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({ "gateway.control-ui-session-pr-check-details": timeoutMs }),
+    );
+    const timer = vi.spyOn(AbortSignal, "timeout");
+    h.fetchImpl.mockImplementationOnce(async (...args) => {
+      vi.advanceTimersByTime(elapsed);
+      return h.fetchResponse(...args);
+    });
+    expect((await h.load()).status).toBe(status);
+    expect(timer).toHaveBeenCalledWith(timeoutMs ?? 25_000);
+  },
+);
+
 it("separates non-Actions checks and skips skipped-only Actions suites", async () => {
   h.state.checks = [
     check(1, { conclusion: "skipped" }),

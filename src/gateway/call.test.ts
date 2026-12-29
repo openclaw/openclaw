@@ -1336,6 +1336,30 @@ describe("callGateway error details", () => {
     },
   );
 
+  it("starts an equal configured request budget on hello, not at startup", async () => {
+    startMode = "silent";
+    vi.useFakeTimers();
+    vi.stubEnv("OPENCLAW_HANDSHAKE_TIMEOUT_MS", "30000");
+    try {
+      setGatewayConfig({ mode: "local", callTimeoutMs: 30_000 });
+      gatewayClientRequest = vi.fn(() => new Promise<never>(() => {}));
+      const failed = vi.fn();
+      const pending = callGateway({ method: "health" }).catch(failed);
+      await vi.waitFor(() => expect(startCalls).toBe(1));
+      await vi.advanceTimersByTimeAsync(25_000);
+      lastClientOptions?.onHelloOk?.(makeStubGatewayHello());
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(failed).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(failed).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: "timeout", timeoutMs: 30_000 }),
+      );
+      await pending;
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it.each([
     ["health", undefined, undefined, undefined, 30_000, 10_000],
     ["openclaw.setup.detect", undefined, undefined, undefined, 40_000, 40_000],

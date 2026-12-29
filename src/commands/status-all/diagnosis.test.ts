@@ -17,6 +17,34 @@ function availableDiagnostics(value: unknown) {
 describe("statusAllCommand diagnosis", () => {
   setupStatusAllReportTest();
 
+  it.each([
+    [undefined, undefined, undefined, 5_000, 8_000],
+    [15_000, 22_000, undefined, 15_000, 22_000],
+    [15_000, 22_000, 3_000, 3_000, 3_000],
+  ] as const)(
+    "bounds diagnostics (%s) and health (%s) by the caller (%s)",
+    async (diagnosis, health, caller, expectedDiagnosis, expectedHealth) => {
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({
+          "commands.status-all.local-diagnosis": diagnosis,
+          "commands.status-all": health,
+        }),
+      );
+      try {
+        await runStatusAllReport({ timeoutMs: caller });
+        expect(mocks.resolveStatusGatewayDiagnosticsSafe).toHaveBeenCalledWith(
+          expect.objectContaining({ timeoutMs: expectedDiagnosis }),
+        );
+        expect(mocks.resolveStatusGatewayHealthSafe).toHaveBeenCalledWith(
+          expect.objectContaining({ timeoutMs: expectedHealth }),
+        );
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it("distinguishes a failed restart check from a missing sentinel", async () => {
     mocks.readRestartSentinelReadOnly.mockRejectedValueOnce(new Error("unavailable"));
     expectReport(await reportText(), ["! Restart sentinel: unknown"], ["Restart sentinel: none"]);

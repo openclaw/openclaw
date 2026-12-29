@@ -125,6 +125,31 @@ describe("node meeting realtime audio transport", () => {
     await transport.stop();
   });
 
+  it.each([
+    { configured: undefined, wait: 250, rpc: 2000 },
+    { configured: 3000, wait: 3000, rpc: 4750 },
+  ])("allows transport grace after a $wait ms audio pull", async ({ configured, wait, rpc }) => {
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({ "meeting-bot.realtime-node-audio-transport": configured }),
+    );
+    const invoke = vi.fn(async () => ({ closed: true }));
+    const transport = createTransport(invoke);
+    try {
+      transport.startInput(vi.fn());
+      await setImmediate();
+      expect(invoke).toHaveBeenCalledWith(
+        expect.objectContaining({
+          params: expect.objectContaining({ action: "pullAudio", timeoutMs: wait }),
+          timeoutMs: rpc,
+        }),
+      );
+    } finally {
+      vi.unstubAllEnvs();
+      await transport.stop();
+    }
+  });
+
   it("cannot verify stopped output from a pending input pull", async () => {
     const pendingPull = createDeferredCore<{ base64: string }>();
     const invoke = vi.fn(async ({ params }: { params: { action: string } }) =>

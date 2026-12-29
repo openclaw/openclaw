@@ -325,20 +325,20 @@ async function runUpdateGitCommand(root: string, args: string[], options: GitUpd
   return result;
 }
 
+function localGitTimeoutMs(explicit?: number) {
+  return explicit ?? resolveTimeoutMs("infra.update-check", 6000);
+}
+
 async function readGitUpdateIdentity(
   root: string,
   options: GitUpdateOptions = {},
 ): Promise<NonNullable<UpdateInstallIdentity["git"]>> {
+  const timeoutMs = localGitTimeoutMs(options.timeoutMs);
   const [branch, tag] = await Promise.all(
     [
       ["rev-parse", "--abbrev-ref", "HEAD"],
       ["describe", "--tags", "--exact-match"],
-    ].map((args) =>
-      runUpdateGitCommand(root, args, {
-        ...options,
-        timeoutMs: options.timeoutMs ?? resolveTimeoutMs("infra.update-check", 6000),
-      }),
-    ),
+    ].map((args) => runUpdateGitCommand(root, args, { ...options, timeoutMs })),
   );
   return branch?.code === 0
     ? {
@@ -351,16 +351,14 @@ async function readGitUpdateIdentity(
 async function checkGitUpdateStatus(params: {
   root: string;
   identity: Promise<NonNullable<UpdateInstallIdentity["git"]>>;
-  timeoutMs: number | undefined;
+  timeoutMs: number;
   signal?: AbortSignal;
   onGitProbeTimeout?: GitUpdateOptions["onGitProbeTimeout"];
   fetch?: boolean;
   useDetachedDevUpstream?: boolean;
   gitSourceHint?: GitUpdateSourceHint | null;
 }): Promise<GitUpdateStatus> {
-  const timeoutMs =
-    params.timeoutMs ??
-    (params.fetch ? resolveTimeoutMs("infra.update-network", UPDATE_NETWORK_TIMEOUT_MS) : 6000);
+  const { timeoutMs } = params;
   const root = path.resolve(params.root);
   const runGit = (...args: string[]) =>
     runUpdateGitCommand(root, args, {
@@ -764,17 +762,12 @@ export async function checkUpdateStatus(params: {
 
   const gitSourceHint = isGit ? await params.resolveGitSourceHint?.() : undefined;
   params.signal?.throwIfAborted();
-  const identity = isGit
-    ? readGitUpdateIdentity(root, {
-        timeoutMs:
-          params.timeoutMs ??
-          (params.fetchGit
-            ? resolveTimeoutMs("infra.update-network", UPDATE_NETWORK_TIMEOUT_MS)
-            : 6000),
-        signal: params.signal,
-        onGitProbeTimeout: params.onGitProbeTimeout,
-      })
-    : undefined;
+  const gitOptions = {
+    timeoutMs: params.fetchGit ? timeoutMs : localGitTimeoutMs(params.timeoutMs),
+    signal: params.signal,
+    onGitProbeTimeout: params.onGitProbeTimeout,
+  };
+  const identity = isGit ? readGitUpdateIdentity(root, gitOptions) : undefined;
   const registryPromise = Promise.resolve(identity).then((git) => {
     if (params.signal?.aborted) {
       return undefined;
@@ -796,9 +789,7 @@ export async function checkUpdateStatus(params: {
       ? checkGitUpdateStatus({
           root,
           identity,
-          timeoutMs: params.timeoutMs,
-          signal: params.signal,
-          onGitProbeTimeout: params.onGitProbeTimeout,
+          ...gitOptions,
           fetch: Boolean(params.fetchGit),
           useDetachedDevUpstream: params.useDetachedDevUpstream,
           gitSourceHint,

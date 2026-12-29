@@ -143,7 +143,7 @@ For a CLI or service that starts before it can read the config, set `OPENCLAW_TI
 
 Use an existing feature setting or an explicit command timeout when available. For example, [`agents.defaults.timeoutSeconds`](/gateway/config-agents/models#defaults-for-each-run) controls each model attempt and accepts `0` for no limit. That setting is in seconds, not milliseconds. A longer operation timeout doesn't extend a shorter caller deadline, a permission or protocol limit, or an external service's timeout. Ending a wait doesn't necessarily cancel work already dispatched.
 
-For chat video uploads, `timeouts["gateway.chat-video-upload.reserve-chat-video"]` limits how long the Gateway waits for the request body after accepting an upload. The reservation still expires five minutes after issuance.
+For chat video uploads, `timeouts["gateway.chat-video-upload.reserve-chat-video"]` limits how long the Gateway waits for the request body after accepting an upload. An unused reservation expires after five minutes. Once the body arrives, unclaimed media is kept for up to five minutes.
 
 ## Related
 

@@ -168,11 +168,9 @@ export async function resolveNpmSpecMetadata(params: {
   const res = await runNpmMetadataCommand(
     ["view", params.spec, "name", "version", "dist.integrity", "dist.shasum", "openclaw", "--json"],
     {
-      timeoutMs: Math.max(
+      timeoutMs:
         params.timeoutMs ??
-          resolveTimeoutMs("infra.install-source-utils.npm-spec-metadata", 60_000),
-        60_000,
-      ),
+        resolveTimeoutMs("infra.install-source-utils.npm-spec-metadata", 60_000),
       signal: params.signal,
     },
   );

@@ -4,7 +4,7 @@ openclaw_timeout_ms() {
   local value=""
   if [[ -n "${OPENCLAW_TIMEOUTS:-}" ]]; then
     if command -v jq >/dev/null 2>&1; then
-      value="$(jq -enr --arg key "$1" 'env.OPENCLAW_TIMEOUTS | fromjson | objects | .[$key] | numbers | select(. == floor and . > 0 and . <= 2147000000)' 2>/dev/null)" || value=""
+      value="$(jq -enr --arg key "$1" 'env.OPENCLAW_TIMEOUTS | fromjson | objects | .[$key] | numbers | select(. == floor and . > 0 and . <= 2147000000) | floor' 2>/dev/null)" || value=""
     elif command -v python3 >/dev/null 2>&1; then
       value="$(python3 -I -c 'import json, os, sys
 v = json.loads(os.environ["OPENCLAW_TIMEOUTS"])[sys.argv[1]]

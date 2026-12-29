@@ -196,7 +196,7 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
         ? [NODE_WORKSPACE_GIT_INSPECTION_COMMAND, ...command.argv.slice(3)]
         : [...command.argv],
       ...(command.input === undefined ? {} : { input: command.input }),
-      timeoutMs: commandTimeoutMs,
+      ...(command.transfer ? {} : { timeoutMs: commandTimeoutMs }),
       ...(command.resetWorkspace === undefined ? {} : { resetWorkspace: command.resetWorkspace }),
       ...(command.transfer === undefined ? {} : { transfer: command.transfer }),
       ...(command.seed === undefined ? {} : { seed: command.seed }),

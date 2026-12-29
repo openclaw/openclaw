@@ -5,6 +5,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { captureCurrentPluginBackgroundRunner } from "../plugins/plugin-instance-invocation.js";
 import type { PluginRuntime, RuntimeLogger } from "../plugins/runtime/types.js";
 import { sleep } from "../utils/sleep.js";
+import { addSafeTimeoutDelayGraceMs } from "../utils/timer-delay.js";
 import { decodeMeetingAudioBase64 } from "./audio-base64.js";
 import { createMeetingOutputLoopbackVerifier } from "./output-loopback-verifier.js";
 import type { MeetingRealtimeAudioFormat } from "./realtime-audio-format.js";
@@ -86,10 +87,11 @@ export function createNodeMeetingRealtimeAudioTransport(params: {
             break;
           }
           try {
+            const timeoutMs = resolveTimeoutMs("meeting-bot.realtime-node-audio-transport", 250);
             const raw = await invoke(
               "pullAudio",
-              { timeoutMs: resolveTimeoutMs("meeting-bot.realtime-node-audio-transport", 250) },
-              2_000,
+              { timeoutMs },
+              addSafeTimeoutDelayGraceMs(timeoutMs, 1_750),
             );
             if (stopped) {
               break;

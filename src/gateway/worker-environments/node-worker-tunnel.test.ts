@@ -729,20 +729,30 @@ describe("node worker tunnel manager", () => {
     ).rejects.toThrow("node workspace command failed (UNAVAILABLE)");
   });
 
-  it("preserves a typed workspace transfer cause from the node", async () => {
+  it("preserves a typed workspace transfer cause from the node", async ({ onTestFinished }) => {
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "gateway.workspace.transfer": 900_000 }));
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
     workspaceInfo.mockClear();
     const record = environment();
     const localPath = tempDirs.make("node-worker-transfer-error-");
     const snapshot = workspaceSnapshot(localPath);
     const nodeTransport = transport();
-    nodeTransport.invoke = vi.fn(async () => ({
-      ok: false,
-      error: {
-        code: NODE_WORKSPACE_TRANSFER_ERROR_CODE,
-        message:
-          "workspace-transfer-failed: operation=upload stage=reconcile: socket hang up | ECONNRESET",
-      },
-    }));
+    nodeTransport.invoke = vi.fn(async (request) => {
+      const input = parseNodeWorkerWorkspaceExecInput(JSON.stringify(request.params));
+      expect(input.transfer?.direction).toBe("download");
+      expect(request.timeoutMs).toBeGreaterThan(900_000);
+      expect(request.timeoutMs).toBeLessThanOrEqual(905_000);
+      return {
+        ok: false,
+        error: {
+          code: NODE_WORKSPACE_TRANSFER_ERROR_CODE,
+          message:
+            "workspace-transfer-failed: operation=upload stage=reconcile: socket hang up | ECONNRESET",
+        },
+      };
+    });
     const transfer = workspaceTransfer({
       prepareSync: vi.fn(async () => ({ snapshot, token: "download-token" })),
     });

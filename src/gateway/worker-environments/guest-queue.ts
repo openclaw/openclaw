@@ -206,8 +206,8 @@ export function createGuestWorkerQueue({
       controller.signal,
       AbortSignal.timeout(
         Math.min(
-          providerCallTimeoutMs ?? resolveTimeoutMs("gateway.guest-queue.inspect", 10_000),
-          10_000,
+          providerCallTimeoutMs ?? Infinity,
+          resolveTimeoutMs("gateway.guest-queue.inspect", 10_000),
         ),
       ),
     ]);

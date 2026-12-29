@@ -98,6 +98,20 @@ export async function createWatchNodeFixture(
   };
 }
 
+export function createWatchNodeTestRegistry(baseDir: string) {
+  return new NodeRegistry({
+    resolveCurrentPairingState: async (nodeId) => {
+      const state = resolveNodePairingState(await getPairedDevice(nodeId, baseDir));
+      return state
+        ? {
+            identity: state.identity.key,
+            ...(state.generation ? { generation: state.generation.key } : {}),
+          }
+        : undefined;
+    },
+  });
+}
+
 export async function startWatchNodeHttpRuntime(
   baseDir: string,
   runtimeCleanups: Array<() => Promise<void>>,
@@ -111,17 +125,7 @@ export async function startWatchNodeHttpRuntime(
   },
 ) {
   vi.stubEnv("OPENCLAW_STATE_DIR", baseDir);
-  const nodeRegistry = new NodeRegistry({
-    resolveCurrentPairingState: async (nodeId) => {
-      const state = resolveNodePairingState(await getPairedDevice(nodeId, baseDir));
-      return state
-        ? {
-            identity: state.identity.key,
-            ...(state.generation ? { generation: state.generation.key } : {}),
-          }
-        : undefined;
-    },
-  });
+  const nodeRegistry = createWatchNodeTestRegistry(baseDir);
   const broadcasts: Array<{ event: string; payload: unknown }> = [];
   const connectedNodes: string[] = [];
   const disconnectedNodes: Array<{ nodeId: string; reason: string }> = [];

@@ -79,7 +79,11 @@ export function resolveSpeechProviderTimeoutMs(params: {
       resolveTimeoutMs("media.tts", DEFAULT_TTS_TIMEOUT_MS)
     );
   }
-  return resolvePositiveTimeoutMs(params.provider.defaultTimeoutMs) ?? params.config.timeoutMs;
+  return resolveTimeoutMs(
+    "media.tts",
+    resolvePositiveTimeoutMs(params.provider.defaultTimeoutMs) ?? params.config.timeoutMs,
+    params.config.sourceConfig,
+  );
 }
 
 function sortSpeechProvidersForAutoSelection(

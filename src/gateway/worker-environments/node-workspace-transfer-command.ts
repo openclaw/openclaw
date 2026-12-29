@@ -13,9 +13,7 @@ export function createNodeWorkspaceTransferCommand(
   ) => {
     const result = await exec({
       ...command,
-      timeoutMs:
-        command.timeoutMs ??
-        resolveTimeoutMs("gateway.node-workspace-transfer-command", 10 * 60_000),
+      timeoutMs: command.timeoutMs ?? resolveTimeoutMs("gateway.workspace.transfer", 10 * 60_000),
       argv: ["openclaw-internal-workspace-transfer"],
       transfer: input,
       transportRetry: "never",

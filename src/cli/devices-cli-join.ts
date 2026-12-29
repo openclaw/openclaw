@@ -1,24 +1,19 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { DevicePairSetupCodeResult } from "../../packages/gateway-protocol/src/index.js";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
-import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { ADMIN_SCOPE } from "../gateway/method-scopes.js";
 import { defaultRuntime } from "../runtime.js";
-import { readUnlessAborted } from "./devices-cli-gateway.js";
-import { callGatewayFromCliWithTransport } from "./gateway-rpc.js";
+import { callDevicesGateway, readUnlessAborted } from "./devices-cli-gateway.js";
 import type { GatewayRpcOpts } from "./gateway-rpc.types.js";
 
 export async function runDevicesJoinCodeCommand(opts: GatewayRpcOpts): Promise<void> {
   const result = await readUnlessAborted((signal) =>
-    callGatewayFromCliWithTransport<DevicePairSetupCodeResult>(
+    callDevicesGateway<DevicePairSetupCodeResult>(
       "device.pair.setupCode",
       opts,
       { bootstrapProfile: "node", includeQr: false, joinUrl: true },
       {
-        label: "Devices device.pair.setupCode",
-        defaultTimeoutMs: resolveTimeoutMs("cli.devices-cli-join", 10_000),
         scopes: [ADMIN_SCOPE],
-        sharedStateMode: "read-only",
         signal,
       },
     ),

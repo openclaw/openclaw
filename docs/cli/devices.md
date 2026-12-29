@@ -12,13 +12,13 @@ Approve devices that want to connect to the Gateway, and manage their access.
 
 ## Common options
 
-| Flag                    | Description                                                    |
-| ----------------------- | -------------------------------------------------------------- |
-| `--url <url>`           | Gateway WebSocket URL. Default: `gateway.remote.url` when set. |
-| `--token <token>`       | Gateway token.                                                 |
-| `--password <password>` | Gateway password.                                              |
-| `--timeout <ms>`        | Request timeout.                                               |
-| `--json`                | JSON output.                                                   |
+| Flag                    | Description                                                                  |
+| ----------------------- | ---------------------------------------------------------------------------- |
+| `--url <url>`           | Gateway WebSocket URL. Default: `gateway.remote.url` when set.               |
+| `--token <token>`       | Gateway token.                                                               |
+| `--password <password>` | Gateway password.                                                            |
+| `--timeout <ms>`        | Overrides `timeouts["cli.devices-cli-gateway.devices"]` (default: 10000 ms). |
+| `--json`                | JSON output.                                                                 |
 
 <Warning>
 With `--url`, the CLI does not use saved or environment credentials. Pass `--token` or `--password` too.

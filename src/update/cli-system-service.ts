@@ -45,8 +45,14 @@ import { TRIAL_BUDGET_MS } from "./launcher.js";
 import { prepareTimeoutMs, requireTimeLeft } from "./prepare-timeout.js";
 import { resolveTarget } from "./target.js";
 
-async function answersStarted(host: string, port: number): Promise<boolean> {
+type StartupProbe = { deadline: number; timeoutMs: number; signal: AbortSignal };
+
+async function answersStarted(host: string, port: number, probe: StartupProbe): Promise<boolean> {
   for (const request of [httpRequest, httpsRequest]) {
+    const leftMs = probe.deadline - Date.now();
+    if (leftMs <= 0 || probe.signal.aborted) {
+      return false;
+    }
     const started = await new Promise<boolean | undefined>((resolve) => {
       const req = request(
         {
@@ -55,7 +61,8 @@ async function answersStarted(host: string, port: number): Promise<boolean> {
           path: "/startupz",
           agent: false,
           rejectUnauthorized: false,
-          timeout: resolveTimeoutMs("update.cli-system-service", 2_000),
+          timeout: Math.min(probe.timeoutMs, leftMs),
+          signal: probe.signal,
         },
         (res) =>
           void text(res)
@@ -73,7 +80,10 @@ async function answersStarted(host: string, port: number): Promise<boolean> {
   return false;
 }
 
-async function findStartedGatewayPort(mainPid: string): Promise<number | undefined> {
+async function findStartedGatewayPort(
+  mainPid: string,
+  probe: StartupProbe,
+): Promise<number | undefined> {
   const readProc = (file: string) => fs.readFile(file, "utf8").catch(() => "");
   const listening = new Map<string, { host: string; port: number }>();
   for (const table of ["/proc/net/tcp", "/proc/net/tcp6"]) {
@@ -102,9 +112,12 @@ async function findStartedGatewayPort(mainPid: string): Promise<number | undefin
   const children = await readProc(`/proc/${mainPid}/task/${mainPid}/children`);
   for (const pid of [mainPid, ...children.split(/\s+/u).filter(Boolean)]) {
     for (const fd of await fs.readdir(`/proc/${pid}/fd`).catch(() => [])) {
+      if (Date.now() >= probe.deadline) {
+        return undefined;
+      }
       const link = await fs.readlink(`/proc/${pid}/fd/${fd}`).catch(() => "");
       const socket = listening.get(/^socket:\[(\d+)\]$/u.exec(link)?.[1] ?? "");
-      if (socket && (await answersStarted(socket.host, socket.port))) {
+      if (socket && (await answersStarted(socket.host, socket.port, probe))) {
         return socket.port;
       }
     }
@@ -116,12 +129,24 @@ async function restartUntilStarted(
   unitName: string,
   budgetMs: number,
 ): Promise<{ port: number } | { failure: string }> {
-  const startupMs = Math.min(budgetMs, TRIAL_BUDGET_MS);
+  const startupMs = Math.max(0, Math.min(budgetMs, TRIAL_BUDGET_MS));
   const deadline = Date.now() + startupMs;
-  const systemctl = (args: string[]) =>
-    execSystemctl(["--system", ...args], process.env, Math.max(1_000, deadline - Date.now())).catch(
-      (error: unknown) => ({ code: 1, stdout: "", stderr: formatErrorMessage(error) }),
-    );
+  const expired = `${unitName} did not start a Gateway within ${Math.ceil(startupMs / 60_000)} minutes.`;
+  const probe = {
+    deadline,
+    timeoutMs: resolveTimeoutMs("update.cli-system-service", 2_000),
+    signal: AbortSignal.timeout(startupMs),
+  };
+  const systemctl = async (args: string[]) => {
+    const leftMs = deadline - Date.now();
+    return leftMs <= 0
+      ? { code: 1, stdout: "", stderr: expired }
+      : execSystemctl(["--system", ...args], process.env, leftMs).catch((error: unknown) => ({
+          code: 1,
+          stdout: "",
+          stderr: formatErrorMessage(error),
+        }));
+  };
   const restarted = await systemctl(["restart", unitName]);
   if (restarted.code !== 0) {
     return {
@@ -134,7 +159,7 @@ async function restartUntilStarted(
       "=",
     );
   const started = await show();
-  for (;;) {
+  while (Date.now() < deadline) {
     const unit = await show();
     if (
       unit.activestate !== "active" ||
@@ -143,17 +168,17 @@ async function restartUntilStarted(
     ) {
       return { failure: `${unitName} stopped during startup (${unit.activestate ?? "unknown"}).` };
     }
-    const port = await findStartedGatewayPort(unit.mainpid ?? "");
+    const port = await findStartedGatewayPort(unit.mainpid ?? "", probe);
+    const leftMs = deadline - Date.now();
+    if (leftMs <= 0) {
+      break;
+    }
     if (port) {
       return { port };
     }
-    if (Date.now() >= deadline) {
-      return {
-        failure: `${unitName} did not start a Gateway within ${Math.ceil(startupMs / 60_000)} minutes.`,
-      };
-    }
-    await sleep(1_000);
+    await sleep(Math.min(1_000, leftMs));
   }
+  return { failure: expired };
 }
 
 export function confirmPackageDowngrade(

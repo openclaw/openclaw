@@ -18,6 +18,7 @@ type Slot = {
   binding: Binding;
   size: number;
   busy: boolean;
+  expiry: NodeJS.Timeout;
   saved?: SavedMedia & { contentType: string };
   dispose: () => void;
 };
@@ -69,7 +70,7 @@ export function reserveChatVideo(
   const id = randomUUID();
   const ticket = randomBytes(32).toString("base64url");
   const dispose = () => {
-    clearTimeout(timer);
+    clearTimeout(slot.expiry);
     connection.removeEventListener("abort", dispose);
     slots.delete(id);
     tickets.delete(ticket);
@@ -77,9 +78,17 @@ export function reserveChatVideo(
       void discardPreparedInboundMedia([slot.saved]);
     }
   };
-  const slot: Slot = { id, ticket, index, connection, binding, size, busy: false, dispose };
-  const timer = setTimeout(dispose, CHAT_VIDEO_RESERVATION_TTL_MS);
-  timer.unref();
+  const slot: Slot = {
+    id,
+    ticket,
+    index,
+    connection,
+    binding,
+    size,
+    busy: false,
+    dispose,
+    expiry: setTimeout(dispose, CHAT_VIDEO_RESERVATION_TTL_MS).unref(),
+  };
   slots.set(id, slot);
   tickets.set(ticket, slot);
   connection.addEventListener("abort", dispose, { once: true });
@@ -122,6 +131,7 @@ export async function receiveChatVideo(
     return true;
   }
   slot.busy = true;
+  clearTimeout(slot.expiry);
   const bodyTimer = setTimeout(
     () => {
       slot.dispose();
@@ -135,9 +145,14 @@ export async function receiveChatVideo(
     },
     resolveTimeoutMs("gateway.chat-video-upload.reserve-chat-video", 5 * 60_000),
   );
-  bodyTimer.unref();
-  const stopBodyTimer = () => clearTimeout(bodyTimer);
-  req.once("end", stopBodyTimer);
+  slot.expiry = bodyTimer.unref();
+  const finishBody = () => {
+    if (slot.expiry === bodyTimer && tickets.has(ticket)) {
+      clearTimeout(bodyTimer);
+      slot.expiry = setTimeout(slot.dispose, CHAT_VIDEO_RESERVATION_TTL_MS).unref();
+    }
+  };
+  req.once("end", finishBody);
   try {
     const saved = await saveMediaStream(
       req,
@@ -163,6 +178,7 @@ export async function receiveChatVideo(
       await deleteMediaBuffer(saved.id, "inbound");
       throw new Error("Incomplete or unsupported video.");
     }
+    finishBody();
     slot.saved = { ...saved, contentType: saved.contentType };
     tickets.delete(ticket);
     res.writeHead(204);
@@ -173,8 +189,7 @@ export async function receiveChatVideo(
       sendJson(res, 400, { error: "Video upload did not finish. Try again." });
     }
   } finally {
-    stopBodyTimer();
-    req.off("end", stopBodyTimer);
+    req.off("end", finishBody);
   }
   return true;
 }

@@ -259,6 +259,22 @@ it("closes preflight and failed publishing connections independently", async () 
   expect(publishingDispatcher).toMatchObject({ closed: true, destroyed: true });
 });
 
+it("caps status reads and polling delays at the upload processing deadline", async () => {
+  let now = Date.now();
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+  vi.mocked(delay).mockImplementation(async (ms) => {
+    now += Number(ms);
+  });
+  Object.assign(test.env, { OPENCLAW_TIMEOUTS: '{"release.firebase.upload-processing":2750}' });
+  const deadline = vi.spyOn(AbortSignal, "timeout");
+  const url = api + "/releases/wear/operations/upload";
+  test.failures.set("GET " + url, [Response.json({ done: false })]);
+  await expect(distribute()).rejects.toThrow("still processing");
+  expect(test.requests(url)).toHaveLength(1);
+  expect(deadline).toHaveBeenLastCalledWith(2750);
+  expect(delay).toHaveBeenCalledWith(2750);
+});
+
 it("publishes signed Wear then Phone and binds idempotent recovery to the original inputs", async () => {
   const result = await distribute();
   const effects = test.effects();

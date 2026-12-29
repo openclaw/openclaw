@@ -6,6 +6,7 @@ import * as processExec from "../process/exec.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { restoreMocksAndTimers } from "../test-utils/mock-cleanup.js";
+import { createCommandResult } from "../test-utils/process-result.js";
 import {
   checkUpdateStatus as checkStatus,
   resolveUpdateInstallIdentity as resolveIdentity,
@@ -24,6 +25,50 @@ async function git(...args: string[]) {
 }
 
 afterEach(restoreMocksAndTimers);
+
+it.each([
+  { fetchGit: false, configured: undefined, timeoutMs: undefined, expected: 6000 },
+  { fetchGit: false, configured: 24_000, timeoutMs: undefined, expected: 24_000 },
+  { fetchGit: false, configured: 24_000, timeoutMs: 800, expected: 800 },
+  { fetchGit: true, configured: 24_000, timeoutMs: undefined, expected: 31_000 },
+])(
+  "passes the Git status budget ($expected ms) to identity and revision probes",
+  async ({ fetchGit, configured, timeoutMs, expected }) => {
+    const root = makeRoot();
+    await fs.mkdir(path.join(root, ".git"));
+    const commands = vi
+      .spyOn(processExec, "runCommandWithTimeout")
+      .mockImplementation(async (argv) =>
+        createCommandResult({
+          stdout: argv.includes("--show-toplevel")
+            ? root
+            : argv.includes("--abbrev-ref")
+              ? "HEAD"
+              : "",
+        }),
+      );
+    await withEnvAsync(
+      {
+        OPENCLAW_TIMEOUTS: JSON.stringify({
+          "infra.update-check": configured,
+          "infra.update-network": 31_000,
+        }),
+      },
+      async () => {
+        expect(await checkStatus({ root, fetchGit, timeoutMs })).toMatchObject({
+          installKind: "git",
+          git: { branch: "HEAD" },
+        });
+      },
+    );
+    for (const probe of ["--abbrev-ref", "--exact-match", "--porcelain"]) {
+      expect(commands).toHaveBeenCalledWith(
+        expect.arrayContaining([probe]),
+        expect.objectContaining({ timeoutMs: expected }),
+      );
+    }
+  },
+);
 
 it.each([
   { scope: "kind", timeoutMs: undefined, discoveryMs: 5_000 },

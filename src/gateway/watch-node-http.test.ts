@@ -33,11 +33,15 @@ import {
 } from "../shared/device-bootstrap-profile.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { createGatewayAuthRateLimiter } from "./auth-rate-limit.js";
+import { createGatewayRequest } from "./hooks-test-helpers.js";
 import { serializeEventPayload } from "./node-registry.js";
+import { createResponse } from "./server-http.test-harness.js";
+import { createWatchNodeHttpRuntime } from "./watch-node-http.js";
 import {
   cleanups,
   connectWatchNode,
   createWatchNodeFixture,
+  createWatchNodeTestRegistry,
   makeConnectParams,
   makeWatchNodeDir,
   readJson,
@@ -50,6 +54,76 @@ import {
 registerWatchNodeFixtureCleanup();
 
 describe("watch node HTTP transport", () => {
+  it.each([
+    [undefined, 20_000, 55_000],
+    [90_000, 75_000, 75_000],
+  ] as const)(
+    "returns an empty long poll with a %s ms preference and retires an abandoned session",
+    async (preference, expectedPoll, remainingIdle) => {
+      const baseDir = await makeWatchNodeDir("openclaw-watch-idle-");
+      vi.stubEnv("OPENCLAW_STATE_DIR", baseDir);
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({ "gateway.watch-node-http.poll": preference }),
+      );
+      const identity = loadOrCreateDeviceIdentity({ env: { OPENCLAW_STATE_DIR: baseDir } });
+      const issued = await issueDevicePairSetupBootstrapToken({
+        baseDir,
+        profile: NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE,
+      });
+      const disconnected = vi.fn();
+      const runtime = createWatchNodeHttpRuntime({
+        nodeRegistry: createWatchNodeTestRegistry(baseDir),
+        getConfig: () => ({}),
+        broadcast: () => {},
+        onNodeDisconnected: disconnected,
+      });
+      cleanups.push(runtime.close);
+      const request = async (route: string, body?: ConnectParams, authorization?: string) => {
+        const req = createGatewayRequest({
+          method: route === "challenge" ? "GET" : "POST",
+          path: "/api/nodes/watch/" + route,
+          authorization,
+        });
+        if (body) {
+          req.push(Buffer.from(JSON.stringify(body)));
+        }
+        req.push(null);
+        const response = createResponse(req);
+        await runtime.handleRequest(req, response.res);
+        return response;
+      };
+      const challenge = JSON.parse((await request("challenge")).getBody());
+      const connected = await request(
+        "connect",
+        makeConnectParams({
+          identity,
+          nonce: challenge.nonce,
+          signedAt: challenge.ts,
+          bootstrapToken: issued.token,
+        }),
+      );
+      expect(connected.res.statusCode).toBe(200);
+      const { pollTimeoutMs, sessionToken } = JSON.parse(connected.getBody());
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      try {
+        const response = await request("poll", undefined, "Bearer " + sessionToken);
+        expect(pollTimeoutMs).toBe(expectedPoll);
+        await vi.advanceTimersByTimeAsync(expectedPoll - 1);
+        expect(response.end).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(response.res.statusCode).toBe(200);
+        expect(JSON.parse(response.getBody())).toEqual({ ok: true, event: null });
+        await vi.advanceTimersByTimeAsync(remainingIdle - 1);
+        expect(disconnected).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(disconnected).toHaveBeenCalledWith(identity.deviceId, "session expired");
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("publishes superseded and post-connect cleanup rejections with the Watch clock", async () => {
     const current = 1_700_000_000_123;
     const { baseDir, identity, issued, baseUrl, broadcasts, settleRequests } =

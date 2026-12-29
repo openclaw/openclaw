@@ -10,7 +10,7 @@ SERVER="${OPENCLAW_SERVER:-openclaw-host}"
 timeout_ms() {
   local value=""
   if [[ -n "${OPENCLAW_TIMEOUTS:-}" ]]; then
-    value="$(jq -enr --arg key "$1" 'env.OPENCLAW_TIMEOUTS | fromjson | objects | .[$key] | numbers | select(. == floor and . > 0 and . <= 2147000000)' 2>/dev/null)" || value=""
+    value="$(jq -enr --arg key "$1" 'env.OPENCLAW_TIMEOUTS | fromjson | objects | .[$key] | numbers | select(. == floor and . > 0 and . <= 2147000000) | floor' 2>/dev/null)" || value=""
   fi
   printf '%s\n' "${value:-$2}"
 }
