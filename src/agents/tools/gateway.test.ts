@@ -155,6 +155,28 @@ describe("gateway tool defaults", () => {
     expect(call.token).toBeUndefined();
   });
 
+  it.each(["timeout", "caller"])(
+    "forwards %s cancellation to hosted computer discovery",
+    async (cause) => {
+      const request = new AbortController();
+      const deadline = new AbortController();
+      using timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+      await runAsCaller(() =>
+        callGatewayTool(
+          "computer.status",
+          { timeoutMs: 4567 },
+          { probe: true },
+          { signal: request.signal },
+        ),
+      );
+      expect(timeout).toHaveBeenCalledWith(4567);
+      const { signal } = capturedHostedCall();
+      expect(signal?.aborted).toBe(false);
+      (cause === "timeout" ? deadline : request).abort();
+      expect(signal?.aborted).toBe(true);
+    },
+  );
+
   it("keeps hosted runs in process when arguments name a Gateway URL", async () => {
     await runAsCaller(() =>
       callGatewayTool("node.list", readGatewayCallOptions(retiredConnectionFields), {}),

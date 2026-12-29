@@ -39,6 +39,7 @@ import {
   loadOrCreateDeviceIdentityAsync,
 } from "../../infra/device-identity-async.js";
 import type { DeviceIdentity } from "../../infra/device-identity.js";
+import { resolveSafeTimeoutDelayMs } from "../../utils/timer-delay.js";
 import { prepareQuestionGatewayDispatch } from "../harness/host-private-capabilities.js";
 import { readPositiveIntegerParam } from "./common.js";
 import { hasInProcessGatewayToolCaller } from "./gateway-caller-availability.js";
@@ -494,13 +495,18 @@ export async function callGatewayTool<T = Record<string, unknown>>(
     }
     const { callAgentToolGatewayRequest, withAgentToolGatewayRuntimeIdentity } =
       await import("./in-process-gateway.js");
+    let signal = extra?.signal;
+    if (method === "computer.status") {
+      const deadline = AbortSignal.timeout(resolveSafeTimeoutDelayMs(gateway.timeoutMs));
+      signal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+    }
     return await callAgentToolGatewayRequest<T>(
       withAgentToolGatewayRuntimeIdentity(
         {
           method,
           params: callParams,
           timeoutMs: gateway.timeoutMs,
-          signal: extra?.signal,
+          signal,
           expectFinal: extra?.expectFinal,
           ...prepareQuestionGatewayDispatch(dispatchAuthority, true),
           ...(Array.isArray(extra?.scopes) ? { scopes } : {}),

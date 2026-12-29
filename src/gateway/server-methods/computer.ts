@@ -78,7 +78,7 @@ export const computerHandlers: GatewayRequestHandlers = {
       const caller = resolveComputerCaller(options, "status");
       caller.assertCurrent();
       const result = context.gatewayComputerService
-        ? await context.gatewayComputerService.status(params)
+        ? await context.gatewayComputerService.status({ ...params, signal: caller.signal })
         : { available: false, configured: false };
       caller.assertCurrent();
       const client = options.client;

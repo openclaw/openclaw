@@ -4,6 +4,7 @@ import type { ComputerInvokeParams } from "../../../packages/gateway-protocol/sr
 import { ComputerTakeControlParamsSchema } from "../../agents/tools/computer-tool-control.js";
 import { isComputerObservationAction } from "../../agents/tools/computer-tool-shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import type { AgentRunDelegatedAuthority } from "../../infra/agent-run-authority.types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { runAbortableTimeout } from "../../node-host/with-timeout.js";
@@ -52,6 +53,7 @@ type HostRuntime = {
   desktopTarget: ReturnType<typeof resolveGatewayComputerTarget>;
   consentCurrent?: (signal?: AbortSignal) => Promise<boolean>;
   assertLogin?: (signal?: AbortSignal) => Promise<void>;
+  preparing?: { controller: AbortController; waiters: number };
   prepared: Promise<ComputerUseCapabilityDescriptor>;
   computerUse?: ComputerUseCapabilityDescriptor;
   process?: ComputerHostProcess;
@@ -135,7 +137,14 @@ export function createGatewayComputerService(options: {
     consentCurrent?: HostRuntime["consentCurrent"],
     signal?: AbortSignal,
   ) => {
-    if (!(await consentCurrent?.(signal))) {
+    const approved =
+      consentCurrent &&
+      (await racePromiseWithAbortSignal(
+        () => consentCurrent(signal),
+        signal,
+        (aborted) => aborted.reason,
+      ));
+    if (!approved) {
       throw new Error(
         `Run ${await desktopSetupCommand()} on this Gateway computer to confirm access.`,
       );
@@ -144,11 +153,14 @@ export function createGatewayComputerService(options: {
   const verifyInteractive = async (
     provider: PluginNodeHostCommandRegistration,
     target: HostRuntime["desktopTarget"],
+    signal?: AbortSignal,
   ) => {
     assertInteractive(provider, target);
     const { captureComputerConsent } = await import("./computer-consent.js");
+    signal?.throwIfAborted();
     const consentCurrent = await captureComputerConsent(target.slice("interactive:".length));
-    await requireConsent(consentCurrent);
+    await requireConsent(consentCurrent, signal);
+    signal?.throwIfAborted();
     assertInteractive(provider, target);
     return consentCurrent;
   };
@@ -171,6 +183,7 @@ export function createGatewayComputerService(options: {
       return runtime.closing;
     }
     runtime.closed = true;
+    runtime.preparing?.controller.abort();
     clearTimeout(runtime.idleTimer);
     runtime.closing = (async () => {
       let finalizationFailure: ComputerHostFinalizationError | undefined;
@@ -218,7 +231,7 @@ export function createGatewayComputerService(options: {
         throw error;
       }
       if (probe) {
-        await retireForShutdown(runtime);
+        await racePromiseWithAbortSignal(retireForShutdown(runtime), signal);
       } else {
         retireInBackground(runtime);
       }
@@ -247,7 +260,29 @@ export function createGatewayComputerService(options: {
       );
     }
   };
-  const prepare = async (): Promise<HostRuntime | undefined> => {
+  const waitForPreparation = async (runtime: HostRuntime, signal?: AbortSignal) => {
+    const pending = runtime.preparing;
+    if (pending) {
+      pending.waiters++;
+    }
+    try {
+      await racePromiseWithAbortSignal(runtime.prepared, signal, (aborted) => aborted.reason);
+      assertRuntime(runtime);
+      return runtime;
+    } finally {
+      if (
+        pending &&
+        --pending.waiters === 0 &&
+        signal?.aborted &&
+        !runtime.computerUse &&
+        !runtime.closed
+      ) {
+        retireInBackground(runtime);
+      }
+    }
+  };
+  const prepare = async (signal?: AbortSignal): Promise<HostRuntime | undefined> => {
+    signal?.throwIfAborted();
     assertAvailable();
     const provider = configuredProvider();
     if (current) {
@@ -258,13 +293,10 @@ export function createGatewayComputerService(options: {
         current.desktop?.isCurrent() !== false &&
         current.process?.isCurrent() !== false
       ) {
-        const existing = current;
-        await existing.prepared;
-        assertRuntime(existing);
-        return existing;
+        return waitForPreparation(current, signal);
       }
-      await retire(current);
-      return await prepare();
+      await racePromiseWithAbortSignal(retire(current), signal);
+      return await prepare(signal);
     }
     if (!provider || configuredDesktopTarget() === "off") {
       return undefined;
@@ -290,7 +322,12 @@ export function createGatewayComputerService(options: {
       }
       const interactive = runtime.desktopTarget.startsWith("interactive:");
       if (interactive) {
-        runtime.consentCurrent = await verifyInteractive(provider, runtime.desktopTarget);
+        runtime.preparing = { controller: new AbortController(), waiters: 0 };
+        runtime.consentCurrent = await verifyInteractive(
+          provider,
+          runtime.desktopTarget,
+          runtime.preparing.controller.signal,
+        );
       }
       assertRuntime(runtime);
       runtime.process = startComputerHostProcess({
@@ -304,19 +341,19 @@ export function createGatewayComputerService(options: {
       });
       const computerUse = await runtime.process.ready;
       assertRuntime(runtime);
+      runtime.preparing = undefined;
       runtime.computerUse = computerUse;
+      scheduleIdle(runtime);
       return computerUse;
     })();
-    void preparation.then(prepared.resolve, prepared.reject);
-    try {
-      await runtime.prepared;
-      scheduleIdle(runtime);
-      return runtime;
-    } catch (error) {
-      await retire(runtime);
-      runtime.desktop?.release();
-      throw error;
-    }
+    void preparation
+      .catch(async (error: unknown) => {
+        await retire(runtime);
+        runtime.desktop?.release();
+        throw error;
+      })
+      .then(prepared.resolve, prepared.reject);
+    return waitForPreparation(runtime, signal);
   };
 
   return {
@@ -408,14 +445,19 @@ export function createGatewayComputerService(options: {
         },
       };
     },
-    async status({ probe = true }: { probe?: boolean } = {}): Promise<GatewayComputerStatus> {
+    async status({
+      probe = true,
+      signal,
+    }: { probe?: boolean; signal?: AbortSignal } = {}): Promise<GatewayComputerStatus> {
       const result: GatewayComputerStatus = { configured: false, available: false };
       try {
         assertAvailable();
-        const runtime = probe ? await prepare() : current;
+        signal?.throwIfAborted();
+        const runtime = probe ? await prepare(signal) : current;
         if (runtime) {
           if (runtime.consentCurrent && runtime.computerUse) {
-            await checkRuntimeAccess(runtime, probe);
+            await checkRuntimeAccess(runtime, probe, signal);
+            signal?.throwIfAborted();
           }
           assertRuntime(runtime);
           if (runtime.computerUse && (probe || !runtime.assertLogin)) {
@@ -423,6 +465,7 @@ export function createGatewayComputerService(options: {
           }
         }
       } catch (error) {
+        signal?.throwIfAborted();
         result.error = error instanceof Error ? error.message : String(error);
       }
       const provider = configuredProvider();
@@ -587,12 +630,20 @@ export function createGatewayComputerService(options: {
       const timeoutMs = request.timeoutMs ?? DEFAULT_COMPUTER_INVOKE_TIMEOUT_MS;
       const admit = (timeoutSignal?: AbortSignal) => {
         const deadline = monotonicDeadlineAfter(timeoutMs);
+        const remainingBudget = () => {
+          timeoutSignal?.throwIfAborted();
+          const remaining = Math.ceil(remainingMonotonicMs(deadline));
+          if (remaining <= 0) {
+            throw new Error("Gateway computer invocation timed out");
+          }
+          return remaining;
+        };
         return enqueueKeyedTask({
           tails: admissions,
           key: execution.physicalId,
           signal: request.signal,
           task: async () => {
-            timeoutSignal?.throwIfAborted();
+            remainingBudget();
             assertCurrent();
             const signal =
               request.signal && timeoutSignal
@@ -600,12 +651,7 @@ export function createGatewayComputerService(options: {
                 : (request.signal ?? timeoutSignal);
             await checkRuntimeAccess(runtime, true, signal);
             assertCurrent();
-            timeoutSignal?.throwIfAborted();
-            const remaining = Math.ceil(remainingMonotonicMs(deadline));
-            if (remaining <= 0) {
-              throw new Error("Gateway computer invocation timed out");
-            }
-            return { response: dispatch(remaining) };
+            return { response: dispatch(remainingBudget()) };
           },
         });
       };

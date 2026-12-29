@@ -521,6 +521,100 @@ describe("Gateway computer service", () => {
     },
   );
 
+  it("unblocks input while state access preparation is still pending", async () => {
+    const state = await import("../../state/openclaw-state-db-readonly.js");
+    const owner = await import("../../infra/gateway-state-owner.js");
+    selectInteractive();
+    const read = vi.fn(async (_signal?: AbortSignal) => true);
+    using capture = vi.spyOn(consent, "captureComputerConsent").mockResolvedValue(read);
+    await f.service.status();
+    const gate = createDeferredCore();
+    const entered = createDeferredCore();
+    using access = vi
+      .spyOn(owner, "prepareStateDatabaseReadAccess")
+      .mockImplementationOnce(async () => {
+        entered.resolve();
+        await gate.promise;
+        return undefined;
+      });
+    let completion: Promise<unknown> | undefined;
+    read.mockImplementationOnce(async (signal) => {
+      completion = state.executeExistingOpenClawStateRead(
+        {},
+        { type: "machineState.read", input: { key: "desktop.computer.fixture" } },
+        { live: true, signal },
+      );
+      await completion;
+      return true;
+    });
+    const controller = new AbortController();
+    const first = f.service.invoke({ ...f.click("stalled"), signal: controller.signal });
+    const results = Promise.allSettled([first, f.service.invoke(f.click("next"))]);
+    const observed = observeSettlement(results);
+    try {
+      await entered.promise;
+      controller.abort(new Error("cancelled"));
+      await nextTurn();
+      expect(observed.settled).toHaveBeenCalledOnce();
+      f.calls({ act: 1 });
+    } finally {
+      gate.resolve();
+      await completion?.catch(() => {});
+      await results;
+    }
+    expect(access).toHaveBeenCalledOnce();
+    expect(capture).toHaveBeenCalledOnce();
+    await expect(completion).rejects.toThrow("cancelled");
+    f.calls({ act: 1 });
+  });
+
+  it.each([false, true])(
+    "cancels a computer.status waiter during consent (shared: %s)",
+    async (shared) => {
+      selectInteractive();
+      const gate = createDeferredCore<boolean>();
+      const started = createDeferredCore();
+      const read = vi
+        .fn(async (_signal?: AbortSignal) => true)
+        .mockImplementationOnce(() => {
+          started.resolve();
+          return gate.promise;
+        });
+      using capture = vi.spyOn(consent, "captureComputerConsent").mockResolvedValue(read);
+      const context = createContext();
+      context.gatewayComputerService = f.service;
+      const controller = new AbortController();
+      const respond = vi.fn();
+      const first = computerHandlers["computer.status"]!({
+        req: { type: "req", id: "status", method: "computer.status", params: {} },
+        params: {},
+        context,
+        respond,
+        signal: controller.signal,
+        client: createOperatorWsClient(),
+        isWebchatConnect: () => false,
+      });
+      await started.promise;
+      const retained = shared ? f.service.status() : undefined;
+      try {
+        controller.abort();
+        await nextTurn();
+        expect(respond.mock.calls[0]?.[0]).toBe(false);
+        expect(read.mock.calls[0]?.[0]?.aborted).toBe(!shared);
+        expect(startHost).not.toHaveBeenCalled();
+      } finally {
+        gate.resolve(true);
+        await first;
+        await retained;
+      }
+      expect(capture).toHaveBeenCalledOnce();
+      expect(startHost).toHaveBeenCalledTimes(shared ? 1 : 0);
+      if (retained) {
+        expect((await retained).available).toBe(true);
+      }
+    },
+  );
+
   it.each(["cancel", "timeout"])(
     "releases pending consent on %s before the next click",
     async (mode) => {
@@ -581,13 +675,16 @@ describe("Gateway computer service", () => {
       const expired = Promise.allSettled([send("checking", 20), send("queued", 10)]);
       const observed = observeSettlement(expired);
       const live = send("live", 100);
-      await vi.advanceTimersByTimeAsync(25);
-      expect(observed.settled).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(19);
       expect(read).toHaveBeenCalledOnce();
       expect(child).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(observed.settled).toHaveBeenCalledOnce();
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(child.mock.calls.map(([request]) => request.timeoutMs)).toEqual([80]);
       gate.resolve(true);
       await live;
-      expect(child.mock.calls.map(([request]) => request.timeoutMs)).toEqual([75]);
+      expect(child).toHaveBeenCalledOnce();
       expect(await expired).toMatchObject([
         {
           status: "rejected",

@@ -42,11 +42,12 @@ async function readLocalComputerNodes(context: GatewayRequestContext | undefined
 
 async function readLocalComputerStatus(
   context: GatewayRequestContext | undefined,
+  signal?: AbortSignal,
 ): Promise<GatewayComputerStatus> {
   if (!context) {
     throw new Error("Gateway context is no longer available");
   }
-  const status = await context.gatewayComputerService?.status({ probe: false });
+  const status = await context.gatewayComputerService?.status({ probe: false, signal });
   if (!status?.configured) {
     return { configured: false, available: false };
   }
@@ -85,16 +86,17 @@ export async function loadPairedComputerUseAvailabilityForSurface(params: {
       signal?.throwIfAborted();
       return [];
     }),
-    (inProcess ? readLocalComputerStatus(context) : loadGatewayComputerStatus({}, signal)).catch(
-      (error: unknown): GatewayComputerStatus => {
-        signal?.throwIfAborted();
-        return {
-          configured: true,
-          available: false,
-          error: error instanceof Error ? error.message : "Gateway computer discovery failed",
-        };
-      },
-    ),
+    (inProcess
+      ? readLocalComputerStatus(context, signal)
+      : loadGatewayComputerStatus({}, signal)
+    ).catch((error: unknown): GatewayComputerStatus => {
+      signal?.throwIfAborted();
+      return {
+        configured: true,
+        available: false,
+        error: error instanceof Error ? error.message : "Gateway computer discovery failed",
+      };
+    }),
   ]);
   signal?.throwIfAborted();
   const eligible = nodes.filter(isEligibleComputerNode);

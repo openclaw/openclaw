@@ -97,7 +97,7 @@ export async function checkGatewayComputerReadiness(options: {
   try {
     assertCurrent();
     const status = await racePromiseWithAbortSignal(
-      options.computer.status({ probe: true }),
+      options.computer.status({ probe: true, signal: cancelled }),
       cancelled,
     );
     const caps = status.computerUse;
