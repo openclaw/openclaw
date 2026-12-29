@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   accessSync,
   existsSync,
@@ -114,7 +114,7 @@ read_saved_gateway_token`,
 const cases = [
   ["implicit password", 1000, { password }, "password"],
   ["restored explicit password", 0, { mode: "password", password }, "password"],
-  ["remote password fallback", 1000, { mode: "password" }, "password", { password }],
+  ["remote-only password", 1000, { mode: "password" }, "refuse", { password }],
   [
     "unresolved remote reference",
     1000,
@@ -395,6 +395,35 @@ for (const [label, uid, auth, outcome, remote] of cases) {
         );
         assert.ok(readFileSync(dotenv, "utf8") === marker, label + " replaced .env");
         assert.ok(readFileSync(overlay, "utf8") === previousOverlay, label + " replaced overlay");
+        if (label === "remote-only password") {
+          // Repair leaves mode-0600 config owned by the image user, not necessarily this host UID.
+          const configDigest = docker([
+            "run",
+            "--rm",
+            "--pull=never",
+            "--network",
+            "none",
+            "--log-driver",
+            "none",
+            "--read-only",
+            "--cap-drop",
+            "ALL",
+            "--user",
+            "node",
+            "--mount",
+            "type=bind,src=" + config + ",dst=/fixture,readonly",
+            "--entrypoint",
+            "node",
+            image,
+            "-e",
+            'process.stdout.write(require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync("/fixture/openclaw.json")).digest("hex"))',
+          ]);
+          assert.equal(
+            configDigest,
+            createHash("sha256").update(configBytes).digest("hex"),
+            label + " replaced config",
+          );
+        }
         assert.equal(
           existsSync(join(config, "state", "openclaw.sqlite")),
           false,

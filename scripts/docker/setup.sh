@@ -810,7 +810,6 @@ if [[ -n "$CHECK_MOUNTED_AUTH" ]]; then
   auth_mode="$(run_prestart_node --input-type=module --eval '
 import { readConfigFileSnapshot } from "openclaw/plugin-sdk/health";
 import { resolveGatewayAuth } from "openclaw/plugin-sdk/gateway-runtime";
-import { getRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import {
   coerceSecretRef,
   hasConfiguredSecretInput,
@@ -819,9 +818,9 @@ import {
 
 const snapshot = await readConfigFileSnapshot({ observe: false });
 if (!snapshot.exists || !snapshot.valid) process.exit(1);
-// The Gateway resolver selects the full-config credential plan by snapshot identity.
-setRuntimeConfigSnapshot(snapshot.config);
-const config = getRuntimeConfigSnapshot();
+// Resolve listener credentials only. Installing the full runtime snapshot here
+// also admits remote-client fallbacks that cannot start the local Gateway.
+const config = snapshot.config;
 const auth = config.gateway?.auth;
 if (auth?.mode && !["token", "password", "none"].includes(auth.mode)) process.exit(1);
 const defaults = config.secrets?.defaults;
@@ -846,7 +845,7 @@ if (ref) {
   authOverride = { password };
 }
 const resolved = resolveGatewayAuth({ authConfig: auth, authOverride });
-// Remote credentials can participate in startup fallback. Their presence rules out an empty config.
+// Client credentials do not configure this listener or make its config empty.
 const remote = config.gateway?.remote ?? {};
 const hasRemoteCredential = Object.hasOwn(remote, "token") || Object.hasOwn(remote, "password");
 const noSharedCredential = !hasToken && !hasPassword && !resolved.password && !hasRemoteCredential;
