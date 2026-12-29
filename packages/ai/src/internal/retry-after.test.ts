@@ -245,6 +245,25 @@ describe("resolveHttpResponseRetryFloorSeconds", () => {
 
   it.each([
     ["no evidence", {}, "", undefined],
+    [
+      "selected attempt",
+      { "retry-after": "2" },
+      JSON.stringify({
+        error: {
+          attempts: [
+            { details: JSON.parse(retryInfo("75s")) },
+            { details: JSON.parse(retryInfo("12s")) },
+          ],
+        },
+      }),
+      12,
+    ],
+    [
+      "superseded attempt",
+      { "retry-after": "2" },
+      JSON.stringify({ error: { attempts: [{ details: JSON.parse(retryInfo("75s")) }, {}] } }),
+      2,
+    ],
     ["Retry-After header", { "retry-after": "1" }, "", 1],
     ["RetryInfo body", {}, retryInfo("1.2s"), 1.2],
     ["error.message prose", {}, JSON.stringify({ error: { message: "Retry after 3s" } }), 3],

@@ -755,6 +755,10 @@ describe("formatAssistantErrorText", () => {
         ['HTTP 503: [edge] [upstream] [{"status":503},{"status":422}]', "format"],
         ['HTTP 503: [edge][relay] [upstream] [{"status":503},', "format"],
         ['HTTP 503: [edge] [upstream] {"message":"Dependency incident."}', "server_error"],
+        ['HTTP 503: {"message":"Dependency incident."} [edge] [upstream]', "server_error"],
+        ['HTTP 503: [edge] {"message":"Dependency incident."} [relay] [upstream]', "server_error"],
+        ['HTTP 503: {"message":"Dependency incident."} [edge] [relay] {"status":422}', "format"],
+        ['HTTP 503: {"message":"Dependency incident."} [edge] [relay] [{"status":422},', "format"],
         ['HTTP 503: [{"status":503},{"status":422}] [upstream]', "format"],
         ['HTTP 503: [upstream] [{"status":503},', "format"],
         ['HTTP 503: [upstream] {"error":{"code":"unknown_parameter"}}', "format"],
@@ -1622,12 +1626,27 @@ describe("formatAssistantErrorText", () => {
     const sdk = (fields: object) => new APIError(429, fields, undefined, new Headers(headers));
     const message = "Too many requests";
     const error = { status: 429, headers, message };
+    const proxy = (param: string) => ({
+      ...error,
+      body: {
+        error: {
+          message,
+          attempts: [
+            { details: { error: { message, param: "other" } } },
+            { details: { error: { message, param: "mode" } } },
+          ],
+        },
+      },
+      error: { message, param, ...status },
+    });
     for (const [failure, expected] of [
       [sdk({ param: "mode", message: 'Invalid value: {"retryDelay":"75s"}' }), 2000],
       [sdk({ message, attempts: [{}, { details: { error: status } }] }), 75000],
       [sdk({ message, attempts: [{ details: { error: status } }, {}] }), 2000],
       [{ ...error, body: { detail: info } }, 75000],
       [{ ...error, errorBody: "", body: status }, 75000],
+      [proxy("other"), 2000],
+      [proxy("mode"), 75000],
       [{ ...error, errorBody: { message }, error: { message, ...status } }, 75000],
       [{ ...error, body: message, error: { message, ...status } }, 75000],
       [{ ...error, body: JSON.stringify({ message }), error: { message, ...status } }, 75000],

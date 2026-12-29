@@ -1,4 +1,5 @@
-import { withoutRejectedInput } from "../utils/provider-failure.js";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { selectedTimingRecord, withoutRejectedInput } from "../utils/provider-failure.js";
 import { createProviderAttemptSelector, ownDataValue } from "./provider-attempt.js";
 
 const HTTP_DATE_MONTH_INDEX = new Map(
@@ -435,10 +436,17 @@ export function resolveHttpResponseRetryFloorSeconds(params: {
   } catch {
     body = undefined;
   }
-  const nested = ownDataValue(body, "error");
-  const source = typeof ownDataValue(nested, "message") === "string" ? nested : body;
-  const message = ownDataValue(source, "message");
-  const param = ownDataValue(source, "param");
+  const envelope = asOptionalRecord(body);
+  const selected = envelope && selectedTimingRecord(envelope);
+  const source = typeof selected?.record.message === "string" ? selected.record : selected?.payload;
+  const message = source?.message;
+  const param = source?.param;
+  const prose =
+    typeof message === "string"
+      ? message
+      : selected?.selectedAttempt
+        ? ""
+        : (params.bodyText ?? "");
   const filter = (text: string) =>
     withoutRejectedInput(text, {
       timing: true,
@@ -446,11 +454,12 @@ export function resolveHttpResponseRetryFloorSeconds(params: {
     });
   return maxDefined(
     headerTiming?.explicitSeconds ?? headerTiming?.resetSeconds,
-    parseGoogleRetryDelaySeconds(body ?? params.bodyText, filter),
-    parseRetryTextFloorSeconds(
-      filter(typeof message === "string" ? message : (params.bodyText ?? "")),
-      nowMs,
+    nestedRetryInfoSeconds(body),
+    parseGoogleRetryDelaySeconds(
+      selected?.selectedAttempt ? selected.payload : (body ?? params.bodyText),
+      filter,
     ),
+    parseRetryTextFloorSeconds(filter(prose), nowMs),
   );
 }
 

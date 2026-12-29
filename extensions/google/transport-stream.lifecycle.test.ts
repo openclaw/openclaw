@@ -355,16 +355,30 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
     }
   });
 
-  it.each([true, false])(
-    "ignores rejected waits for Vertex (host managed: %s)",
-    async (managed) => {
+  it.each([
+    { managed: true, typed: false },
+    { managed: false, typed: false },
+    { managed: true, typed: true },
+    { managed: false, typed: true },
+  ])(
+    "selects the Vertex wait (host managed: $managed, typed: $typed)",
+    async ({ managed, typed }) => {
       vi.useFakeTimers();
       vi.stubEnv("GOOGLE_CLOUD_PROJECT", "fixture");
       vi.stubEnv("GOOGLE_CLOUD_LOCATION", "global");
+      const attempt = (retryDelay: string) => ({
+        details: {
+          error: { details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay }] },
+        },
+      });
       guardedFetch
         .mockResolvedValueOnce(
           Response.json(
-            { error: { message: 'Invalid value for mode: "retry in 75 seconds"' } },
+            {
+              error: typed
+                ? { attempts: [attempt("75s"), attempt("12s")] }
+                : { message: 'Invalid value for mode: "retry in 75 seconds"' },
+            },
             { status: 429, headers: { "retry-after": "2" } },
           ),
         )
@@ -372,16 +386,20 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
       const stream = await createGoogleVertexTransportStreamFn()(
         makeVertexModel(),
         { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
-        { apiKey: "fixture-key", openclawProviderRetryManaged: managed, maxRetryDelayMs: 60_000 },
+        { apiKey: "fixture-key", openclawProviderRetryManaged: managed, maxRetryDelayMs: 10_000 },
       );
       const result = stream.result();
       await vi.advanceTimersByTimeAsync(1999);
       expect(guardedFetch).toHaveBeenCalledOnce();
       await vi.advanceTimersByTimeAsync(1);
       await expect(result).resolves.toMatchObject(
-        managed ? { stopReason: "error", retryAfterMs: 2000 } : completedResponse,
+        managed
+          ? { stopReason: "error", retryAfterMs: typed ? 12000 : 2000 }
+          : typed
+            ? { stopReason: "error" }
+            : completedResponse,
       );
-      expect(guardedFetch).toHaveBeenCalledTimes(managed ? 1 : 2);
+      expect(guardedFetch).toHaveBeenCalledTimes(managed || typed ? 1 : 2);
     },
   );
 

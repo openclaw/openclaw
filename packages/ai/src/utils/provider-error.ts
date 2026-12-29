@@ -16,6 +16,7 @@ import {
   replayedProviderFailure,
   rememberProviderFailure,
   retryTimingText,
+  selectedTimingRecord,
 } from "./provider-failure.js";
 
 const MAX_ERROR_BODY_LENGTH = 4000;
@@ -147,12 +148,27 @@ export function providerTimingBody(snapshot: unknown) {
   }
   const preview =
     typeof bodyValue === "string" ? safeParseJsonRecord(bodyValue) : asOptionalRecord(bodyValue);
-  const selected = asOptionalRecord(preview?.error) ?? preview;
-  if (sdk.message !== bodyValue && sdk.message !== selected?.message) {
+  if (!preview) {
+    return sdk.message === bodyValue ? [bodyValue, sdk.details] : bodyValue;
+  }
+  const { record, payload, selectedAttempt } = selectedTimingRecord(preview);
+  const identity = (key: string) =>
+    readProviderErrorField(record, key) ??
+    readProviderErrorField(payload, key) ??
+    readProviderErrorField(selectedAttempt, key);
+  if (identity("message") !== sdk.message) {
     return bodyValue;
   }
-  for (const field of ["param", "code", "type", "status", "statusCode"]) {
-    const value = readProviderErrorField(selected, field);
+  for (const field of [
+    "param",
+    "code",
+    "type",
+    "status",
+    "statusCode",
+    "requestId",
+    "request_id",
+  ]) {
+    const value = identity(field);
     const other = readProviderErrorField(sdk, field);
     if (value && other && value !== other) {
       return bodyValue;

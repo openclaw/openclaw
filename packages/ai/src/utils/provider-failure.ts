@@ -352,29 +352,29 @@ export function startsJsonDiagnostic(text: string) {
   );
 }
 
-export function independentHttpBody(raw: string) {
-  let body = stripRetryTiming(raw);
-  // A proxy label can precede a body too. Expose the JSON before deciding
-  // whether this is one outage, a clipped response or competing attempts.
-  let rest = body;
+function skipProxyLabels(text: string) {
+  let rest = text;
   while (rest.startsWith("[") && !startsJsonDiagnostic(rest)) {
-    rest = rest.slice(rest.indexOf("]") + 1).trimStart();
+    const end = rest.indexOf("]");
+    if (/[[{]/u.test(rest.slice(1, end))) {
+      break;
+    }
+    rest = rest.slice(end + 1).trimStart();
   }
-  if (startsJsonDiagnostic(rest)) {
-    body = rest;
-  }
+  return rest;
+}
+
+export function independentHttpBody(raw: string) {
+  const text = stripRetryTiming(raw);
+  const rest = skipProxyLabels(text);
+  const body = startsJsonDiagnostic(rest) ? rest : text;
   const first = startsJsonDiagnostic(body) && extractBalancedJsonPrefix(body);
   if (!first) {
     return body;
   }
   const suffix = body.slice(first.endIndex + 1);
   const next = suffix.search(/[[{]/u);
-  if (next < 0) {
-    return first.json;
-  }
-  // Only a standalone label may follow. Never select between two payloads.
-  const tail = suffix.slice(next);
-  return startsJsonDiagnostic(tail) || /[[{]/u.test(tail.slice(1)) ? body : first.json;
+  return next >= 0 && /[[{]/u.test(skipProxyLabels(suffix.slice(next))) ? body : first.json;
 }
 
 function independentAttemptList(envelope: unknown) {
@@ -382,7 +382,7 @@ function independentAttemptList(envelope: unknown) {
   return Array.isArray(attempts) && attempts.length === 0 ? undefined : attempts;
 }
 
-// Only apiErrorInfo selects attempts. Following attempt lists here would
+// Only selectFailurePayload selects attempts. Following attempt lists here would
 // let a superseded failure turn a rejection into a retry.
 export function extractProviderFailureDetails(
   values: unknown[],
@@ -540,17 +540,15 @@ function proxyFailure(payload: ErrorPayload, status: number, selected: ErrorPayl
   };
 }
 
-export function apiErrorInfo(
+function selectFailurePayload(
   initialPayload: ErrorPayload,
-  status?: number,
-  source: ErrorDetailPurpose | "independent" = "display",
+  source: ErrorDetailPurpose | "independent",
 ) {
   const purpose = source === "independent" ? "rejection" : source;
   let payload = initialPayload;
   let selectedAttempt: ErrorPayload | undefined;
   const selectedPath: ErrorPayload[] = [];
   const statuses: unknown[] = [];
-  const httpCode = status === undefined ? undefined : String(status);
   const maxDepth = 4;
   for (let depth = 0; depth <= maxDepth; depth++) {
     const error = asOptionalRecord(payload.error);
@@ -589,6 +587,25 @@ export function apiErrorInfo(
     }
   }
 
+  return { purpose, payload, selectedAttempt, selectedPath, statuses };
+}
+
+export function selectedTimingRecord(preview: ErrorPayload) {
+  const { payload, selectedAttempt } = selectFailurePayload(preview, "rejection");
+  const nested = asOptionalRecord(payload.error);
+  return { payload, selectedAttempt, record: nested ?? payload };
+}
+
+export function apiErrorInfo(
+  initialPayload: ErrorPayload,
+  status?: number,
+  source: ErrorDetailPurpose | "independent" = "display",
+) {
+  const { purpose, payload, selectedAttempt, selectedPath, statuses } = selectFailurePayload(
+    initialPayload,
+    source,
+  );
+  const httpCode = status === undefined ? undefined : String(status);
   const attemptStatus = selectFailureStatus(statuses);
   const error = asOptionalRecord(payload.error);
   const finalStatus =
