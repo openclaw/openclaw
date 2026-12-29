@@ -11,7 +11,11 @@ import type {
   SessionWorkspaceHost,
   SessionWorkspaceState,
 } from "./chat-session-workspace-types.ts";
-import type { SessionWorkspaceNavigation, SidebarSelection } from "./chat-sidebar-content-types.ts";
+import type {
+  SessionWorkspaceDirectory,
+  SessionWorkspaceNavigation,
+  SidebarSelection,
+} from "./chat-sidebar-content-types.ts";
 
 type SessionWorkspaceOwner = {
   readonly state: SessionWorkspaceState | undefined;
@@ -397,11 +401,13 @@ export function loadSessionWorkspace(
     fileLoads.delete(workspace);
   }
   let directories = (workspace.directories ??= Object.create(null));
+  let lookup: SessionWorkspaceDirectory | undefined;
   const isCurrentListing = () =>
     isCurrentSessionWorkspace(state, workspace) &&
     workspace.directories === directories &&
     workspace.browserPath === browserPath &&
-    workspace.browserSearch === browserSearch;
+    workspace.browserSearch === browserSearch &&
+    (!lookup || (!workspace.loading && directories[browserPath] === lookup));
   workspace.readResult = (async () => {
     try {
       const [files] = retryPage
@@ -474,10 +480,16 @@ export function loadSessionWorkspace(
             files.files.some((file) => file.missing && file.workspacePath === target);
           let confirmed = entry?.kind === "file";
           if (!entry && browser.truncated && !deleted) {
+            lookup = directory;
+            workspace.loading = false;
             sessionWorkspaceForHost(state).publish();
             confirmed = await confirmWorkspaceFile(state, workspace, files?.root, target);
           }
-          if (!isCurrentListing() || workspace.pendingReload) {
+          if (
+            !isCurrentListing() ||
+            workspace.pendingReload ||
+            workspace.pendingReveal !== reveal
+          ) {
             return;
           }
           if (confirmed && workspace.activeId === null && workspace.activePreviewId === null) {
@@ -498,16 +510,16 @@ export function loadSessionWorkspace(
     } catch (error) {
       if (
         isCurrentListing() &&
-        (!pendingReveal ||
-          !workspace.list ||
-          (!workspace.pendingReload &&
+        (!lookup ||
+          (workspace.pendingReveal === pendingReveal &&
+            !workspace.pendingReload &&
             workspace.activeId === null &&
             workspace.activePreviewId === null))
       ) {
-        setSessionWorkspaceError(workspace, formatUiError(error));
+        setSessionWorkspaceError(workspace, formatUiError(error), lookup?.browser);
       }
     } finally {
-      if (isCurrentSessionWorkspace(state, workspace)) {
+      if (lookup ? isCurrentListing() : isCurrentSessionWorkspace(state, workspace)) {
         workspace.loading = false;
         if (workspace.browserPath !== browserPath || workspace.browserSearch !== browserSearch) {
           workspace.list = null;

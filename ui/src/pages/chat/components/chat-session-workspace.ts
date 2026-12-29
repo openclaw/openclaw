@@ -319,6 +319,9 @@ export function prepareSessionWorkspace(
   const client = state.client;
   const publish = () => sessionWorkspaceForHost(state).publish();
   const searchFiles = (search: string) => {
+    if (search !== workspace.browserSearch) {
+      workspace.pendingReveal = undefined;
+    }
     if (mobile && search !== workspace.browserSearch) {
       mobile.scrollTop = 0;
       if (!workspace.browserPath && search.trim()) {

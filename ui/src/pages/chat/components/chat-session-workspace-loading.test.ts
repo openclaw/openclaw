@@ -23,6 +23,7 @@ import {
   loadSessionWorkspaceDirectory,
   retainSessionWorkspaceArtifacts,
   refreshSessionWorkspaceState,
+  sessionWorkspaceForHost,
 } from "./chat-session-workspace-state.ts";
 import { textFile } from "./chat-session-workspace.test-support.ts";
 import {
@@ -192,10 +193,16 @@ it.each([
   state.sessions = createSessionCapabilityFixture({ listFiles, statFiles, getFile });
   const interrupted = status === "unknown" || status === "repository";
   if (interrupted) {
+    let published = props();
+    const unsubscribe = sessionWorkspaceForHost(state).subscribe(() => {
+      published = props();
+    });
     const lookup = rooted ? statFiles : getFile;
     lookup.mockImplementationOnce(async () => {
-      expect(props().list?.browser).toEqual(page.browser);
-      expect(props().activeId).toBeNull();
+      unsubscribe();
+      expect(published.list?.browser).toEqual(page.browser);
+      expect(published.loading).toBe(false);
+      expect(published.activeId).toBeNull();
       throw new Error("Reconnect the device and try again.");
     });
     listFiles.mockResolvedValue(page);

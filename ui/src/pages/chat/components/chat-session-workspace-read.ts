@@ -10,6 +10,14 @@ export function createSessionWorkspaceRead(workspace: () => SessionWorkspaceProp
     equals: (previous, next) => previous.pending === next.pending,
   });
   const error = createMemo(() => workspace().error);
+  const inlineError = createMemo(() => {
+    const current = workspace();
+    return current.presentation === "mobile" &&
+      current.list?.browser &&
+      current.readState?.errorOwner === current.list.browser
+      ? current.error
+      : null;
+  });
   const location = createMemo(() =>
     JSON.stringify([
       workspace().sessionKey,
@@ -23,14 +31,15 @@ export function createSessionWorkspaceRead(workspace: () => SessionWorkspaceProp
     const state = owner();
     const pending = result().pending;
     const previousError = error();
+    const inline = inlineError();
     await pending;
     const message = state ? (state.error ?? state.artifacts?.error) : previousError;
-    if (message) {
+    if (message && message !== inline) {
       throw new Error(message);
     }
     return null;
   });
-  return { read, scope };
+  return { read, scope, inlineError };
 }
 
 export function createWorkspaceReveal<Row extends HTMLElement>(

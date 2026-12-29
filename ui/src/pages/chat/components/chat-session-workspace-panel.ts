@@ -147,6 +147,7 @@ export function createSessionWorkspaceProps(
     },
     onBrowsePath: (path: string) => {
       clearWorkspaceTimer(workspace);
+      workspace.pendingReveal = undefined;
       if (mobile) {
         mobile.locations[workspace.browserPath] = {
           search: workspace.browserSearch,

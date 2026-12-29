@@ -309,7 +309,7 @@ export function MobileWorkspaceContents(props: {
     onScrollPortRef?: (element: HTMLElement) => void | (() => void);
   };
 }) {
-  const { read, scope } = createSessionWorkspaceRead(() => props.workspace);
+  const { read, scope, inlineError } = createSessionWorkspaceRead(() => props.workspace);
   const sessionKey = createMemo(() => props.workspace.sessionKey);
   const attachments = createMemo(() => props.workspace.transcriptAttachments);
   const list = createMemo(() => props.workspace.list);
@@ -513,6 +513,14 @@ export function MobileWorkspaceContents(props: {
     const folder = () => Boolean(folderLocation());
     const searchLabel = () => folderLocation()?.searchLabel ?? t("chat.workspaceFiles.search");
     const busy = () => view.status.kind === "loading" || view.refreshing;
+    const notice = () => {
+      const status = view.status;
+      if (status.kind === "error" || status.kind === "unavailable") {
+        return status;
+      }
+      const message = inlineError();
+      return message ? { kind: "error" as const, message, onRetry } : undefined;
+    };
     const updateFades = () => {
       scroll.toggleAttribute("data-fade-top", scroll.scrollTop > 1);
       scroll.toggleAttribute(
@@ -601,11 +609,7 @@ export function MobileWorkspaceContents(props: {
             <Show when={view.status.kind === "loading"}>
               <PanelLoadingSkeleton variant="files" label={t("chat.workspaceFiles.loading")} />
             </Show>
-            <Show
-              when={
-                (view.status.kind === "error" || view.status.kind === "unavailable") && view.status
-              }
-            >
+            <Show when={notice()}>
               {(status) => (
                 <div
                   class="chat-workspace-mobile__state"
@@ -632,14 +636,7 @@ export function MobileWorkspaceContents(props: {
                 />
               )}
             </Show>
-            <Show
-              when={
-                view.status.kind === "ready" ||
-                (view.status.kind === "error" &&
-                  props.workspace.readState?.pendingReveal &&
-                  list()?.browser)
-              }
-            >
+            <Show when={view.status.kind === "ready"}>
               <For each={model().groups} keyed={(group) => group.kind}>
                 {(group) => (
                   <div class="chat-workspace-mobile__group">
