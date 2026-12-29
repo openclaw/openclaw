@@ -14,6 +14,7 @@ import {
 } from "../shared/operator-scope-compat.js";
 import { retainGatewayDeviceRevocation } from "./device-revocation.js";
 import {
+  assertProfileSignInRemains,
   decideChannelOwnerPrincipal,
   decideOperatorAdmission,
   decideTurnGrant,
@@ -31,6 +32,7 @@ import { retainGatewayOperatorInvocation } from "./operator-run-invocation.js";
 import {
   decodeQueuedOperatorRecoverySource,
   type OperatorRunRecoverySnapshot,
+  type QueuedOperatorRecoverySource,
 } from "./operator-run-recovery-source.codec.js";
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 import { readGatewayRequestMutationAuthority } from "./server-methods/session-mutation-guards.js";
@@ -119,6 +121,30 @@ export async function restoreScheduledAutomationOperator(
     admitted.release();
     throw error;
   }
+}
+
+export async function admitPluginCommandRequester(
+  params: Omit<QueuedRecoveryParams, "source"> & { source: QueuedOperatorRecoverySource },
+) {
+  const { source } = params;
+  if (source.kind !== "gateway" || source.snapshot.sourceIngress === "principal") {
+    return restoreScheduledAutomationOperator(params);
+  }
+  await assertProfileSignInRemains(source.snapshot.profileId, params.context);
+  const snapshot = {
+    ...source.snapshot,
+    openclawIdPrincipal: undefined,
+    sharedGeneration: undefined,
+    device: undefined,
+    aliasBindingIds: [],
+    authPolicy: {
+      generation: "",
+      grantGeneration: "person",
+      role: "operator",
+      authMethod: "device-token",
+    },
+  };
+  return restoreScheduledAutomationOperator({ ...params, source: { kind: "gateway", snapshot } });
 }
 
 export async function restoreWorkerProvisionOperator(
