@@ -61,7 +61,7 @@ type NotifyOnExitRemoval = () => boolean;
 
 type PollOutput = { output: string; outputDropped: boolean };
 
-export type DurableReadMark = { readonly from: number; commit: () => void };
+type DurableReadMark = { readonly from: number; commit: () => void };
 
 type PendingPollDelivery = PollOutput & {
   scope: object;
