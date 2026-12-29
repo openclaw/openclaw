@@ -86,9 +86,9 @@ import {
   resolveGatewayStartupPluginPlanFromRegistry,
 } from "./channel-plugin-ids.js";
 
-function withManifestLoadPaths(
-  plugin: Pick<PluginManifestRecord, "id"> & Partial<PluginManifestRecord>,
-): PluginManifestRecord {
+type ManifestInput = Pick<PluginManifestRecord, "id"> & Partial<PluginManifestRecord>;
+
+function withManifestLoadPaths(plugin: ManifestInput): PluginManifestRecord {
   return createPluginManifestRecordFixture({
     rootDir: `/tmp/plugins/${plugin.id}`,
     source: `/tmp/plugins/${plugin.id}/index.ts`,
@@ -97,8 +97,8 @@ function withManifestLoadPaths(
   });
 }
 
-function createManifestRegistryFixture(): PluginManifestRegistry {
-  const plugins = [
+function createManifestRegistryFixture(extra?: ManifestInput): PluginManifestRegistry {
+  const plugins: ManifestInput[] = [
     { id: "demo-channel", channels: ["demo-channel"] },
     { id: "demo-other-channel", channels: ["demo-other-channel"] },
     {
@@ -260,24 +260,19 @@ function createManifestRegistryFixture(): PluginManifestRegistry {
       activation: { onStartup: false },
       contracts: { storageProviders: ["archive-objects"] },
     },
-  ] satisfies Array<Pick<PluginManifestRecord, "id"> & Partial<PluginManifestRecord>>;
-
-  return {
-    plugins: plugins.map(withManifestLoadPaths),
-    diagnostics: [],
-  };
+  ];
+  if (extra) {
+    plugins.push(extra);
+  }
+  return { plugins: plugins.map(withManifestLoadPaths), diagnostics: [] };
 }
 
 function createManifestRegistryFixtureWithWorkspaceDemoChannel(): PluginManifestRegistry {
-  const fixture = createManifestRegistryFixture();
-  fixture.plugins.push(
-    withManifestLoadPaths({
-      id: "workspace-demo-channel-plugin",
-      channels: ["demo-channel"],
-      origin: "workspace",
-    }),
-  );
-  return fixture;
+  return createManifestRegistryFixture({
+    id: "workspace-demo-channel-plugin",
+    channels: ["demo-channel"],
+    origin: "workspace",
+  });
 }
 
 function filterManifestRegistryForInstalledIndex(params: {
@@ -293,17 +288,18 @@ function filterManifestRegistryForInstalledIndex(params: {
   };
 }
 
-function useManifestRegistryFixture(
-  registry: PluginManifestRegistry = createManifestRegistryFixture(),
-) {
-  const index = createInstalledPluginIndexFixture(registry);
-  loadPluginManifestRegistryCore.mockReset().mockReturnValue(registry);
+function useManifestRegistryFixture(override?: PluginManifestRegistry) {
+  let registry = override;
+  let index: ReturnType<typeof createInstalledPluginIndexFixture> | undefined;
+  const getRegistry = () => (registry ??= createManifestRegistryFixture());
+  const getIndex = () => (index ??= createInstalledPluginIndexFixture(getRegistry()));
+  loadPluginManifestRegistryCore.mockReset().mockImplementation(getRegistry);
   loadPluginManifestRegistryForPluginRegistry
     .mockReset()
     .mockImplementation(() => loadPluginManifestRegistryCore());
-  loadPluginRegistrySnapshot.mockReset().mockReturnValue(index);
-  resolveConfigWidePluginManifestRegistry.mockReset().mockReturnValue(registry);
-  return { registry, index };
+  loadPluginRegistrySnapshot.mockReset().mockImplementation(getIndex);
+  resolveConfigWidePluginManifestRegistry.mockReset().mockImplementation(getRegistry);
+  return getIndex;
 }
 
 function expectStartupPluginIds(params: {
@@ -778,21 +774,18 @@ describe("resolveGatewayStartupPluginPlanFromRegistry", () => {
   });
 
   it("starts a renamed external channel after its bundled owner is removed", () => {
-    const registry = createManifestRegistryFixture();
-    registry.plugins.push(
-      withManifestLoadPaths({
-        id: "openclaw-qqbot",
-        channels: ["qqbot"],
-        channelConfigs: {
-          qqbot: {
-            schema: { type: "object" },
-            preferOver: ["qqbot"],
-          },
+    const registry = createManifestRegistryFixture({
+      id: "openclaw-qqbot",
+      channels: ["qqbot"],
+      channelConfigs: {
+        qqbot: {
+          schema: { type: "object" },
+          preferOver: ["qqbot"],
         },
-        origin: "global",
-        enabledByDefault: undefined,
-      }),
-    );
+      },
+      origin: "global",
+      enabledByDefault: undefined,
+    });
     const index = createInstalledPluginIndexFixture(registry);
     const sourceConfig = {
       channels: { qqbot: { appId: "app", clientSecret: "secret" } },
@@ -1342,17 +1335,11 @@ describe("resolveGatewayStartupPluginPlanFromRegistry", () => {
   );
 
   it("does not use unsafe installed-index model support patterns for startup scopes", () => {
-    const registry = {
-      plugins: [
-        ...createManifestRegistryFixture().plugins,
-        withManifestLoadPaths({
-          id: "unsafe-model-support",
-          enabledByDefault: true,
-          modelSupport: { modelPatterns: ["^(a+)+$"] },
-        }),
-      ],
-      diagnostics: [],
-    };
+    const registry = createManifestRegistryFixture({
+      id: "unsafe-model-support",
+      enabledByDefault: true,
+      modelSupport: { modelPatterns: ["^(a+)+$"] },
+    });
     const index = createInstalledPluginIndexFixture(registry);
 
     expect(
@@ -1418,7 +1405,7 @@ describe("resolveGatewayStartupPluginPlanFromRegistry", () => {
   });
 
   it("replans activation from the supplied inventory", () => {
-    const { index } = useManifestRegistryFixture({
+    const getIndex = useManifestRegistryFixture({
       plugins: [
         withManifestLoadPaths({
           id: "startup-owner",
@@ -1436,7 +1423,7 @@ describe("resolveGatewayStartupPluginPlanFromRegistry", () => {
       config: startupConfig,
       env: {},
       workspaceDir: "/workspace/startup",
-      index,
+      index: getIndex(),
     });
     loadPluginManifestRegistryForInstalledIndex.mockClear();
     loadPluginRegistrySnapshot.mockClear();

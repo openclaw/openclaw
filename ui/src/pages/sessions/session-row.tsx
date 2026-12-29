@@ -19,8 +19,7 @@ import {
   formatSessionChannelLabel,
   resolveChannelSessionInfo,
   resolveSessionDisplayKind,
-  resolveSessionDisplayName,
-  resolveSessionTitleText,
+  resolveSessionRowTitle,
   resolveSessionWorkContext,
   shortenOpaqueIdRuns,
 } from "../../lib/session-display.ts";
@@ -84,10 +83,6 @@ function sessionAge(updatedAt: GatewaySessionRow["updatedAt"]): string {
   }
   readVisibleTime(60_000);
   return formatRelativeTimestamp(updatedAt, { suffix: false });
-}
-
-function sessionTitle(row: GatewaySessionRow): string {
-  return resolveSessionTitleText(row.key, row) ?? resolveSessionDisplayName(row.key, row);
 }
 
 function rowAgentId(row: GatewaySessionRow, fallback: string): string {
@@ -204,7 +199,7 @@ export function SessionRow(props: SessionRowProps) {
   let menuTrigger: HTMLButtonElement | null = null;
   const row = createMemo(() => props.row);
   const unread = createMemo(() => isViewerUnread(row(), props.viewerProfileId));
-  const title = createMemo(() => sessionTitle(row()));
+  const title = createMemo(() => resolveSessionRowTitle(row()));
   const facts = createMemo(() => sessionFacts(row()));
   const agentId = createMemo(() => rowAgentId(row(), props.agentId));
   const creator = createMemo(() => {
@@ -407,7 +402,7 @@ export function SessionRow(props: SessionRowProps) {
 
 function SubagentRow(props: SessionsProps & { row: GatewaySessionRow }) {
   const row = createMemo(() => props.row);
-  const title = createMemo(() => sessionTitle(row()));
+  const title = createMemo(() => resolveSessionRowTitle(row()));
   const model = createMemo(
     () => normalizeOptionalString(row().modelDisplayName) ?? normalizeOptionalString(row().model),
   );

@@ -41,24 +41,6 @@ async function initializeRepository(root: string) {
   return await fs.realpath(repo);
 }
 
-async function waitForDirectory(directory: string, timeoutMs: number) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (
-      await fs.stat(directory).then(
-        (stat) => stat.isDirectory(),
-        () => false,
-      )
-    ) {
-      return;
-    }
-    await new Promise<void>((resolve) => {
-      setTimeout(resolve, 250);
-    });
-  }
-  throw new Error(`Timed out waiting for ${directory}`);
-}
-
 describe("managed workspace conflict recovery product proof", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
   const prefix = "oc-cf-" + randomUUID().slice(0, 12) + "-";
@@ -123,6 +105,9 @@ describe("managed workspace conflict recovery product proof", () => {
                 docker: {
                   image: process.env.OPENCLAW_SANDBOX_TEST_IMAGE ?? "openclaw-sandbox:trixie-slim",
                   containerPrefix: prefix,
+                  // Replies can finish while Docker checks a reused projection. A setup command
+                  // reads the mounted file on creation and makes startup await that check on reuse.
+                  setupCommand: "test -r ./preview.html",
                 },
               },
             },
@@ -174,7 +159,7 @@ describe("managed workspace conflict recovery product proof", () => {
 
       // First turn provisions the Docker sandbox and its private projection.
       await expect(turn("Reply exactly READY.")).resolves.toMatchObject({ status: "ok" });
-      await waitForDirectory(projectionDir, 60_000);
+      await expect(fs.readFile(guestFile, "utf8")).resolves.toBe("base preview\n");
       await fs.writeFile(guestFile, "guest draft\n");
       await fs.writeFile(canonicalFile, "administrator draft\n");
 

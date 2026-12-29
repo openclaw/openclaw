@@ -122,6 +122,9 @@ final class ChatScrollFollowState {
     var hasNewerContentBelow = false
     #if os(iOS)
     var isKeyboardTransitioning = false
+    var fullyListedSession: OpenClawChatSessionTarget?
+    @ObservationIgnored var newestRowIDs: Set<ChatAssistantListCell.ID> = []
+    @ObservationIgnored var omitsOlderRows = false
     #endif
 
     init() {

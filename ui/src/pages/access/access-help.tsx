@@ -4,7 +4,7 @@ import { t } from "../../lib/reactive/i18n.ts";
 import { DetailHeader, MemberKitActions } from "./access-details.tsx";
 import { DeviceRows } from "./access-list.tsx";
 import type { AccessModel } from "./access-model.ts";
-import { AccessRow, ChoiceText, Glyph, PageLink } from "./access-parts.tsx";
+import { AccessRow, CheckRunningLink, ChoiceText, Glyph, PageLink } from "./access-parts.tsx";
 import { roleText } from "./access-text.ts";
 
 function Step(props: { title: string; body?: string; children?: JSX.Element }) {
@@ -18,6 +18,14 @@ function Step(props: { title: string; body?: string; children?: JSX.Element }) {
         {props.children}
       </div>
     </li>
+  );
+}
+
+function StopItsWork() {
+  return (
+    <Step title={roleText("stepCheckRunning")} body={roleText("stepCheckRunningBody")}>
+      <CheckRunningLink />
+    </Step>
   );
 }
 
@@ -89,6 +97,7 @@ export function LostDevice(props: { page: AccessModel }) {
             <KitLink page={props.page} />
           </Step>
         </Show>
+        <StopItsWork />
       </ol>
     </>
   );
@@ -115,6 +124,7 @@ export function StolenKit(props: { page: AccessModel }) {
                 <DeviceRows page={props.page} exceptCurrent />
                 <p class="access-note">{roleText("askOwner")}</p>
               </Step>
+              <StopItsWork />
             </ol>
           </>
         }
@@ -172,6 +182,7 @@ export function UnknownDevice(props: { page: AccessModel }) {
             <p class="access-note">{roleText("askOwner")}</p>
           </Show>
         </Step>
+        <StopItsWork />
       </ol>
     </>
   );

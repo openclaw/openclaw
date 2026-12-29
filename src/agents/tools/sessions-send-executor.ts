@@ -655,10 +655,9 @@ export async function executeSessionsSend(
           inputProvenance,
           replyDestination: opts.replyDestination,
         });
-        if (
-          !workerMessageOwner &&
-          requesterSessionEntry?.completionOwnerSessionKey === targetSession.canonicalKey
-        ) {
+        const fromOwnChild =
+          requesterSessionEntry?.completionOwnerSessionKey === targetSession.canonicalKey;
+        if (!workerMessageOwner && fromOwnChild) {
           return await recordSessionsSendForRequester({
             cfg,
             callGateway: communication.callGateway,
@@ -711,6 +710,7 @@ export async function executeSessionsSend(
           sendParams,
           workerMessageOwner,
           workerMessageAuthority: communication.workerMessageAuthority,
+          mayCutStep: fromOwnChild || sameSession,
           targetSessionEntry,
           sourceOrigin: sameSession ? requesterOrigin : undefined,
           currentConversationOrigin: opts.currentConversationOrigin,

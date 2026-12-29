@@ -14,6 +14,7 @@ import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { deliveryRoutesShareConversation } from "../../channels/conversation-resolution.js";
 import { findChatChannelLabel } from "../../channels/ids.js";
 import { loadOptionalBundledChannelPublicArtifact } from "../../channels/plugins/optional-public-artifact.js";
+import { resolveChannelPluginRegistration } from "../../channels/plugins/registry.js";
 import { normalizeAnyChannelId } from "../../channels/registry-normalize.js";
 import { MAX_AUTOMATION_CHECKS } from "../../config/cron-limits.js";
 import {
@@ -70,6 +71,7 @@ import {
   cronNotificationJob,
   type CronNotificationIntent,
   type CronSessionNotice,
+  type FailureAlertTargetMatches,
   type ResolvedFailureAlert,
 } from "./notification-intents.js";
 import type { CronJobPolicyContext, DeferredCronNotifications } from "./state.js";
@@ -118,7 +120,32 @@ function matchFailureAlertTarget(
   primary: Pick<ResolvedFailureAlert, "to" | "threadId">,
   to: string | undefined,
   threadId: string | number | undefined,
+  decided: FailureAlertTargetMatches | undefined,
+  loadedChannelsOnly: boolean | undefined,
 ) {
+  const key = JSON.stringify([channel, primary.to, primary.threadId, to, threadId]);
+  if (decided && Object.hasOwn(decided, key)) {
+    return decided[key] ?? undefined;
+  }
+  if (
+    loadedChannelsOnly &&
+    resolveChannelPluginRegistration(channel, { loadedOnly: true })?.origin !== "bundled"
+  ) {
+    return undefined;
+  }
+  const match = decideFailureAlertTarget(channel, primary, to, threadId);
+  if (decided) {
+    decided[key] = match ?? null;
+  }
+  return match;
+}
+
+function decideFailureAlertTarget(
+  channel: CronMessageChannel,
+  primary: Pick<ResolvedFailureAlert, "to" | "threadId">,
+  to: string | undefined,
+  threadId: string | number | undefined,
+): "conversation" | "recipient" | undefined {
   if (to === primary.to && threadId === primary.threadId) {
     return "conversation";
   }
@@ -201,6 +228,17 @@ function withoutUnroutableWebhook<T extends { mode?: string; to?: string; accoun
   return routable;
 }
 
+export function decideFailureAlertTargets(
+  deps: Parameters<typeof resolveFailureAlert>[0]["deps"],
+  jobs: readonly Parameters<typeof resolveFailureAlert>[1][],
+): FailureAlertTargetMatches {
+  const failureAlertTargetMatches: FailureAlertTargetMatches = {};
+  for (const job of jobs) {
+    resolveFailureAlert({ deps, failureAlertTargetMatches, loadedChannelsOnly: true }, job);
+  }
+  return failureAlertTargetMatches;
+}
+
 export function resolveFailureAlert(
   state: {
     deps: Pick<
@@ -208,6 +246,8 @@ export function resolveFailureAlert(
       "cronConfig" | "defaultAgentId" | "resolveDefaultAgentId"
     >;
     preparedFailureAlert?: CronJobPolicyContext["preparedFailureAlert"];
+    failureAlertTargetMatches?: FailureAlertTargetMatches;
+    loadedChannelsOnly?: boolean;
   },
   job: Pick<CronJob, "delivery" | "failureAlert"> &
     Partial<
@@ -322,7 +362,14 @@ export function resolveFailureAlert(
   const explicitThread =
     mode === "announce" ? normalizeOptionalThreadValue(route?.threadId) : undefined;
   const match = routeUsesPrimaryChannel
-    ? matchFailureAlertTarget(channel, primaryAnnounceRoute, to, explicitThread)
+    ? matchFailureAlertTarget(
+        channel,
+        primaryAnnounceRoute,
+        to,
+        explicitThread,
+        state.failureAlertTargetMatches,
+        state.loadedChannelsOnly,
+      )
     : undefined;
   const accountId =
     normalizeOptionalString(route?.accountId) ??

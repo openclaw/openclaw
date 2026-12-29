@@ -57,6 +57,7 @@ and opt each agent in with `sharedUserDir`:
 ```json5
 {
   agents: {
+    ownership: "explicit",
     entries: {
       work: { workspace: "~/.openclaw/workspace-work", sharedUserDir: "~/openclaw-user" },
       home: { workspace: "~/.openclaw/workspace-home", sharedUserDir: "~/openclaw-user" },

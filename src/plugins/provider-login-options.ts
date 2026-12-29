@@ -1,5 +1,6 @@
 import { resolveProviderIdForAuth } from "../agents/provider-auth-aliases.js";
 import { resolveProviderDisplayName } from "../agents/provider-display-name.js";
+import { formatCliCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   supportsSetupManualSecret,
@@ -31,6 +32,7 @@ export type ProviderLoginOption = {
   docsUrl?: string;
   kind: "oauth" | "device-code" | "secret";
   featured: boolean;
+  free?: true;
   requiresSetup?: true;
 };
 export type ProviderChannelLoginChoice = {
@@ -112,15 +114,25 @@ export function hasProviderModelSignIn(
   return resolveManifestDeclaredProviderAuthChoices(lookup).some(
     (choice) =>
       choice.pluginId === pluginId &&
+      // Only setup starts free, so it does not make the plugin's own sign-in available.
+      !choice.onboardingFree &&
       (providers.has(choice.providerId) || modelCatalogProviders.has(choice.providerId)) &&
       isProviderLoginChoiceStartable(choice),
   );
 }
 
 export function isProviderCliLoginChoiceStartable(choice: ProviderAuthChoiceMetadata): boolean {
+  // A login command only saves a connection, so a free start there would leave the old model active.
   return (
-    isProviderLoginChoiceStartable(choice) ||
-    (isEligible(choice) && choice.methodId === "api-key" && choice.appGuidedSecret === true)
+    !choice.onboardingFree &&
+    (isProviderLoginChoiceStartable(choice) ||
+      (isEligible(choice) && choice.methodId === "api-key" && choice.appGuidedSecret === true))
+  );
+}
+
+export function createSetupOnlyLoginError(choice: ProviderAuthChoiceMetadata): Error {
+  return new Error(
+    `${choice.choiceLabel} can only be started from setup, which also selects the free model. Run ${formatCliCommand(`openclaw onboard --auth-choice ${choice.choiceId}`)}.`,
   );
 }
 
@@ -226,6 +238,7 @@ function listProviderLoginOptions(
           docsUrl: choice.docsUrl,
           kind,
           featured: choice.onboardingFeatured === true,
+          ...(choice.onboardingFree ? { free: true as const } : {}),
           ...(choice.credentialOnly !== true ? { requiresSetup: true as const } : {}),
         },
       ];
@@ -279,6 +292,8 @@ export type ModelProviderCapability = {
   groupId?: string;
   featured?: true;
   loginOptions?: ProviderLoginOption[];
+  /** Setup only: clients explain its limits first and check a reply. Sign-in lists leave it out. */
+  freeStart?: ProviderLoginOption;
 };
 
 export function resolveModelProviderCapabilities(
@@ -317,7 +332,9 @@ export function resolveModelProviderCapabilities(
     }
     const current = capabilities.get(provider);
     const apiKeySupported = choice.methodId === "api-key";
-    const options = loginOptions.get(provider) ?? [];
+    const declared = loginOptions.get(provider) ?? [];
+    const freeStart = declared.find((option) => option.free);
+    const options = declared.filter((option) => !option.free);
     const hasKeyChoices = options.some(
       (option) => option.kind === "secret" && option.requiresSetup,
     );
@@ -348,6 +365,7 @@ export function resolveModelProviderCapabilities(
       ...(groupId ? { groupId } : {}),
       ...(current?.featured || choice.onboardingFeatured === true ? { featured: true } : {}),
       ...(providerLoginOptions.length > 0 ? { loginOptions: providerLoginOptions } : {}),
+      ...(freeStart ? { freeStart } : {}),
     });
   }
   return {
@@ -434,7 +452,10 @@ export function resolveProviderChannelLoginChoice(
   },
   purpose?: "handoff" | "model-setup",
 ): ProviderChannelLoginResolution {
-  const metadata = resolveManifestDeclaredProviderAuthChoices(params).filter(isEligible);
+  // A free start selects the first model during setup; chat login only saves a connection.
+  const metadata = resolveManifestDeclaredProviderAuthChoices(params).filter(
+    (choice) => isEligible(choice) && !choice.onboardingFree,
+  );
   const raw = input?.trim() ?? "";
   const normalized = normalizeInput(input);
   const family = (choice: ProviderAuthChoiceMetadata): ProviderOAuthLoginGroup => ({
