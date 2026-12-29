@@ -103,7 +103,7 @@ test("fresh setup waits for the first chat and saves the chosen name from the wo
           const execute = tool.execute;
           tool.execute = async (...args) => {
             const result = await execute(...args);
-            await fs.writeFile(file, "- Name: Pip\n- Vibe: Friendly\n");
+            await fs.writeFile(file, "- Name: Pip Fox\n- Vibe: Friendly\n");
             return result;
           };
         }
@@ -138,7 +138,7 @@ test("fresh setup waits for the first chat and saves the chosen name from the wo
                   "*** Delete File: IDENTITY.md",
                   "*** Add File: IDENTITY.md",
                   "+# Identity",
-                  "+- Name: Pip",
+                  "+- Name: Pip  Fox",
                   "+- Vibe: Friendly",
                   "*** End Patch",
                 ].join("\n"),
@@ -163,7 +163,7 @@ test("fresh setup waits for the first chat and saves the chosen name from the wo
         payload: { status: "ok" },
       });
       const saved = await fs.readFile(file, "utf8");
-      expect(saved).toContain(superseded ? "# Identity\n- Name: Pip" : `- Name: ${name}`);
+      expect(saved).toContain(superseded ? "# Identity\n- Name: Pip  Fox" : `- Name: ${name}`);
       expect(saved).toContain("- Vibe: Friendly");
       expect.soft(receipt).toContainEqual({
         type: "text",

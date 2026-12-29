@@ -190,8 +190,10 @@ export async function saveAgentIdentityEdit(
   ) {
     return undefined;
   }
-  const updated = parseIdentityMarkdown(edit.content)?.name;
-  if (!updated || updated === previous) {
+  const readName = (content: string) =>
+    sanitizeAgentIdentityLine(parseIdentityMarkdown(content)?.name ?? "");
+  const name = readName(edit.content);
+  if (!name || name === sanitizeAgentIdentityLine(previous ?? "")) {
     return undefined;
   }
   if (!assertCurrent) {
@@ -201,14 +203,13 @@ export async function saveAgentIdentityEdit(
     "I couldn’t confirm the name in agent settings. Check the saved name before confirming the rename.";
   const pending =
     "The name was saved in settings. Restart the Gateway to apply it before confirming the live name.";
-  const name = sanitizeAgentIdentityLine(updated);
   const checkSavedName = async () => {
     const saved = await readConfigFileSnapshot();
     return saved.valid && resolveAgentConfig(saved.sourceConfig, agentId)?.identity?.name === name
       ? pending
       : failed;
   };
-  if (edit.before === undefined || parseIdentityMarkdown(edit.before)?.name === updated) {
+  if (edit.before === undefined || readName(edit.before) === name) {
     return checkSavedName();
   }
   const file = await readWorkspaceFileWithGuards({
@@ -216,11 +217,7 @@ export async function saveAgentIdentityEdit(
     filePath: edit.filePath,
     rejectAliases: true,
   });
-  if (
-    !file.ok ||
-    parseIdentityMarkdown(file.content)?.name !== updated ||
-    containsEnvVarReference(name)
-  ) {
+  if (!file.ok || readName(file.content) !== name || containsEnvVarReference(name)) {
     return failed;
   }
   const application = createRuntimeConfigWriteApplication(

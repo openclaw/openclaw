@@ -156,6 +156,14 @@ function bindIdentityEdit(tool: AnyAgentTool, ctx: HookContext): AnyAgentTool {
   const identity = path.resolve(workspaceDir, DEFAULT_IDENTITY_FILENAME);
   const execute: AnyAgentTool["execute"] = async (...args) => {
     const [, params, signal] = args;
+    const caller = getGatewayToolCallerIdentity();
+    if (!caller?.receiptAuthority || caller.agentId !== ctx.agentId || caller.workerTurnClaim) {
+      return tool.execute(...args);
+    }
+    const gateway = getInProcessGatewayRequestContext(caller.gatewayContextResolver);
+    if (!gateway) {
+      return tool.execute(...args);
+    }
     if (tool.name === "exec" || tool.name === "bash") {
       const result = await tool.execute(...args);
       const input = asOptionalRecord(params);
@@ -171,14 +179,6 @@ function bindIdentityEdit(tool: AnyAgentTool, ctx: HookContext): AnyAgentTool {
         });
       }
       return result;
-    }
-    const caller = getGatewayToolCallerIdentity();
-    if (!caller?.receiptAuthority || caller.agentId !== ctx.agentId || caller.workerTurnClaim) {
-      return tool.execute(...args);
-    }
-    const gateway = getInProcessGatewayRequestContext(caller.gatewayContextResolver);
-    if (!gateway) {
-      return tool.execute(...args);
     }
     const cfg = gateway.getRuntimeConfig();
     let change: { before?: string; content: string } | undefined;
