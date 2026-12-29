@@ -37,7 +37,11 @@ import { resolveCommandReplyExpectation, resolveReplyCompletion } from "../reply
 import type { AgentRunSessionTarget } from "../run-session-target.types.js";
 import { isAgentRunRestartAbortReason } from "../run-termination.js";
 import { createChannelQuestionPromptDelivery } from "../tools/channel-question-prompt-delivery.js";
-import { withoutGatewayToolCallerIdentity } from "../tools/gateway-caller-context.js";
+import {
+  createAdmittedGatewayToolCallerIdentity,
+  withGatewayToolCallerIdentity,
+  withoutGatewayToolCallerIdentity,
+} from "../tools/gateway-caller-context.js";
 import type { QuestionPromptDelivery } from "../tools/question-prompt-send.js";
 import type { PreparedAgentCommandExecution } from "./prepare.js";
 import {
@@ -200,13 +204,15 @@ export async function runAcpAgentCommand(params: {
       }
     };
     const spawnThreadQuestion =
-      params.opts.acpTurnSource === "manual_spawn" && params.opts.deliver === true
-        ? await resolveSpawnThreadQuestionDelivery({
-            cfg: params.cfg,
-            opts: params.opts,
-            sessionKey: params.sessionKey,
-          })
-        : undefined;
+      params.opts.acpTurnSource !== "manual_spawn" || params.opts.deliver !== true
+        ? undefined
+        : resolveAcpDispatchPolicyError(params.cfg)
+          ? { channelAnswerScope: NO_ACP_CHANNEL_ANSWER_SCOPE }
+          : await resolveSpawnThreadQuestionDelivery({
+              cfg: params.cfg,
+              opts: params.opts,
+              sessionKey: params.sessionKey,
+            });
     const askInChildTurn = createLazyAcpElicitationHandler({
       sourceSessionKey: params.opts.inputProvenance?.sourceSessionKey ?? params.sessionKey,
       targetSessionKey: params.sessionKey,
@@ -230,20 +236,37 @@ export async function runAcpAgentCommand(params: {
       },
       isActive: isTurnActive,
     });
+    const turnSource = {
+      channel: params.opts.runContext?.messageChannel ?? params.opts.messageChannel,
+      to: params.opts.runContext?.currentChannelId ?? params.opts.to,
+      accountId: params.opts.runContext?.accountId ?? params.opts.accountId,
+      threadId: params.opts.runContext?.currentThreadTs ?? params.opts.threadId,
+    };
+    const questionCaller = createAdmittedGatewayToolCallerIdentity({
+      admittedRunContext,
+      receiptAuthority: () => {
+        if (!isTurnActive()) {
+          throw new Error("The agent run ended. Start a new turn to retry.");
+        }
+      },
+      agentId: params.sessionAgentId,
+      sessionKey: params.sessionKey,
+      turnSourceChannel: turnSource.channel,
+      turnSourceTo: turnSource.to,
+      turnSourceAccountId: turnSource.accountId,
+      turnSourceThreadId: turnSource.threadId,
+    });
     const onElicitation: typeof askInChildTurn = (request, context) =>
       withAgentQuestionAnswerAuthority(undefined, () =>
-        withoutGatewayToolCallerIdentity(() => askInChildTurn(request, context)),
+        questionCaller
+          ? withGatewayToolCallerIdentity(questionCaller, () => askInChildTurn(request, context))
+          : withoutGatewayToolCallerIdentity(() => askInChildTurn(request, context)),
       );
     const approvals = createAcpTurnApprovals({
       admittedRunContext,
       agentId: params.sessionAgentId,
       sessionKey: params.sessionKey,
-      turnSource: {
-        channel: params.opts.runContext?.messageChannel ?? params.opts.messageChannel,
-        to: params.opts.runContext?.currentChannelId ?? params.opts.to,
-        accountId: params.opts.runContext?.accountId ?? params.opts.accountId,
-        threadId: params.opts.runContext?.currentThreadTs ?? params.opts.threadId,
-      },
+      turnSource,
       isActive: isTurnActive,
     });
     const runContext = params.opts.runContext;

@@ -75,6 +75,10 @@ import {
 } from "./run-termination.js";
 import { sessionManagerReleaseTranscript } from "./sessions/session-manager-core.js";
 import { rejectOnNextAbort } from "./test-helpers/abort-signal.js";
+import {
+  getGatewayToolCallerIdentity,
+  withGatewayToolCallerIdentity,
+} from "./tools/gateway-caller-context.js";
 
 const state = vi.hoisted(() => ({
   defaultRuntimeConfig: {
@@ -3821,130 +3825,160 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       },
     },
     { name: "without letting thread replies answer it for an unknown requester" },
-  ])("asks a thread-spawned ACP child's first-turn question $name", async ({ requesterOrigin }) => {
-    setupAcpSession();
-    const childSessionKey = "agent:codex:acp:child";
-    state.resolvedSessionKeyMock = childSessionKey;
-    vi.mocked(listSessionBindingsBySessionAsync).mockResolvedValueOnce([
-      {
-        bindingId: "binding-1",
-        targetSessionKey: childSessionKey,
-        targetKind: "session",
-        status: "active",
-        boundAt: 1,
-        conversation: {
-          channel: "discord",
-          accountId: "default",
-          conversationId: "thread-1",
-          parentConversationId: "parent-1",
-        },
-      },
-    ]);
-    vi.mocked(sendDurableMessageBatchCore).mockResolvedValueOnce({
-      status: "sent",
-      results: [],
-      receipt: { platformMessageIds: [], parts: [], sentAt: 1 },
-    });
-    let answerQuestion: ((value: unknown) => void) | undefined;
-    let questionRequest: { id: string; questions: Array<{ questionId: string }> } | undefined;
-    state.gatewayCallMock.mockImplementation(
-      async (method: string, _opts: unknown, rawParams: unknown) => {
-        const params = rawParams as { id: string; questions: Array<{ questionId: string }> };
-        if (method === "question.request") {
-          questionRequest = params;
-          return { id: params.id };
-        }
-        if (method === "question.waitAnswer") {
-          return await new Promise((resolve) => {
-            answerQuestion = resolve;
-          });
-        }
-        if (method === "question.resolve") {
-          return { status: "cancelled" };
-        }
-        throw new Error(`unexpected Gateway question method: ${method}`);
-      },
-    );
-    state.acpRunTurnMock.mockImplementationOnce(async (rawTurn: unknown) => {
-      const turn = rawTurn as {
-        onElicitation: (
-          request: Record<string, unknown>,
-          context: { requestId: string; signal: AbortSignal },
-        ) => Promise<{ action: string; content?: Record<string, unknown> }>;
-        onEvent?: (event: unknown) => void;
-      };
-      const endedSpawningRun = {
+    {
+      name: "without inviting thread replies while ACP dispatch is paused",
+      requesterOrigin: {
         sessionKey: "agent:main:parent",
-        assertActive: () => {
-          throw new Error("The agent run ended. Start a new turn to retry.");
-        },
-        assertCaller: () => {},
-      };
-      const response = withAgentQuestionAnswerAuthority(endedSpawningRun, () =>
-        turn.onElicitation(
-          {
-            mode: "form",
-            sessionId: "acp-session",
-            message: "Choose a flavor",
-            requestedSchema: {
-              type: "object",
-              properties: { flavor: { type: "string", enum: ["Vanilla", "Chocolate"] } },
-              required: ["flavor"],
-            },
-          },
-          { requestId: "elicitation-1", signal: new AbortController().signal },
-        ),
-      );
-      await vi.waitFor(() => expect(questionRequest).toBeDefined());
-      const requesterReply = capturePendingChannelQuestion(
-        childSessionKey,
-        JSON.stringify(["discord", "default", "thread-1", "thread-1", "user-1"]),
-      );
-      if (requesterOrigin) {
-        await vi.waitFor(() => expect(sendDurableMessageBatchCore).toHaveBeenCalled());
-        const sent = vi.mocked(sendDurableMessageBatchCore).mock.calls.at(-1)![0];
-        expect(sent).toMatchObject({
-          channel: "discord",
-          to: "channel:thread-1",
-          threadId: "thread-1",
-        });
-        expect(sent.payloads[0]?.text).toContain("Vanilla");
-        expect(requesterReply).toBeTypeOf("function");
-      } else {
-        expect(sendDurableMessageBatchCore).not.toHaveBeenCalled();
-        expect(requesterReply).toBeUndefined();
-        await expect(
-          claimPendingAgentQuestionAnswer({ sessionKey: childSessionKey, text: "Vanilla" }),
-        ).resolves.toBe(false);
-      }
-      const questionId = expectDefined(questionRequest?.questions[0]?.questionId, "question id");
-      answerQuestion?.({ status: "answered", answers: { answers: { [questionId]: ["Vanilla"] } } });
-      await expect(response).resolves.toEqual({ action: "accept", content: { flavor: "Vanilla" } });
-      turn.onEvent?.({ type: "text_delta", stream: "output", text: "FLAVOR:Vanilla" });
-      turn.onEvent?.({ type: "done", stopReason: "end_turn" });
-    });
-
-    await agentCommand({
-      message: "bootstrap ACP child",
-      sessionKey: childSessionKey,
-      acpTurnSource: "manual_spawn",
-      deliver: true,
-      channel: "discord",
-      to: "channel:thread-1",
-      accountId: "default",
-      threadId: "thread-1",
-      requesterOrigin,
-      inputProvenance: {
-        kind: "inter_session",
-        sourceSessionKey: "agent:main:parent",
-        sourceTool: "sessions_spawn",
+        messageProvider: "discord",
+        accountId: "default",
+        senderId: "user-1",
       },
-    });
+      dispatchPaused: true,
+    },
+  ])(
+    "asks a thread-spawned ACP child's first-turn question $name",
+    async ({ requesterOrigin, dispatchPaused }) => {
+      setupAcpSession();
+      if (dispatchPaused) {
+        state.resolveAcpDispatchPolicyErrorMock.mockReturnValue(
+          new Error("ACP dispatch is paused."),
+        );
+      }
+      const childSessionKey = "agent:codex:acp:child";
+      state.resolvedSessionKeyMock = childSessionKey;
+      vi.mocked(listSessionBindingsBySessionAsync).mockResolvedValueOnce([
+        {
+          bindingId: "binding-1",
+          targetSessionKey: childSessionKey,
+          targetKind: "session",
+          status: "active",
+          boundAt: 1,
+          conversation: {
+            channel: "discord",
+            accountId: "default",
+            conversationId: "thread-1",
+            parentConversationId: "parent-1",
+          },
+        },
+      ]);
+      vi.mocked(sendDurableMessageBatchCore).mockResolvedValueOnce({
+        status: "sent",
+        results: [],
+        receipt: { platformMessageIds: [], parts: [], sentAt: 1 },
+      });
+      let answerQuestion: ((value: unknown) => void) | undefined;
+      let questionRequest: { id: string; questions: Array<{ questionId: string }> } | undefined;
+      let questionCallerSessionKey: string | undefined;
+      state.gatewayCallMock.mockImplementation(
+        async (method: string, _opts: unknown, rawParams: unknown) => {
+          const params = rawParams as { id: string; questions: Array<{ questionId: string }> };
+          if (method === "question.request") {
+            questionRequest = params;
+            questionCallerSessionKey = getGatewayToolCallerIdentity()?.sessionKey;
+            return { id: params.id };
+          }
+          if (method === "question.waitAnswer") {
+            return await new Promise((resolve) => {
+              answerQuestion = resolve;
+            });
+          }
+          if (method === "question.resolve") {
+            return { status: "cancelled" };
+          }
+          throw new Error(`unexpected Gateway question method: ${method}`);
+        },
+      );
+      state.acpRunTurnMock.mockImplementationOnce(async (rawTurn: unknown) => {
+        const turn = rawTurn as {
+          onElicitation: (
+            request: Record<string, unknown>,
+            context: { requestId: string; signal: AbortSignal },
+          ) => Promise<{ action: string; content?: Record<string, unknown> }>;
+          onEvent?: (event: unknown) => void;
+        };
+        const endedSpawningRun = {
+          sessionKey: "agent:main:parent",
+          assertActive: () => {
+            throw new Error("The agent run ended. Start a new turn to retry.");
+          },
+          assertCaller: () => {},
+        };
+        const spawningToolCall = { agentId: "main", sessionKey: "agent:main:parent" };
+        const response = withAgentQuestionAnswerAuthority(endedSpawningRun, () =>
+          withGatewayToolCallerIdentity(spawningToolCall, () =>
+            turn.onElicitation(
+              {
+                mode: "form",
+                sessionId: "acp-session",
+                message: "Choose a flavor",
+                requestedSchema: {
+                  type: "object",
+                  properties: { flavor: { type: "string", enum: ["Vanilla", "Chocolate"] } },
+                  required: ["flavor"],
+                },
+              },
+              { requestId: "elicitation-1", signal: new AbortController().signal },
+            ),
+          ),
+        );
+        await vi.waitFor(() => expect(questionRequest).toBeDefined());
+        expect(questionCallerSessionKey).toBe(childSessionKey);
+        const requesterReply = capturePendingChannelQuestion(
+          childSessionKey,
+          JSON.stringify(["discord", "default", "thread-1", "thread-1", "user-1"]),
+        );
+        if (requesterOrigin && !dispatchPaused) {
+          await vi.waitFor(() => expect(sendDurableMessageBatchCore).toHaveBeenCalled());
+          const sent = vi.mocked(sendDurableMessageBatchCore).mock.calls.at(-1)![0];
+          expect(sent).toMatchObject({
+            channel: "discord",
+            to: "channel:thread-1",
+            threadId: "thread-1",
+          });
+          expect(sent.payloads[0]?.text).toContain("Vanilla");
+          expect(requesterReply).toBeTypeOf("function");
+        } else {
+          expect(sendDurableMessageBatchCore).not.toHaveBeenCalled();
+          expect(requesterReply).toBeUndefined();
+          await expect(
+            claimPendingAgentQuestionAnswer({ sessionKey: childSessionKey, text: "Vanilla" }),
+          ).resolves.toBe(false);
+        }
+        const questionId = expectDefined(questionRequest?.questions[0]?.questionId, "question id");
+        answerQuestion?.({
+          status: "answered",
+          answers: { answers: { [questionId]: ["Vanilla"] } },
+        });
+        await expect(response).resolves.toEqual({
+          action: "accept",
+          content: { flavor: "Vanilla" },
+        });
+        turn.onEvent?.({ type: "text_delta", stream: "output", text: "FLAVOR:Vanilla" });
+        turn.onEvent?.({ type: "done", stopReason: "end_turn" });
+      });
 
-    expect(state.buildAcpResultMock).toHaveBeenCalledWith(
-      expect.objectContaining({ payloadText: "FLAVOR:Vanilla" }),
-    );
-  });
+      await agentCommand({
+        message: "bootstrap ACP child",
+        sessionKey: childSessionKey,
+        acpTurnSource: "manual_spawn",
+        deliver: true,
+        channel: "discord",
+        to: "channel:thread-1",
+        accountId: "default",
+        threadId: "thread-1",
+        requesterOrigin,
+        inputProvenance: {
+          kind: "inter_session",
+          sourceSessionKey: "agent:main:parent",
+          sourceTool: "sessions_spawn",
+        },
+      });
+
+      expect(state.buildAcpResultMock).toHaveBeenCalledWith(
+        expect.objectContaining({ payloadText: "FLAVOR:Vanilla" }),
+      );
+    },
+  );
 
   it("keeps ordinary ACP turns blocked when ACP dispatch is disabled", async () => {
     setupAcpSession();
