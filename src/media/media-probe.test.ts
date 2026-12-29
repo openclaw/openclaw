@@ -90,6 +90,22 @@ describe("probeMediaFile", () => {
   });
 
   it.each([
+    ["SOS at end", "ffda", { width: 296, height: 640 }],
+    ["SOS with 2 trailing bytes", "ffda000c", { width: 296, height: 640 }],
+    ["fill 0xFF before SOS at end", "ffffda", { width: 296, height: 640 }],
+    ["EOI at end", "ffd9", { width: 296, height: 640 }],
+    ["truncated segment header", "ffe100", {}],
+  ] as const)("reads JPEG dimensions cleanly for %s", async (label, tailHex, expected) => {
+    const file = path.join(testDir, `${label.replaceAll(" ", "-")}.jpg`);
+    await fs.writeFile(
+      file,
+      Buffer.from(`ffd8ffc00011080280012803011100021100031100${tailHex}`, "hex"),
+    );
+    await expect(probeMediaFile(file, "image")).resolves.toEqual(expected);
+    expect(runFfprobe).not.toHaveBeenCalled();
+  });
+
+  it.each([
     ["video/webm", "audio/webm"],
     ["video/mp4", "audio/mp4"],
   ] as const)(
