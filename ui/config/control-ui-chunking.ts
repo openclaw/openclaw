@@ -262,6 +262,8 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "src/infra/prototype-keys.ts":
     case "ui/src/lib/config/mcp-servers.ts":
     case "ui/src/pages/chat/composer-capability-catalog.ts":
+    case "ui/src/lib/config/config-mutation-runner.ts":
+    case "ui/src/lib/plugins/index.ts":
       return "route-controls-runtime";
     case "ui/src/components/solid/hub-page-header.tsx":
     case "ui/src/components/solid/settings-workspace.tsx":
@@ -560,8 +562,6 @@ export function createControlUiCodeSplitting(options: { includeBootGroups?: bool
                 modules.add("node_modules/@solidjs/signals/dist/prod/deferred.js");
                 modules.add("ui/src/lib/reactive/callback-owner.ts");
                 modules.add("ui/src/lib/reactive/visible-poll.ts");
-                modules.add("ui/src/lib/config/config-mutation-runner.ts");
-                modules.add("ui/src/lib/plugins/index.ts");
                 modules.add("ui/src/lib/scroll-behavior.ts");
                 modules.add("ui/src/lib/clipboard.ts");
                 modules.add("ui/src/components/copy-button-state.ts");
