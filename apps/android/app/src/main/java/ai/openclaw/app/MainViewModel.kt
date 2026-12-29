@@ -53,7 +53,6 @@ import ai.openclaw.app.ui.chat.CHAT_COMPOSER_MAX_ATTACHMENTS
 import ai.openclaw.app.ui.chat.ChatComposerSendStartResult
 import ai.openclaw.app.ui.chat.ChatComposerStateStore
 import ai.openclaw.app.ui.chat.PendingAttachment
-import ai.openclaw.app.ui.chat.chatComposerOwnerFromCheckpointValues
 import ai.openclaw.app.ui.chat.chatComposerTextDraftsFromSnapshot
 import ai.openclaw.app.ui.chat.matchesSession
 import ai.openclaw.app.ui.chat.shouldMigrateComposerDraft
@@ -291,7 +290,7 @@ internal class CronEditorDraftMemory {
 class MainViewModel internal constructor(
   app: Application,
   private val prefs: SecurePrefs,
-  private val savedStateHandle: SavedStateHandle,
+  savedStateHandle: SavedStateHandle,
   private val resolveShareMimeType: (Uri) -> String? = app.contentResolver::getType,
   shareLaunchCapacity: Int = MAX_PENDING_CHAT_SHARES,
 ) : AndroidViewModel(app) {
@@ -382,7 +381,9 @@ class MainViewModel internal constructor(
   private val assistantAutoSendLock = Any()
 
   init {
-    restoredInitialShare?.let(::chatComposerOwnerFromCheckpointValues)?.let(::trackInitialShareText)
+    chatComposerState.textDrafts.restoreInitialShareText(restoredInitialShare) { checkpoint ->
+      savedStateHandle[INITIAL_SHARE_CHECKPOINT] = checkpoint
+    }
     viewModelScope.launch {
       runtimeRef.flatMapLatest { it?.voiceWakeChatPending ?: flowOf(false) }.collect { pending ->
         if (pending) openPendingVoiceWakeChat()
@@ -1259,14 +1260,8 @@ class MainViewModel internal constructor(
     owner: ChatComposerOwner,
   ): Boolean {
     if (!chatShareDraftQueue.acknowledgeHead(id, owner)) return false
-    if (id == initialShareDraftId) trackInitialShareText(owner)
+    if (id == initialShareDraftId) chatComposerState.textDrafts.acknowledgeInitialShareText(owner)
     return true
-  }
-
-  private fun trackInitialShareText(owner: ChatComposerOwner) {
-    chatComposerState.textDrafts.trackInitialShareText(owner) { checkpoint ->
-      savedStateHandle[INITIAL_SHARE_CHECKPOINT] = checkpoint
-    }
   }
 
   internal suspend fun withChatShareDraftLease(

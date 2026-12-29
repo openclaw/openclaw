@@ -45,6 +45,7 @@ internal class ChatComposerTextDraftStore(
 ) {
   private val drafts = mutableStateListOf<Pair<ChatComposerOwner, String>>()
   private var initialShareOwner: ChatComposerOwner? = null
+  private var initialShareCommandId: String? = null
   private var saveInitialShare: (ArrayList<String>?) -> Unit = {}
 
   // Only in-flight rewind/fork requests retain a guard.
@@ -67,12 +68,17 @@ internal class ChatComposerTextDraftStore(
 
   fun takeRestoreOwner(guard: ChatDraftTextGuard): ChatComposerOwner? = synchronized(restoreGuards) { restoreGuards.remove(guard)?.takeIf { this[it] == guard.text } }
 
-  fun trackInitialShareText(
-    owner: ChatComposerOwner,
+  fun restoreInitialShareText(
+    checkpoint: List<String>?,
     save: (ArrayList<String>?) -> Unit,
   ) {
-    initialShareOwner = owner
     saveInitialShare = save
+    initialShareCommandId = checkpoint?.singleOrNull()
+    initialShareOwner = checkpoint?.let(::chatComposerOwnerFromCheckpointValues)
+  }
+
+  fun acknowledgeInitialShareText(owner: ChatComposerOwner) {
+    initialShareOwner = owner
     publishSnapshot()
   }
 
@@ -157,6 +163,11 @@ internal class ChatComposerTextDraftStore(
     if (checkpointChars > CHAT_COMPOSER_DRAFT_SNAPSHOT_MAX_CHARS) return false
     pendingSends[commandId] = pending
     if (draftText(owner) == inputSnapshot) {
+      if (initialShareOwner == owner) {
+        initialShareOwner = null
+        initialShareCommandId = commandId
+        saveInitialShare(arrayListOf(commandId))
+      }
       drafts.removeAll { it.first == owner }
     }
     publishSnapshot()
@@ -169,6 +180,10 @@ internal class ChatComposerTextDraftStore(
     admitted: Boolean,
   ): PendingChatComposerSend? {
     val pending = pendingSends.remove(commandId) ?: return null
+    if (initialShareCommandId == commandId) {
+      initialShareCommandId = null
+      if (admitted) saveInitialShare(arrayListOf()) else initialShareOwner = pending.owner
+    }
     val current = draftText(pending.owner)
     if (!admitted) {
       val restored = mergeChatComposerDraftText(pending.inputSnapshot, current)

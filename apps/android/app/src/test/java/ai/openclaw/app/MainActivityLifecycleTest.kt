@@ -62,13 +62,13 @@ class MainActivityLifecycleTest {
     val router = MainActivityPendingIntentRouter()
     val first = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "first")
     val second = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "second")
-    val routed = mutableListOf<Intent>()
+    val routed = mutableListOf<Pair<Intent, Boolean>>()
 
     router.setInitialIntent(first)
-    assertTrue(router.onNewIntent(second, routed::add))
+    assertTrue(router.onNewIntent(second) { error("Routed before activation") })
 
-    assertTrue(router.activate { intent, _ -> routed.add(intent) })
-    assertEquals(listOf(first, second), routed)
+    assertTrue(router.activate { intent, initial -> routed.add(intent to initial) })
+    assertEquals(listOf(first to true, second to false), routed)
   }
 
   @Test
@@ -184,8 +184,11 @@ class MainActivityLifecycleTest {
     val shares = app.chatShareDraftQueue.queued
     viewModel.chatComposerState.textDrafts[expectedOwner] = "Meeting notes for Friday"
     assertTrue(viewModel.acknowledgeChatShareDraft(draft.id, expectedOwner))
-    val edited = MainViewModel(app, prefs, state)
-    edited.chatComposerState.textDrafts[expectedOwner] += "x".repeat(CHAT_COMPOSER_DRAFT_SNAPSHOT_MAX_CHARS)
+    val edited = MainViewModel(app, prefs, state).chatComposerState
+    val send = requireNotNull(edited.beginSend(expectedOwner).request)
+    edited.completeSend(send, accepted = false)
+    assertEquals("Meeting notes for Friday", edited.textDrafts[expectedOwner])
+    edited.textDrafts[expectedOwner] += "x".repeat(CHAT_COMPOSER_DRAFT_SNAPSHOT_MAX_CHARS)
     val retry = MainViewModel(app, prefs, state)
     val retryActivity = launch(retry)
     assertTrue(waitUntil { shares.value.singleOrNull()?.text == "Meeting notes" })
