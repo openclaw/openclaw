@@ -67,6 +67,8 @@ export function shouldValidateMcpHttpSessionAfterError(
     session.transport instanceof OpenClawStreamableHTTPClientTransport &&
     session.transport.sessionId !== undefined &&
     !(error instanceof ProtocolError) &&
+    !(error instanceof InsufficientScopeError) &&
+    !(error instanceof UnauthorizedError) &&
     !isMcpRequestTimeoutError(error) &&
     !(error instanceof SdkHttpError && error.status < 500)
   );

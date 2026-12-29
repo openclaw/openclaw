@@ -752,6 +752,7 @@ export function createOAuthManager() {
     forceRefresh?: boolean;
     validateCredential?: (credential: OAuthCredential) => void;
     assertRefreshAdmission?: () => void;
+    allowRefresh?: boolean;
   }): Promise<ResolvedOAuthAccess | null> {
     params.signal?.throwIfAborted();
     if (!isUserModelAuthProfileId(params.profileId)) {
@@ -821,6 +822,9 @@ export function createOAuthManager() {
       hasUsableOAuthCredential(effectiveCredential)
     ) {
       return await buildValidatedOAuthAccess(effectiveCredential, params);
+    }
+    if (params.allowRefresh === false) {
+      return null;
     }
     const besideStateOwner = await resolveOAuthAccessBesideStateOwner(effectiveCredential, params);
     if (besideStateOwner) {

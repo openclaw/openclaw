@@ -99,10 +99,14 @@ type ResolveMcpOAuthAccessTokenParams = {
   authorizationChallenge?: boolean;
   interactiveAuthorizationRequired?: boolean;
   signal?: AbortSignal;
+  readOnly?: boolean;
 };
 
 export function resolveMcpOAuthAccessToken(
   params: ResolveMcpOAuthAccessTokenParams & { allowMissingToken: true },
+): Promise<string | undefined>;
+export function resolveMcpOAuthAccessToken(
+  params: ResolveMcpOAuthAccessTokenParams & { readOnly: true },
 ): Promise<string | undefined>;
 export function resolveMcpOAuthAccessToken(
   params: ResolveMcpOAuthAccessTokenParams,
@@ -123,6 +127,9 @@ export async function resolveMcpOAuthAccessToken(
     ) {
       return store.tokens?.access_token;
     }
+  }
+  if (params.readOnly === true) {
+    return undefined;
   }
   const waiting = new AbortController();
   const detached = new AbortController();

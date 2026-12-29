@@ -1062,10 +1062,7 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
           isCurrent: () => authCurrent,
           dispose: disposeAuth,
         }));
-        return new Response("Unauthorized", {
-          status: 401,
-          headers: { "www-authenticate": 'Bearer error="invalid_token"' },
-        });
+        throw authError;
       },
     });
     const clients: Client[] = [];
@@ -1078,16 +1075,7 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
           );
           const client = new Client({ name: "test", version: "1" });
           clients.push(client);
-          return runInDetachedMcpStartupContext(async () => {
-            try {
-              await client.connect(transport);
-            } catch (error) {
-              if (rejectInitialized) {
-                throw authError;
-              }
-              throw error;
-            }
-          });
+          return runInDetachedMcpStartupContext(() => client.connect(transport));
         }),
       );
 

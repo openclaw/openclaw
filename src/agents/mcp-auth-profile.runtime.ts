@@ -2,13 +2,24 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveApiKeyForProfile } from "./auth-profiles/oauth.js";
 import { loadAuthProfileStoreForRuntimeAsync } from "./auth-profiles/store-runtime.js";
 
-export async function resolveMcpAuthProfileBearerToken(params: {
+type ResolveMcpAuthProfileBearerTokenParams = {
   serverName: string;
   profileId: string;
   cfg?: OpenClawConfig;
   agentDir?: string;
   signal?: AbortSignal;
-}): Promise<string> {
+  readOnly?: boolean;
+};
+
+export function resolveMcpAuthProfileBearerToken(
+  params: ResolveMcpAuthProfileBearerTokenParams & { readOnly: true },
+): Promise<string | undefined>;
+export function resolveMcpAuthProfileBearerToken(
+  params: ResolveMcpAuthProfileBearerTokenParams,
+): Promise<string>;
+export async function resolveMcpAuthProfileBearerToken(
+  params: ResolveMcpAuthProfileBearerTokenParams,
+): Promise<string | undefined> {
   const store = await loadAuthProfileStoreForRuntimeAsync(params.agentDir, {
     config: params.cfg,
     externalCliProfileIds: [params.profileId],
@@ -17,11 +28,17 @@ export async function resolveMcpAuthProfileBearerToken(params: {
   });
   const credential = store.profiles[params.profileId];
   if (!credential) {
+    if (params.readOnly) {
+      return undefined;
+    }
     throw new Error(
       `MCP server "${params.serverName}" references auth profile "${params.profileId}", but that profile was not found.`,
     );
   }
   if (credential.type !== "oauth") {
+    if (params.readOnly) {
+      return undefined;
+    }
     throw new Error(
       `MCP server "${params.serverName}" references auth profile "${params.profileId}", but ${credential.type} profiles are not refreshable. Use a refresh-capable OAuth profile.`,
     );
@@ -32,8 +49,12 @@ export async function resolveMcpAuthProfileBearerToken(params: {
     profileId: params.profileId,
     agentDir: params.agentDir,
     signal: params.signal,
+    ...(params.readOnly ? { allowRefresh: false } : {}),
   });
   if (!resolved || resolved.profileType !== "oauth" || !resolved.apiKey) {
+    if (params.readOnly) {
+      return undefined;
+    }
     throw new Error(
       `MCP server "${params.serverName}" could not resolve refreshable OAuth auth profile "${params.profileId}". Re-authenticate the profile and retry.`,
     );
@@ -44,6 +65,9 @@ export async function resolveMcpAuthProfileBearerToken(params: {
     typeof resolved.credential.access !== "string" ||
     resolved.credential.access.trim().length === 0
   ) {
+    if (params.readOnly) {
+      return undefined;
+    }
     throw new Error(
       `MCP server "${params.serverName}" resolved OAuth auth profile "${params.profileId}", but no raw access token was available for bearer projection.`,
     );

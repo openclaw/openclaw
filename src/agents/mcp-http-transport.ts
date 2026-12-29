@@ -32,6 +32,7 @@ import { parseRetryAfterHeaderSeconds } from "../infra/retry-after.js";
 import { isSecretValueRegisteredForRedaction } from "../logging/secret-redaction-registry.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { monotonicDeadlineAfter } from "../shared/monotonic-time.js";
+import { isSessionMcpReadOnlyProbeUnavailableError } from "./agent-bundle-mcp-request-context.js";
 import {
   captureMcpStartupContext,
   recordMcpInitializeRetryDeadline,
@@ -562,7 +563,11 @@ export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransp
       const fetchResponse = async () =>
         limitMcpHttpResponse(
           await cleanupFetch().catch((error: unknown) => {
-            if (post && !init.signal?.aborted) {
+            if (
+              post &&
+              !init.signal?.aborted &&
+              !isSessionMcpReadOnlyProbeUnavailableError(error)
+            ) {
               this.postRefused = true;
             }
             throw error;

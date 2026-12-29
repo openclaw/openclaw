@@ -6,6 +6,10 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { BundleMcpConfig, BundleMcpServerConfig } from "../plugins/bundle-mcp.types.js";
 import { createLazyRuntimeMethod } from "../shared/lazy-runtime.js";
 import {
+  isSessionMcpReadOnlyProbeContext,
+  SessionMcpReadOnlyProbeUnavailableError,
+} from "./agent-bundle-mcp-request-context.js";
+import {
   buildMcpOAuthAuthorizationFetch,
   withoutMcpAuthorizationHeader,
 } from "./mcp-http-fetch.js";
@@ -30,10 +34,11 @@ export function requiresMcpBearerProjection(rawServer: unknown): boolean {
   return Boolean(resolveMcpAuthProfileId(rawServer) || typeof rawServer.url === "string");
 }
 
-const resolveMcpAuthProfileBearerToken = createLazyRuntimeMethod(
-  () => import("./mcp-auth-profile.runtime.js"),
-  (runtime) => runtime.resolveMcpAuthProfileBearerToken,
-);
+const resolveMcpAuthProfileBearerToken: typeof import("./mcp-auth-profile.runtime.js").resolveMcpAuthProfileBearerToken =
+  createLazyRuntimeMethod(
+    () => import("./mcp-auth-profile.runtime.js"),
+    (runtime) => runtime.resolveMcpAuthProfileBearerToken,
+  );
 
 async function resolveMcpBearerToken(params: {
   serverName: string;
@@ -92,12 +97,26 @@ export function withMcpAuthProfileBearer(
         headers.set(key, value);
       }
     }
-    const token = await resolveMcpAuthProfileBearerToken({
-      serverName: params.serverName,
-      profileId: params.authProfileId,
-      cfg: params.cfg,
-      agentDir: params.agentDir,
-    });
+    const readOnlyProbe = isSessionMcpReadOnlyProbeContext();
+    const token = readOnlyProbe
+      ? await resolveMcpAuthProfileBearerToken({
+          serverName: params.serverName,
+          profileId: params.authProfileId,
+          cfg: params.cfg,
+          agentDir: params.agentDir,
+          signal: init?.signal ?? undefined,
+          readOnly: true,
+        })
+      : await resolveMcpAuthProfileBearerToken({
+          serverName: params.serverName,
+          profileId: params.authProfileId,
+          cfg: params.cfg,
+          agentDir: params.agentDir,
+          signal: init?.signal ?? undefined,
+        });
+    if (token === undefined) {
+      throw new SessionMcpReadOnlyProbeUnavailableError();
+    }
     headers.set("authorization", `Bearer ${token}`);
     return params.fetchFn(url, { ...(init as RequestInit), headers });
   };

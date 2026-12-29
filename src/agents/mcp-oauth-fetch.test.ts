@@ -1,6 +1,9 @@
 import type { FetchLike } from "@modelcontextprotocol/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { runInSessionMcpReadOnlyProbeContext } from "./agent-bundle-mcp-request-context.js";
+import {
+  runInSessionMcpReadOnlyProbeContext,
+  SessionMcpReadOnlyProbeUnavailableError,
+} from "./agent-bundle-mcp-request-context.js";
 import { withMcpOAuthBearer } from "./mcp-oauth-fetch.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
 
@@ -155,6 +158,25 @@ describe("MCP OAuth bearer fetch", () => {
       expect(oauthMocks.resolve.mock.calls[0]?.[0]).not.toHaveProperty("authorizationChallenge");
       expect(oauthMocks.recordAuthorizationRequired).not.toHaveBeenCalled();
     }
+  });
+
+  it("passes readOnly during probe and throws without HTTP or auth recording when token is unavailable", async () => {
+    oauthMocks.resolve.mockResolvedValue(undefined);
+    const fetchFn = vi.fn<FetchLike>(async () => makeResponse());
+
+    await expect(
+      runInSessionMcpReadOnlyProbeContext(() =>
+        wrap(fetchFn)(IDENTITY.serverUrl, { method: "POST" }),
+      ),
+    ).rejects.toBeInstanceOf(SessionMcpReadOnlyProbeUnavailableError);
+
+    expect(oauthMocks.resolve).toHaveBeenCalledOnce();
+    expect(oauthMocks.resolve.mock.calls[0]?.[0]).toMatchObject({ readOnly: true });
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(oauthMocks.recordAuthorizationRequired).not.toHaveBeenCalled();
+
+    await expect(wrap(fetchFn)(IDENTITY.serverUrl)).resolves.toMatchObject({ status: 200 });
+    expect(oauthMocks.resolve.mock.calls[1]?.[0]).not.toHaveProperty("readOnly");
   });
 
   it("resumes OAuth challenge retry and login recording outside read-only probe context", async () => {

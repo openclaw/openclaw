@@ -1,5 +1,8 @@
 import { extractWWWAuthenticateParams, type FetchLike } from "@modelcontextprotocol/client";
-import { isSessionMcpReadOnlyProbeContext } from "./agent-bundle-mcp-request-context.js";
+import {
+  isSessionMcpReadOnlyProbeContext,
+  SessionMcpReadOnlyProbeUnavailableError,
+} from "./agent-bundle-mcp-request-context.js";
 import type { McpOAuthIdentity } from "./mcp-oauth-identity.js";
 import type { McpOAuthConfig } from "./mcp-oauth.js";
 
@@ -46,21 +49,26 @@ export function withMcpOAuthBearer(params: {
 
     const { recordMcpOAuthAuthorizationRequired, resolveMcpOAuthAccessToken } =
       await import("./mcp-oauth.js");
+    const readOnlyProbe = isSessionMcpReadOnlyProbeContext();
     const accessToken = await resolveMcpOAuthAccessToken({
       identity: params.identity,
       config: params.config,
       fetchFn: params.authFetchFn,
       acceptUnknownExpiry: true,
       allowMissingToken: true,
+      ...(readOnlyProbe ? { readOnly: true } : {}),
       signal: request.signal,
     });
+    if (readOnlyProbe && !accessToken) {
+      throw new SessionMcpReadOnlyProbeUnavailableError();
+    }
     const fetchInit = await toFetchInit(request);
     const firstInit = accessToken ? withBearerHeader(fetchInit, accessToken) : fetchInit;
     const response = await params.fetchFn(requestUrl, firstInit);
     const challenge = extractWWWAuthenticateParams(response);
     const insufficientScope = response.status === 403 && challenge.error === "insufficient_scope";
     const shouldRetry = response.status === 401 || insufficientScope;
-    if (!shouldRetry || isSessionMcpReadOnlyProbeContext()) {
+    if (!shouldRetry || readOnlyProbe) {
       return response;
     }
 

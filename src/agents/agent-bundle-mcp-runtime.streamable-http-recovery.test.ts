@@ -1,3 +1,4 @@
+import { InsufficientScopeError, type FetchLike } from "@modelcontextprotocol/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred, nextEventLoopTurn } from "../../test/helpers/promise.js";
 import {
@@ -6,12 +7,51 @@ import {
 } from "../infra/net/fetch-request-authority.js";
 import { runWithSessionMcpRequestSignal } from "./agent-bundle-mcp-request-context.js";
 import { createSessionMcpRuntime } from "./agent-bundle-mcp-runtime.js";
+import { withMcpAuthProfileBearer } from "./mcp-auth-profile.js";
 import { OpenClawStreamableHTTPClientTransport } from "./mcp-http-transport.js";
 import { withMcpOAuthBearer } from "./mcp-oauth-fetch.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
 import * as mcpOAuth from "./mcp-oauth.js";
 
 const { resolveTransport } = vi.hoisted(() => ({ resolveTransport: vi.fn() }));
+
+const authProfileMocks = vi.hoisted(() => {
+  type Manager = ReturnType<typeof import("./auth-profiles/oauth-manager.js").createOAuthManager>;
+  type Params = Parameters<Manager["resolveOAuthAccess"]>[0];
+  type Result = Awaited<ReturnType<Manager["resolveOAuthAccess"]>>;
+  return {
+    credential: undefined as import("./auth-profiles/types.js").OAuthCredential | undefined,
+    resolveOAuthAccess:
+      vi.fn<(params: Params, realResolve: (p: Params) => Promise<Result>) => Promise<Result>>(),
+  };
+});
+
+vi.mock("./auth-profiles/store-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./auth-profiles/store-runtime.js")>()),
+  loadAuthProfileStoreForRuntimeAsync: async () => ({
+    version: 1,
+    profiles: authProfileMocks.credential ? { "openai:default": authProfileMocks.credential } : {},
+  }),
+}));
+
+vi.mock("./auth-profiles/oauth-manager.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./auth-profiles/oauth-manager.js")>();
+  const realManager = actual.createOAuthManager();
+  return {
+    ...actual,
+    createOAuthManager: () => ({
+      resolveOAuthAccess: (
+        params: Parameters<typeof realManager.resolveOAuthAccess>[0],
+      ): ReturnType<typeof realManager.resolveOAuthAccess> =>
+        authProfileMocks.resolveOAuthAccess(params, (next) => realManager.resolveOAuthAccess(next)),
+    }),
+  };
+});
+
+vi.mock("./auth-profiles/oauth-provider-operations.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./auth-profiles/oauth-provider-operations.js")>()),
+  buildOAuthApiKey: async (credential: { access: string }) => credential.access,
+}));
 
 vi.mock("./mcp-transport.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./mcp-transport.js")>()),
@@ -30,6 +70,9 @@ vi.mock("./embedded-agent-mcp.js", async (importOriginal) => ({
 
 afterEach(() => {
   resolveTransport.mockReset();
+  vi.restoreAllMocks();
+  authProfileMocks.credential = undefined;
+  authProfileMocks.resolveOAuthAccess.mockReset();
 });
 
 type JsonRpcBody = {
@@ -48,6 +91,8 @@ function createStreamableFixture(options?: {
   pingMethodNotFound?: boolean;
   toolAnnotations?: Record<string, unknown>;
   requestTimeoutMs?: number;
+  requestInit?: RequestInit;
+  fetchWrapper?: (baseFetch: FetchLike) => FetchLike;
   toolCallSseResume?: {
     primingId: string;
     resultText: string;
@@ -84,6 +129,7 @@ function createStreamableFixture(options?: {
     failNextRequest: false,
     rpcErrorNextToolCall: false,
     toolCallServerError: false,
+    toolCallInsufficientScope: false,
     toolListServerError: false,
     pingServerError: false,
     pingNetworkError: false,
@@ -390,6 +436,14 @@ function createStreamableFixture(options?: {
         if (fixture.toolCallServerError) {
           return new Response("Internal Server Error", { status: 500 });
         }
+        if (fixture.toolCallInsufficientScope) {
+          return new Response("Forbidden", {
+            status: 403,
+            headers: {
+              "www-authenticate": 'Bearer error="insufficient_scope", scope="tools.admin"',
+            },
+          });
+        }
         if (fixture.rpcErrorNextToolCall) {
           fixture.rpcErrorNextToolCall = false;
           return jsonResponse(
@@ -454,7 +508,8 @@ function createStreamableFixture(options?: {
 
   resolveTransport.mockImplementation(() => ({
     transport: new OpenClawStreamableHTTPClientTransport(new URL("http://mcp.invalid/mcp"), {
-      fetch: fixture.fetch,
+      fetch: options?.fetchWrapper ? options.fetchWrapper(fixture.fetch) : fixture.fetch,
+      ...(options?.requestInit ? { requestInit: options.requestInit } : {}),
       reconnectionOptions: options?.toolCallSseResume
         ? {
             initialReconnectionDelay: 20,
@@ -1768,3 +1823,236 @@ it("keeps precheck OAuth challenges read-only for insufficient_scope 403 through
     await runtime.joinCleanup?.();
   }
 });
+
+it("does not mark session suspect after InsufficientScopeError on static bearer tool call", async () => {
+  const fixture = createStreamableFixture({
+    requestInit: { headers: { authorization: "Bearer static-token" } },
+  });
+  const runtime = createSessionMcpRuntime({
+    sessionId: "streamable-insufficient-scope-static-bearer",
+    workspaceDir: "/workspace/streamable-insufficient-scope-static-bearer",
+  });
+  try {
+    await runtime.getCatalog();
+    fixture.toolCallInsufficientScope = true;
+    const scopeError = await runtime
+      .callTool("streamable", "probe", { attempt: "scope-denied" })
+      .then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+    expect(scopeError).toBeInstanceOf(InsufficientScopeError);
+
+    fixture.toolCallInsufficientScope = false;
+    await expect(
+      runtime.callTool("streamable", "probe", { attempt: "after-scope" }),
+    ).resolves.toMatchObject({
+      content: [{ type: "text", text: "sess-1:after-scope" }],
+    });
+    expect(fixture.postPings).toEqual([]);
+    expect(fixture.pings).toEqual([]);
+    expect(fixture.initializeSessionIds).toEqual(["sess-1"]);
+    expect(fixture.toolCalls).toEqual([
+      { sessionId: "sess-1", attempt: "scope-denied" },
+      { sessionId: "sess-1", attempt: "after-scope" },
+    ]);
+  } finally {
+    await runtime.dispose();
+    await runtime.joinCleanup?.();
+  }
+});
+
+it.each(["native-oauth", "auth-profile"])(
+  "treats probe credential misses as inconclusive and refreshes only outside probe on %s",
+  async (mode) => {
+    let callerAlive = true;
+    let revokeOnNextProbe = false;
+    let refreshRound = 0;
+    const events: string[] = [];
+    const toolCallBearers: Array<string | null> = [];
+
+    let nativeToken: string | undefined = "native-token-1";
+    let profileNeedsRefresh = false;
+    const makeProfileCredential = (access: string, expires: number) => ({
+      type: "oauth" as const,
+      provider: "openai",
+      access,
+      refresh: "refresh-token",
+      expires,
+    });
+    const expireCredentials = () => {
+      if (mode === "native-oauth") {
+        nativeToken = undefined;
+      } else {
+        profileNeedsRefresh = true;
+        authProfileMocks.credential = makeProfileCredential("profile-token-1", Date.now() + 60_000);
+      }
+    };
+
+    const fixture = createStreamableFixture({
+      fetchWrapper: (baseFetch) => {
+        const resourceFetch: FetchLike = async (input, init) => {
+          const rawBody = init?.body;
+          const body =
+            rawBody === undefined || rawBody === null || typeof rawBody === "string"
+              ? (rawBody ?? undefined)
+              : new TextDecoder().decode(rawBody as ArrayBuffer);
+          if (init?.method === "POST" && body) {
+            const message = JSON.parse(body) as { method?: string };
+            if (message.method === "tools/call") {
+              toolCallBearers.push(new Headers(init.headers).get("authorization"));
+            }
+          }
+          return baseFetch(input, body !== undefined ? { ...init, body } : init);
+        };
+        return mode === "native-oauth"
+          ? withMcpOAuthBearer({
+              fetchFn: resourceFetch,
+              authFetchFn: resourceFetch,
+              identity: operatorMcpOAuthIdentity("streamable", "http://mcp.invalid/mcp"),
+            })
+          : withMcpAuthProfileBearer({
+              fetchFn: resourceFetch,
+              serverName: "streamable",
+              resourceUrl: "http://mcp.invalid/mcp",
+              authProfileId: "openai:default",
+              cfg: {},
+            });
+      },
+    });
+
+    if (mode === "native-oauth") {
+      vi.spyOn(mcpOAuth, "resolveMcpOAuthAccessToken").mockImplementation((async (params: {
+        readOnly?: boolean;
+      }) => {
+        if (params.readOnly === true) {
+          events.push("probe-read");
+          if (nativeToken === undefined && revokeOnNextProbe) {
+            callerAlive = false;
+          }
+          return nativeToken;
+        }
+        if (nativeToken === undefined) {
+          refreshRound += 1;
+          nativeToken = `native-token-${refreshRound + 1}`;
+          events.push("refresh");
+        }
+        return nativeToken;
+      }) as typeof mcpOAuth.resolveMcpOAuthAccessToken);
+      vi.spyOn(mcpOAuth, "recordMcpOAuthAuthorizationRequired").mockResolvedValue(true);
+    } else {
+      authProfileMocks.credential = makeProfileCredential("profile-token-1", Date.now() + 600_000);
+      authProfileMocks.resolveOAuthAccess
+        .mockReset()
+        .mockImplementation(async (params, realResolve) => {
+          if (params.allowRefresh === false) {
+            events.push("probe-read");
+            const resolved = await realResolve(params);
+            if (!resolved && revokeOnNextProbe) {
+              callerAlive = false;
+            }
+            return resolved;
+          }
+          if (profileNeedsRefresh) {
+            refreshRound += 1;
+            profileNeedsRefresh = false;
+            const refreshed = makeProfileCredential(
+              `profile-token-${refreshRound + 1}`,
+              Date.now() + 600_000,
+            );
+            authProfileMocks.credential = refreshed;
+            events.push("refresh");
+            return { apiKey: refreshed.access, credential: refreshed };
+          }
+          return realResolve(params);
+        });
+    }
+
+    const runtime = createSessionMcpRuntime({
+      sessionId: `streamable-probe-credential-miss-${mode}`,
+      workspaceDir: `/workspace/streamable-probe-credential-miss-${mode}`,
+    });
+    const authorityError = new Error(`caller view expired during ${mode} probe`);
+    const assertCallerLive = () => {
+      if (!callerAlive) {
+        throw authorityError;
+      }
+    };
+    try {
+      await runtime.getCatalog();
+      fixture.failNextRequest = true;
+      await expect(
+        runtime.callTool("streamable", "probe", { attempt: "seed-blip" }),
+      ).rejects.toThrow("fetch failed");
+      expect(fixture.postPings).toEqual([]);
+
+      expireCredentials();
+      await expect(
+        runtime.callTool("streamable", "probe", { attempt: "after-inconclusive" }),
+      ).resolves.toMatchObject({
+        content: [{ type: "text", text: "sess-1:after-inconclusive" }],
+      });
+      expect(events).toEqual(["probe-read", "refresh"]);
+      expect(fixture.postPings).toEqual([]);
+      expect(fixture.pings).toEqual([]);
+      expect(fixture.toolCalls).toEqual([{ sessionId: "sess-1", attempt: "after-inconclusive" }]);
+      expect(fixture.initializeSessionIds).toEqual(["sess-1"]);
+      expect(fixture.openGetStreams.has("sess-1")).toBe(true);
+      expect(toolCallBearers.at(-1)).toBe(
+        mode === "native-oauth" ? "Bearer native-token-2" : "Bearer profile-token-2",
+      );
+
+      await runtime.callTool("streamable", "probe", { attempt: "after-suspect-cleared" });
+      expect(fixture.postPings).toEqual([]);
+      expect(events).toEqual(["probe-read", "refresh"]);
+
+      fixture.failNextRequest = true;
+      await expect(
+        runtime.callTool("streamable", "probe", { attempt: "seed-blip-2" }),
+      ).rejects.toThrow("fetch failed");
+      expireCredentials();
+      events.length = 0;
+      revokeOnNextProbe = true;
+      const toolPostsBefore = fixture.postToolCalls.length;
+
+      await expect(
+        runtime.callTool(
+          "streamable",
+          "probe",
+          { attempt: "revoked-caller" },
+          {
+            assertCurrent: assertCallerLive,
+          },
+        ),
+      ).rejects.toBe(authorityError);
+
+      expect(events).toEqual(["probe-read"]);
+      expect(fixture.postPings).toEqual([]);
+      expect(fixture.postToolCalls).toHaveLength(toolPostsBefore);
+      expect(fixture.toolCalls).not.toContainEqual(
+        expect.objectContaining({ attempt: "revoked-caller" }),
+      );
+      expect(fixture.initializeSessionIds).toEqual(["sess-1"]);
+      expect(fixture.openGetStreams.has("sess-1")).toBe(true);
+
+      callerAlive = false;
+      await expect(
+        runtime.callTool(
+          "streamable",
+          "probe",
+          { attempt: "already-revoked" },
+          {
+            assertCurrent: assertCallerLive,
+          },
+        ),
+      ).rejects.toBe(authorityError);
+      expect(events).toEqual(["probe-read"]);
+      expect(fixture.postToolCalls).toHaveLength(toolPostsBefore);
+    } finally {
+      revokeOnNextProbe = false;
+      callerAlive = true;
+      await runtime.dispose();
+      await runtime.joinCleanup?.();
+    }
+  },
+);

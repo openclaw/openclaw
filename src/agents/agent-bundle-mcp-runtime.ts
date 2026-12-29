@@ -19,6 +19,7 @@ import type { McpToolCatalog } from "./agent-bundle-mcp-catalog.types.js";
 import {
   getSessionMcpRequestSignal,
   getSessionMcpToolCallAuthority,
+  isSessionMcpReadOnlyProbeUnavailableError,
   runInSessionMcpReadOnlyProbeContext,
   runWithSessionMcpRequestSignal,
   withSessionMcpCallerAuthority,
@@ -957,7 +958,11 @@ function createServerMcpRuntime(
               }
               return;
             }
-            if (isMcpHttpStatusError(error) || isMcpRequestTimeoutError(error)) {
+            if (
+              isSessionMcpReadOnlyProbeUnavailableError(error) ||
+              isMcpHttpStatusError(error) ||
+              isMcpRequestTimeoutError(error)
+            ) {
               return;
             }
             throw error;
