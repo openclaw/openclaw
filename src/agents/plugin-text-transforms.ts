@@ -194,7 +194,7 @@ function replacementWidth(
             span[1],
             output + retained,
             undefined,
-            span[1] <= end && key !== "`" ? end : undefined,
+            span[1] <= end ? end : undefined,
           );
           literalStart = Math.max(start, Math.min(end, span[1]));
         }
@@ -309,15 +309,22 @@ function projectSlices(
   side: 0 | 1,
 ) {
   const slices: AssistantTextSlice[] = [];
+  let matchStart = 0;
   const append = (
     source: AssistantTextSlice,
     end: number,
     completion?: AssistantTextSlice,
     offset?: number,
+    matchOwner?: number,
   ) => {
     const { owner } = source;
+    const requiredFrom = Math.min(source.requiredFrom ?? owner, matchOwner ?? owner);
     let available = source.available;
-    if (completion && (completion.owner > owner || completion.available)) {
+    if (
+      completion &&
+      (matchOwner ?? owner) <= owner &&
+      (completion.owner > owner || completion.available)
+    ) {
       const candidates = new Set([
         ...(available ?? []),
         completion.owner,
@@ -330,13 +337,14 @@ function projectSlices(
     const previous = slices.at(-1);
     if (
       previous?.owner === owner &&
+      previous.requiredFrom === requiredFrom &&
       previous.available === available &&
       previous.offset === undefined &&
       offset === undefined
     ) {
       previous.end = end;
     } else {
-      slices.push({ owner, end, available, offset });
+      slices.push({ owner, end, available, offset, requiredFrom });
     }
   };
   const sliceAt = (position: number) => {
@@ -364,7 +372,12 @@ function projectSlices(
       }
       const source = input[low] ?? input.at(-1);
       if (source) {
-        append(source, output + literalLength);
+        const last = end > start ? end - 1 : Math.max(0, start - 1);
+        const index = sliceAt(last);
+        const anchor = input[index]?.offset;
+        const offset =
+          anchor === undefined ? undefined : anchor + last - (input[index - 1]?.end ?? 0);
+        append(source, output + literalLength, undefined, offset);
       }
       return;
     }
@@ -374,7 +387,13 @@ function projectSlices(
       const left = input[index - 1]?.end ?? 0;
       const offset =
         slice.offset === undefined ? undefined : slice.offset + Math.max(0, start - left);
-      append(slice, output + Math.min(end, slice.end) - start, completion, offset);
+      append(
+        slice,
+        output + Math.min(end, slice.end) - start,
+        completion,
+        offset,
+        completion ? input[sliceAt(matchStart)]?.owner : undefined,
+      );
       if (slice.end >= end) {
         break;
       }
@@ -393,6 +412,7 @@ function projectSlices(
       project(cursor, start, cursor + shift);
     }
     cursor = end;
+    matchStart = start;
     const replacement = substitution
       ? replacementWidth(spans, spans, text, text.length, to, project, start + shift)
       : undefined;

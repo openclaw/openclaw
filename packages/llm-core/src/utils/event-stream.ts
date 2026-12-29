@@ -78,6 +78,7 @@ type TextProjection = { text: string; end: number; arrival?: TextArrival };
 export type AssistantTextSlice = {
   end: number;
   owner: number;
+  requiredFrom?: number;
   available?: number[];
   offset?: number;
 };
@@ -368,22 +369,25 @@ export function getAssistantEventTimes(
     }
     return times;
   }
-  let pendingSnapshotAt: number | undefined;
-  let origin: TextArrival | undefined;
+  const candidates: TextAppend[] = [];
   for (let part: TextAppend | undefined = times.textAppends; part; part = part.previous) {
     if (
-      part.replayGroup !== times.replayGroup ||
-      part.snapshotAt === undefined ||
-      part.unverifiedText
+      part.replayGroup === times.replayGroup &&
+      part.snapshotAt !== undefined &&
+      !part.unverifiedText
     ) {
-      continue;
+      candidates.push(part);
     }
-    if (
-      origin &&
-      ((part.provisional && !origin.provisional) ||
-        (origin.provisional === part.provisional &&
-          part.snapshotAt >= (origin.snapshotAt ?? Infinity)))
-    ) {
+  }
+  const ordered = candidates.toSorted(
+    (a, b) =>
+      Number(Boolean(a.provisional)) - Number(Boolean(b.provisional)) ||
+      (a.snapshotAt ?? Infinity) - (b.snapshotAt ?? Infinity),
+  );
+  let pendingSnapshotAt: number | undefined;
+  let origin: TextArrival | undefined;
+  for (const part of ordered) {
+    if (pendingSnapshotAt !== undefined && part.pendingOutput === "text" && !part.provisional) {
       continue;
     }
     const proof = part.project?.();
@@ -399,6 +403,7 @@ export function getAssistantEventTimes(
       pendingSnapshotAt = Math.min(pendingSnapshotAt ?? verified.snapshotAt, verified.snapshotAt);
     } else {
       origin = verified;
+      break;
     }
   }
   return {
@@ -551,7 +556,7 @@ export function updateAssistantTextPrefix(
     let live: TextAppend | undefined;
     let first: TextAppend | undefined;
     let foundLive = false;
-    for (const [i, { end, owner, available }] of slices.entries()) {
+    for (const [i, { end, owner, available, requiredFrom }] of slices.entries()) {
       const inputIndex = originals.length - 1 - owner;
       const part = originals[inputIndex];
       const start = slices[i - 1]?.end ?? 0;
@@ -559,6 +564,15 @@ export function updateAssistantTextPrefix(
         continue;
       }
       const sourceStart = part.previous?.end ?? times.firstTextLength;
+      const availableBy = (index: number, firstAt: number) => {
+        for (let j = requiredFrom ?? owner; j < index; j++) {
+          const prerequisite = originals[originals.length - 1 - j];
+          if (prerequisite && prerequisite.first > firstAt) {
+            return false;
+          }
+        }
+        return true;
+      };
       const projectThrough = projectPrefix
         ? (candidate: TextAppend): TextProjection => {
             const prior = candidate.project?.();
@@ -586,14 +600,7 @@ export function updateAssistantTextPrefix(
           if (candidate.end <= offset || evidence.first < origin.first) {
             continue;
           }
-          let latest = origin.first;
-          for (let j = 0; j < index; j++) {
-            const intervening = originals[originals.length - 1 - j];
-            if (intervening) {
-              latest = Math.max(latest, intervening.first);
-            }
-          }
-          if (latest > evidence.first) {
+          if (!availableBy(index, evidence.first)) {
             continue;
           }
           return {
@@ -614,9 +621,11 @@ export function updateAssistantTextPrefix(
       const project = projectThrough
         ? () => {
             const projected = projectThrough(part);
-            return projected.end > start
-              ? projected
-              : (complete(start, projected.arrival ?? part) ?? projected);
+            const arrival = projected.arrival ?? part;
+            if (projected.end > start && availableBy(owner, arrival.first)) {
+              return projected;
+            }
+            return complete(start, arrival) ?? { ...projected, end: 0 };
           }
         : undefined;
       let proof = !first || (!foundLive && !part.pendingOutput) ? project?.() : undefined;
