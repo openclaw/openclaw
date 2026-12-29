@@ -264,6 +264,12 @@ function classifyExplicitToolsAllow(
     : "finite";
 }
 
+function unavailableCronToolError(entry: string): Error {
+  return new Error(
+    `Requested automation tool ${JSON.stringify(entry)} cannot be carried from this creator turn. No automation changes were saved. Use a supported tool name and creator runtime, or explicitly remove it from toolsAllow.`,
+  );
+}
+
 function createCronCreatorToolSelector(tools: NormalizedCronCreatorTool[]) {
   const pluginGroups = buildPluginToolGroups({
     tools,
@@ -300,19 +306,28 @@ function explicitFiniteToolsNeedResolution(
   const creatorNames = new Set(
     creatorTools.flatMap((tool) => (tool.aliasName ? [tool.name, tool.aliasName] : [tool.name])),
   );
-  let select: ReturnType<typeof createCronCreatorToolSelector> | undefined;
-  return expandToolGroups(
+  const requested = expandToolGroups(
     toolsAllow.filter((entry): entry is string => typeof entry === "string"),
-  ).some((name) => {
+  );
+  let select: ReturnType<typeof createCronCreatorToolSelector> | undefined;
+  let missingNative: string | undefined;
+  for (const name of requested) {
     if (creatorNames.has(name)) {
-      return false;
+      continue;
     }
     if (!NATIVE_CRON_CREATOR_CAPABILITIES.has(name)) {
       return true;
     }
     select ??= createCronCreatorToolSelector(creatorTools);
-    return select(name).length > 0;
-  });
+    if (select(name).length > 0) {
+      return true;
+    }
+    missingNative ??= name;
+  }
+  if (missingNative !== undefined) {
+    throw unavailableCronToolError(missingNative);
+  }
+  return false;
 }
 
 /** Resolve the requested selection before deciding which creator authority is needed. */
@@ -407,9 +422,7 @@ function capCronJobToolsAllow(params: {
     requestedToolsAllow.flatMap((entry) => {
       const tools = select(entry);
       if (tools.length === 0) {
-        throw new Error(
-          `Requested automation tool ${JSON.stringify(entry)} cannot be carried from this creator turn. No automation changes were saved. Use a supported tool name and creator runtime, or explicitly remove it from toolsAllow.`,
-        );
+        throw unavailableCronToolError(entry);
       }
       return tools;
     }),
