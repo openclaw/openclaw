@@ -1,5 +1,6 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { expect, it } from "vitest";
+import { resolveChatHistoryPageCursors } from "../../gateway/chat-history-page-cursor.js";
 import { ConversationScribeWork } from "../knowledge-conversation-scribe.js";
 import { scheduledKnowledgeScribeBindings } from "../knowledge-scribe-scope.js";
 import {
@@ -548,12 +549,24 @@ it("keeps one message whole when only the model limit is exceeded", async () => 
 
 type HistoryRow = { role: string; timestamp: number; content: string };
 
-function pagedSource(source: HistoryRow[], defaultLimit: number) {
+function pagedSource(source: HistoryRow[], defaultLimit: number, generation = "synthetic") {
   return ({ params }: CallGatewayRequest) => {
     const { offset = 0, limit = defaultLimit } = params as { offset?: number; limit?: number };
     const end = Math.max(0, source.length - offset);
     const start = Math.max(0, end - limit);
     return {
+      ...resolveChatHistoryPageCursors(
+        {
+          source: generation,
+          sessionId: "chat",
+          hasOlder: start > 0,
+          hasNewer: offset > 0,
+          oldestMessageId: String(start),
+          newestMessageId: String(end - 1),
+        },
+        [],
+        [],
+      ),
       messages: source.slice(start, end),
       offset,
       ...(start > 0 ? { nextOffset: source.length - start } : {}),
@@ -569,6 +582,51 @@ function resumedHistory(work: ConversationScribeWork, source: HistoryRow[]) {
     historySkipWindow: (sessionKey) => work.historySkipWindow(sessionKey),
   });
 }
+
+it("bounds restarts for repeated edits without discarding another planned chat", async () => {
+  const busy = "agent:main:editing";
+  const other = "agent:main:stable";
+  const work = ConversationScribeWork.fromPrompt(
+    "agent:main:scribe",
+    "- Conversations: active only, from any time.\n- Each run: learn up to 2 pending conversations.\nUse knowledge_plan_conversations.",
+  )!;
+  const pending = [busy, other];
+  work.observe(
+    "sessions_list",
+    { details: { sessions: pending.map((key) => ({ key, updatedAt: 3 })), hasMore: false } },
+    false,
+  );
+  work.inventory();
+  work.observe(
+    "knowledge_plan_conversations",
+    { details: { pending, covered: [], coveredCount: 0, remaining: 0 } },
+    false,
+  );
+  const read = async (sessionKey: string, generation: string, offset: number) => {
+    const rows = [1, 2].map((timestamp) => ({ role: "user", timestamp, content: generation }));
+    const { tool } = historyFixture(pagedSource(rows, 1, generation), {
+      agentSessionKey: sessionKey,
+      historyAfter: work.historyAfter.bind(work),
+    });
+    const result = await tool.execute("read", {
+      sessionKey,
+      offset,
+      limit: 1,
+      conversationOnly: true,
+    });
+    work.observe("sessions_history", result, false);
+    return result.details;
+  };
+  await read(other, "stable", 0);
+  for (const generation of ["first", "second"]) {
+    await read(busy, generation, 0);
+    expect(await read(busy, "changed", 1)).toMatchObject({ windowReset: true, messages: [] });
+    expect(() => work.publicationWindow(busy, 2, true)).toThrow("No contiguous unread pages");
+  }
+  await read(other, "stable", 1);
+  expect(work.publicationWindow(other, 2)).toBe(3);
+  expect(work.check()).not.toContain(busy);
+});
 
 it.each([0, 4])(
   "advances conversation checkpoint past an oversized message after limit:1 maxChars:64000 retry (batch=%i)",

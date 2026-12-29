@@ -17,9 +17,17 @@ export const learningProgress = new AsyncContext<LearningProgress>(
   Symbol.for("openclaw.learningProgress"),
 );
 
+export type ConversationHistoryPage = { total: number; olderCursor: string };
+
 export const conversationReadActivity = new WeakMap<
   object,
-  { scan: object; activity: number | null; bounded?: boolean }
+  {
+    scan: object;
+    activity: number | null;
+    bounded?: boolean;
+    history?: ConversationHistoryPage;
+    next?: ConversationHistoryPage;
+  }
 >();
 
 export function transferConversationReadActivity(source: unknown, target: unknown) {

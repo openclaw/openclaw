@@ -31,7 +31,10 @@ import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-ke
 import { isAssistantTextContentBlockType } from "../../shared/chat-message-content.js";
 import { truncateUtf16Safe } from "../../utils.js";
 import { resolveSessionAgentId, resolveSessionAgentIds } from "../agent-scope.js";
-import { conversationReadActivity } from "../knowledge-scribe-scope.js";
+import {
+  type ConversationHistoryPage,
+  conversationReadActivity,
+} from "../knowledge-scribe-scope.js";
 import { optionalStringEnum, requesterProfileSchema } from "../schema/typebox.js";
 import { isThinkingLikeBlock } from "../thinking-block.js";
 import {
@@ -194,6 +197,52 @@ type HistoryPage = Pick<ChatHistoryDeltaResult, "messages" | "pendingInputs" | "
     ChatHistoryResponsePage,
     "nextOffset" | "hasMore" | "totalMessages" | "olderCursor" | "newerCursor"
   > & { offset?: number; windowReset?: boolean };
+
+function sameHistorySource(page: HistoryPage, cursor: string) {
+  const expected = decodeChatHistoryPageCursor(cursor);
+  const current = decodeChatHistoryPageCursor(page.newerCursor ?? page.olderCursor);
+  return (
+    !page.windowReset &&
+    expected?.direction === "older" &&
+    current?.source === expected.source &&
+    current.sessionId === expected.sessionId
+  );
+}
+
+async function continueConversationPage(
+  page: HistoryPage,
+  offset: number,
+  history: ConversationHistoryPage | undefined,
+  readOlder: (cursor: string) => Promise<HistoryPage>,
+): Promise<HistoryPage> {
+  const reset = { messages: [], windowReset: true };
+  if (
+    !history ||
+    !sameHistorySource(page, history.olderCursor) ||
+    page.totalMessages === undefined ||
+    page.totalMessages < history.total
+  ) {
+    return reset;
+  }
+  if (page.totalMessages === history.total) {
+    return page;
+  }
+  const anchored = await readOlder(history.olderCursor);
+  if (
+    !sameHistorySource(anchored, history.olderCursor) ||
+    anchored.hasMore ||
+    anchored.olderCursor === history.olderCursor
+  ) {
+    return reset;
+  }
+  return {
+    ...anchored,
+    offset,
+    totalMessages: history.total,
+    hasMore: Boolean(anchored.olderCursor),
+    nextOffset: offset + Math.max(1, anchored.messages.length),
+  };
+}
 
 function sanitizeHistoryMessage(
   message: unknown,
@@ -815,8 +864,29 @@ export function createSessionsHistoryTool(opts?: {
               cursor,
             });
           }
+          const tracked = read && !view && !cursor ? conversationReadActivity.get(read) : undefined;
+          let history = tracked?.history;
           for (;;) {
-            const page = await readPage(pageLimit, cursor);
+            let page = await readPage(pageLimit, cursor);
+            if (tracked && readOffset) {
+              page = await continueConversationPage(page, readOffset, history, (position) =>
+                readPage(pageLimit, position),
+              );
+            }
+            if (tracked && page.windowReset) {
+              return jsonResult({
+                sessionKey: displayKey,
+                messages: [],
+                windowReset: true,
+                offset: 0,
+              });
+            }
+            if (tracked) {
+              tracked.next =
+                page.olderCursor && page.totalMessages !== undefined
+                  ? { olderCursor: page.olderCursor, total: page.totalMessages }
+                  : undefined;
+            }
             windowReset ||= page.windowReset === true;
             if (page.windowReset && readOffset !== undefined) {
               readOffset = page.offset ?? 0;
@@ -884,6 +954,7 @@ export function createSessionsHistoryTool(opts?: {
               skippedCoveredPages < 20
             ) {
               readOffset = page.nextOffset;
+              history = tracked?.next;
               skippedCoveredPages++;
               pageLimit = limit;
               initialVisibleCount = undefined;
@@ -917,11 +988,8 @@ export function createSessionsHistoryTool(opts?: {
               ...(page.newerCursor ? { newerCursor: page.newerCursor } : {}),
             };
             const historyResult = () => {
-              if (read && reachedCheckpoint) {
-                const tracked = conversationReadActivity.get(read);
-                if (tracked) {
-                  tracked.bounded = true;
-                }
+              if (tracked && reachedCheckpoint) {
+                tracked.bounded = true;
               }
               if (
                 payload.contentTruncated &&

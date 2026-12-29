@@ -5,8 +5,10 @@ import {
   replaceSessionEntry,
   resolveSessionTranscriptRuntimeTarget,
 } from "../../config/sessions/session-accessor.js";
+import { rewritePreparedTranscriptMessageAtAnchor } from "../../config/sessions/session-message-rewrite.js";
 import { resolveChatHistoryPageCursors } from "../../gateway/chat-history-page-cursor.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { ConversationScribeWork } from "../knowledge-conversation-scribe.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import { createEmbeddedCallGateway } from "./embedded-gateway-stub.js";
@@ -51,6 +53,111 @@ function expectPageBytes(page: Record<string, unknown>) {
   expect(page.bytes).toBe(Buffer.byteLength(JSON.stringify(page)));
   expect(page.bytes).toBeLessThanOrEqual(80 * 1024);
 }
+
+it.each(["edit", "reset", "append", "busy"])(
+  "keeps Knowledge pages on one transcript during %s",
+  async (change) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const { scope, manager } = await openHistorySession(state.workspaceDir, `history-${change}`);
+      const key = scope.sessionKey;
+      const work = ConversationScribeWork.fromPrompt(
+        "agent:main:scribe",
+        "- Conversations: active only, from any time.\n- Each run: learn up to 8 pending conversations.\nUse knowledge_plan_conversations.",
+      )!;
+      work.observe(
+        "sessions_list",
+        { details: { sessions: [{ key, updatedAt: 5 }], hasMore: false } },
+        false,
+      );
+      work.inventory();
+      work.observe(
+        "knowledge_plan_conversations",
+        {
+          details: {
+            pending: [key],
+            covered: [],
+            remaining: 0,
+            coveredCount: 0,
+            previousCursors: [{ sessionKey: key, through: 1 }],
+          },
+        },
+        false,
+      );
+      const { tool } = historyFixture(createEmbeddedCallGateway(), {
+        agentSessionKey: key,
+        historyAfter: work.historyAfter.bind(work),
+      });
+      const read = async (offset: number, limit = 1) => {
+        const result = await tool.execute("read", {
+          sessionKey: "current",
+          conversationOnly: true,
+          offset,
+          limit,
+        });
+        work.observe("sessions_history", result, false);
+        return readHistoryDetails(result);
+      };
+      const append = (timestamp: number) =>
+        manager.appendMessageWithTranscriptAnchorAsync({
+          role: "user",
+          timestamp,
+          content: `row ${timestamp}`,
+        });
+      await append(1);
+      await append(2);
+      await append(3);
+      const last = await append(4);
+      expect(await read(0)).toMatchObject({ messages: [{ content: "row 4" }], nextOffset: 1 });
+      if (change === "edit" || change === "reset") {
+        if (change === "edit") {
+          assert(last.anchor);
+          const edited = await rewritePreparedTranscriptMessageAtAnchor(last.anchor, () => ({
+            ...last.message,
+            content: "edited",
+          }));
+          expect(edited?.message.content).toBe("edited");
+        } else {
+          await manager.appendResetBoundaryAsync("new");
+          for (const stamp of [5, 6, 4_000_000_000_000]) {
+            await append(stamp);
+          }
+        }
+        expect(await read(1)).toMatchObject({ messages: [], windowReset: true });
+        expect(() => work.publicationWindow(key, 4)).toThrow("No complete read");
+        expect(() => work.publicationWindow(key, 4, true)).toThrow("No contiguous unread pages");
+        expect(work.historyAfter(key)).toBe(1);
+        const restarted = await read(0, 10);
+        if (change === "edit") {
+          expect(restarted.messages).toMatchObject([
+            { content: "row 2" },
+            { content: "row 3" },
+            { content: "edited" },
+          ]);
+          expect(work.publicationWindow(key, 4)).toBe(5);
+        } else {
+          expect(restarted.messages).toMatchObject([
+            { role: "system", __openclaw: { kind: "reset" } },
+            { content: "row 5" },
+            { content: "row 6" },
+            { content: "row 4000000000000" },
+          ]);
+          expect(work.publicationWindow(key, 4_000_000_000_000)).toBe(5);
+        }
+        return;
+      }
+      for (const offset of [1, 2, 3]) {
+        if (change === "busy" || offset === 1) {
+          await append(4 + offset);
+        }
+        expect(await read(offset)).toMatchObject({
+          messages: offset === 3 ? [] : [{ content: `row ${4 - offset}` }],
+          hasMore: offset !== 3,
+        });
+      }
+      expect(work.publicationWindow(key, 4)).toBe(5);
+    });
+  },
+);
 
 it("keeps recorded command outcomes and rejects a differently named shell result", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {

@@ -191,7 +191,7 @@ export async function readChatHistoryAnchorPage(
 ) {
   const page = await readers.readSessionMessagesAroundIdWithStatsAsync(scope, {
     ...options,
-    captureReadWindow: Boolean(options.direction),
+    captureReadWindow: true,
   });
   if (
     !options.direction ||
@@ -215,6 +215,7 @@ export async function readChatHistoryAnchorPage(
   }
   return {
     ...next,
+    readWindow: page.readWindow,
     messages:
       options.direction === "older"
         ? [...next.messages, ...page.messages]

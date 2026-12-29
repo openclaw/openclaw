@@ -40,6 +40,16 @@ export type ChatHistoryPageKernelOptions = {
   readMessageSequence?: (message: unknown) => number | undefined;
 };
 
+function chatHistoryPageSource({ displaySource, readWindow }: ReadRecentSessionMessagesResult) {
+  if (!displaySource) {
+    return undefined;
+  }
+  const reset = readWindow?.latestResetRawSeq;
+  return createTranscriptDisplaySource(
+    reset == null ? [displaySource] : [displaySource, String(reset)],
+  );
+}
+
 function resolveChatHistoryActiveLeafEntryId(
   readPage: ReadRecentSessionMessagesResult,
 ): string | null {
@@ -100,9 +110,7 @@ export async function readChatHistoryPageKernel(
       allowResetArchiveFallback: true,
       readOnly: options.readOnly,
     });
-    const source = readPage.displaySource
-      ? createTranscriptDisplaySource([readPage.displaySource])
-      : undefined;
+    const source = chatHistoryPageSource(readPage);
     if (pageCursor && (!readPage.found || readPage.windowReset || source !== pageCursor.source)) {
       return { messages: [], windowReset: true };
     }
@@ -251,9 +259,7 @@ export async function readChatHistoryPageKernel(
   const activeLeafEntryId = includeActiveLeaf
     ? resolveChatHistoryActiveLeafEntryId(readPage)
     : null;
-  const source = readPage.displaySource
-    ? createTranscriptDisplaySource([readPage.displaySource])
-    : undefined;
+  const source = chatHistoryPageSource(readPage);
   const silentReply =
     params.includeSilentReply && activeLeafEntryId
       ? readChatHistorySilentReply(incrementalTail)
