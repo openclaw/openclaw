@@ -575,6 +575,9 @@ export function cronJobMatchesDeclarationScope(params: {
     );
   }
 
+  if (params.creatorProfileId && isAnotherPersonsCronJob(params.job, params.creatorProfileId)) {
+    return false;
+  }
   if (
     normalizeAccountId(params.job.owner?.accountId) !==
     normalizeAccountId(params.input.owner?.accountId)
