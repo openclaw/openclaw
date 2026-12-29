@@ -49,6 +49,7 @@ vi.mock("openclaw/plugin-sdk/file-access-runtime", async (original) => ({
 describe("Memory watch configuration", () => {
   let state: Awaited<ReturnType<typeof createOpenClawTestState>>;
   let manager: MemoryIndexManager | null = null;
+  let finishReopen: (() => Promise<MemoryIndexManager | null>) | undefined;
   beforeEach(async () => {
     observer.reset();
     settledChanges.mockReset();
@@ -59,6 +60,10 @@ describe("Memory watch configuration", () => {
     await fs.mkdir(state.path("extra"));
   });
   afterEach(async () => {
+    if (finishReopen) {
+      manager = await finishReopen();
+      finishReopen = undefined;
+    }
     await manager?.close();
     manager = null;
     vi.restoreAllMocks();
@@ -117,16 +122,16 @@ describe("Memory watch configuration", () => {
       cfg,
       agentId: "main",
     });
-    try {
-      await started.promise;
-      manager = await opening;
-      if (!manager) {
-        throw new Error("memory manager unavailable");
-      }
-      expect(await snippets(manager, "Friday")).toContain("Friday deployment at noon.");
-    } finally {
+    finishReopen = () => {
       ready.resolve();
+      return opening;
+    };
+    await started.promise;
+    const reopened = await opening;
+    if (!reopened) {
+      throw new Error("memory manager unavailable");
     }
+    expect(await snippets(reopened, "Friday")).toContain("Friday deployment at noon.");
   });
 
   it("does not invalidate a foreground index again when its baseline debounce arrives", async () => {
