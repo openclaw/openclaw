@@ -1301,6 +1301,11 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
       disableBlockStreaming: !coreBlockStreamingEnabled,
       preserveProgressCallbackStartOrder: previewStreamingEnabled || progress ? true : undefined,
       ...(progress && {
+        onObservedReplyDelivery: () => {
+          if (!queuedProgress) {
+            answerSent = true;
+          }
+        },
         onQueuedFollowupAdmitted: () => {
           queuedProgress = createProgress();
         },

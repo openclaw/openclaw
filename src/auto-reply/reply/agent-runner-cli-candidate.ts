@@ -194,8 +194,9 @@ export async function runCliFallbackCandidate(
   };
   const bridgeCliPreambleProgress =
     Boolean(turn.opts?.onItemEvent) && shouldBridgePreambleEvents(turn.opts);
+  const draftOwnsProgress = bridgeCliPreambleProgress && turn.opts?.draftOwnsCommentaryProgress;
   const bridgeCliDurableCommentary =
-    !(bridgeCliPreambleProgress && turn.opts?.draftOwnsCommentaryProgress) &&
+    !draftOwnsProgress &&
     Boolean(params.presentation.blockReplyHandler) &&
     (turn.blockStreamingEnabled || turn.opts?.commentaryPayloadsEnabled === true);
   const toolAuthorityRoute = { provider: params.provider, model: params.model };
@@ -402,18 +403,21 @@ export async function runCliFallbackCandidate(
             bridgeCliPreambleProgress || bridgeCliDurableCommentary
               ? async (payload) => {
                   const deliveries: unknown[] = [];
+                  const reply = prepareCliReplyPayload(payload.text, cliCurrentMessageId);
                   if (bridgeCliPreambleProgress) {
                     deliveries.push(
                       turn.opts?.onItemEvent?.({
                         itemId: payload.itemId,
                         kind: "preamble",
-                        progressText: payload.text,
+                        progressText: draftOwnsProgress ? reply.text : payload.text,
                         ...(bridgeCliDurableCommentary ? { suppressDurableProgress: true } : {}),
                       }),
                     );
                   }
-                  if (bridgeCliDurableCommentary) {
-                    const reply = prepareCliReplyPayload(payload.text, cliCurrentMessageId);
+                  if (draftOwnsProgress && reply.mediaUrls?.length) {
+                    reply.text = undefined;
+                    deliveries.push(params.presentation.blockReplyHandler?.(reply));
+                  } else if (bridgeCliDurableCommentary) {
                     if (!turn.blockStreamingEnabled) {
                       reply.isCommentary = true;
                     }

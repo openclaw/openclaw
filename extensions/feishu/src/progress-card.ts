@@ -85,7 +85,10 @@ export function createFeishuProgressCard(
       return false;
     }
     const text = compactChannelProgressDraftLine(
-      stripReasoningTagsFromText(item.progressText ?? "", { mode: "strict", trim: "both" }),
+      stripReasoningTagsFromText(item.progressText ?? "", { mode: "strict", trim: "both" })
+        .split(/[\r\n]+/)
+        .filter((line) => !/\b(?:MEDIA:|(?:file|sandbox):\/)/i.test(line))
+        .join("\n"),
       120,
     );
     if (!text) {

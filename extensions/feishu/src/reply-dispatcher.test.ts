@@ -369,6 +369,30 @@ describe("createFeishuReplyDispatcher streaming behavior", () => {
       expect(sendMessageFeishuMock).toHaveBeenCalledTimes(1);
     });
 
+    it("keeps attachment sources out of both creates and edits from raw events", async () => {
+      const { options, step } = progressTurn();
+      await step("MEDIA:/tmp/hidden.pdf");
+      await step("Checking.\nMEDIA:https://example.invalid/file?sig=private");
+      await step("Ready.\n[download](file:///tmp/hidden.pdf)");
+      await options.onSettled?.();
+      expect(
+        JSON.stringify([sendCardFeishuMock.mock.calls, editMessageFeishuMock.mock.calls]),
+      ).not.toMatch(/hidden|private|MEDIA:/);
+      expect(editMessageFeishuMock.mock.calls.at(-1)?.[0].card.body.elements[0].content).toBe(
+        "💬 Checking.\n💬 Ready.\n\nProgress ended.",
+      );
+    });
+
+    it("accepts observed same-chat delivery without sending another final", async () => {
+      const { options, reply, step } = progressTurn();
+      await step("Started");
+      await reply.onObservedReplyDelivery?.();
+      reply.onAgentRunTerminalOutcome?.("completed");
+      await options.onSettled?.();
+      expectCardEdit("om_card", "💬 Started\n\n✅ Reply sent separately.");
+      expect(sendMessageFeishuMock).not.toHaveBeenCalled();
+    });
+
     it("does not create a card for a short reply or non-public progress", async () => {
       const { options, reply } = progressTurn({ allowReasoningPreview: true }, "card");
       await options.onReplyStart?.();

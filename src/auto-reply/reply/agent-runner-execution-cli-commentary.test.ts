@@ -10,6 +10,7 @@ import type { BlockReplyContext, GetReplyOptions, ReplyPayload } from "../types.
 import { setupCliExecutionTest } from "./agent-runner-execution-cli.test-support.js";
 import { loadActualRunCliAgentForTest } from "./agent-runner-execution.test-support.js";
 import { prepareCliReplyPayload } from "./cli-reply-payload.js";
+import type { InternalGetReplyOptions } from "./get-reply.types.js";
 
 const {
   state,
@@ -66,7 +67,7 @@ beforeEach(() => {
   });
 });
 
-function executeCliTurn(opts: GetReplyOptions, blockStreamingEnabled: boolean) {
+function executeCliTurn(opts: InternalGetReplyOptions, blockStreamingEnabled: boolean) {
   return execute(
     opts,
     {
@@ -190,6 +191,38 @@ it("keeps draft-owned CLI commentary out of completed answer blocks", async () =
     "Second answer.",
   ]);
 });
+
+it.each([true, false])(
+  "delivers pre-tool attachments once while a draft owns the public milestone (blocks=%s)",
+  async (blocks) => {
+    useRawBlockDelivery();
+    const sources = ["/tmp/weekly.pdf", "https://example.invalid/export.csv?sig=test"];
+    scriptCliMessages([
+      { blocks: ["Checking.\nMEDIA:" + sources[0] + "\nMEDIA:" + sources[1], { tool: "one" }] },
+      { blocks: ["Done."], result: "Done." },
+    ]);
+    const { onBlockReply, onItemEvent } = replySpies();
+    const result = await executeCliTurn(
+      {
+        onBlockReply,
+        onItemEvent,
+        commentaryProgressEnabled: true,
+        draftOwnsCommentaryProgress: true,
+      },
+      blocks,
+    );
+    assert(result.kind === "success");
+    expect(onBlockReply.mock.calls.map(([reply]) => [reply.mediaUrls, reply.text])).toEqual([
+      [sources, undefined],
+    ]);
+    expect(
+      onItemEvent.mock.calls
+        .filter(([item]) => item.kind === "preamble")
+        .map(([item]) => item.progressText),
+    ).toEqual(["Checking."]);
+    expect(result.runResult.payloads).toEqual([{ text: "Done." }]);
+  },
+);
 
 it("still delivers completed assistant blocks when a draft owns CLI milestones", async () => {
   useRawBlockDelivery();
