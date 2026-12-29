@@ -208,18 +208,20 @@ it.each(["model", "image", "header", "separate", "key", "image-key"])(
       for (const requested of [undefined, "vision", "vision:latest"]) {
         const override = requested ? ["--model", `ollama/${requested}`] : [];
         await runLocalCapability(["image", "describe", "--file", file, ...override]);
-        expect(requests.at(-1)).toMatchObject({
-          model: requested ?? "vision",
-          requestEndpoint: {
-            baseUrl: "http://127.0.0.1:11434",
-            headers: {
-              ...(named
-                ? { "X-API-Key": apiKey, Authorization: "Bearer vision-front-proxy" }
-                : { Authorization: `Bearer ${apiKey}` }),
-              "X-Vision": apiKey,
+        expect(requests.at(-1)).toEqual(
+          expect.objectContaining({
+            model: requested ?? "vision",
+            requestEndpoint: {
+              baseUrl: "http://127.0.0.1:11434",
+              headers: {
+                ...(named
+                  ? { "X-API-Key": apiKey, Authorization: "Bearer vision-front-proxy" }
+                  : { Authorization: `Bearer ${apiKey}` }),
+                "X-Vision": apiKey,
+              },
             },
-          },
-        });
+          }),
+        );
       }
     }),
 );
@@ -271,6 +273,24 @@ it.each(["openai", "image-proxy"])(
         text: "provider image received",
         model: "vision",
       });
+      vi.spyOn(mediaRegistry, "buildMediaUnderstandingRegistry").mockReturnValue(
+        new Map<string, MediaUnderstandingProvider>([
+          [
+            providerId,
+            {
+              id: providerId,
+              capabilities: ["image"],
+              ...(providerId === "openai"
+                ? {
+                    describeImage: (
+                      request: Parameters<typeof imageRuntime.describeImageWithModel>[0],
+                    ) => imageRuntime.describeImageWithModel(request),
+                  }
+                : {}),
+            },
+          ],
+        ]),
+      );
       const file = path.join(state.workspaceDir, "input.png");
       await writeFile(file, createSolidPngBuffer(2, 2, { r: 10, g: 20, b: 30 }));
       await runLocalCapability([
@@ -281,6 +301,9 @@ it.each(["openai", "image-proxy"])(
         "--model",
         `${providerId}/vision`,
       ]);
+      expect(imageRuntime.describeImageWithModel).toHaveBeenCalledWith(
+        expect.objectContaining({ provider: providerId, model: "vision" }),
+      );
       expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject({
         ok: true,
         outputs: [{ text: "provider image received" }],

@@ -382,6 +382,14 @@ describe("media-understanding runtime", () => {
   it.each([false, true])("pins image headers and profiles (separate: %s)", async (separate) => {
     const profiles = { profile: "ollama:vision", preferredProfile: "ollama:backup" };
     const baseUrl = separate ? "http://selected.test" : "http://default.test";
+    const requests: Parameters<typeof mocks.describeImageWithModel>[0][] = [];
+    mocks.describeImageWithModel.mockImplementationOnce(async (request) => {
+      requests.push({
+        ...request,
+        requestEndpoint: (await request.resolveRequestEndpoint?.()) ?? request.requestEndpoint,
+      });
+      return { text: "generic image ok", model: "vision" };
+    });
     await describeImageFileWithModel({
       ...IMAGE_MODEL_DEFAULTS,
       filePath: "/tmp/photo.png",
@@ -411,7 +419,7 @@ describe("media-understanding runtime", () => {
       provider: "ollama",
       model: "selected",
     });
-    expect(mocks.describeImageWithModel).toHaveBeenCalledWith(
+    expect(requests[0]).toEqual(
       expect.objectContaining({
         requestEndpoint: {
           baseUrl,
