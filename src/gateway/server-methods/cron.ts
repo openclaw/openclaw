@@ -234,7 +234,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       respondInvalidCronParams(
         respond,
         "cron.update",
-        "Reauthorize the suspended automation from the OpenClaw ID reset review.",
+        "This automation is paused because the OpenClaw ID was reset. Open the OpenClaw ID settings, review the paused automations and choose “Turn all back on”.",
       );
       return;
     }

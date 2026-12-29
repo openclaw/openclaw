@@ -393,7 +393,7 @@ export function planCronJobMutation(
           (previousJob.streamSandbox && !options.streamSandbox)
         ) {
           throw new TypeError(
-            "Reauthorize this automation from its original account with the current revision after the OpenClaw ID reset.",
+            "This automation is paused because the OpenClaw ID was reset. Open the OpenClaw ID settings, review the paused automations and choose “Turn all back on”.",
           );
         }
         delete nextJob.openClawIdSuspension;

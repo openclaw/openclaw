@@ -9,7 +9,7 @@ import { createTrustedCronScheduledToolPolicy } from "../scheduled-tool-policy.j
 import type { CronAccessSource } from "../types.js";
 
 const GUEST_JOB_ERROR =
-  "This automation was created by a guest. Guests can no longer run automations. An owner can review and enable it.";
+  "This automation is off because OpenClaw can’t tell what the guest who made it may do. An owner can review it on the Automations page and turn it on.";
 const UNKNOWN_PERSON_ERROR =
   "This automation has no owner. Choose an owner on the Automations page, then turn it on.";
 
