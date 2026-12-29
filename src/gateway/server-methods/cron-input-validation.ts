@@ -313,6 +313,11 @@ function resolveCronSaver(
     callerScope?.personalScopes ??
     admitted?.scopes ??
     (callerScope ? undefined : client?.connect?.scopes);
+  if (callerScope && !scopes) {
+    throw new TypeError(
+      "OpenClaw could not confirm your access for this automation. Send a new message and try again, or use the Automations page.",
+    );
+  }
   return {
     profileId,
     ...(scopes && !operatorScopeSatisfied("operator.admin", scopes)
