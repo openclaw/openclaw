@@ -14,6 +14,12 @@ import type {
 } from "./execution-context.js";
 import type { CronStoredJob } from "./types.js";
 
+const spawnSubagentDirect = vi.hoisted(() => vi.fn());
+vi.mock("../agents/subagents/spawn/subagent-spawn.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/subagents/spawn/subagent-spawn.js")>()),
+  spawnSubagentDirect,
+}));
+
 const intentTools = vi.hoisted(() => () => [
   {
     name: "intent",
@@ -260,6 +266,26 @@ describe("scheduled owner authority", () => {
       run.settle();
     },
   );
+
+  it("keeps owner-only tools from sub-agents of a scheduled CLI run", async () => {
+    seedScheduledSessions();
+    const run = await admitRun(
+      job({ ...linked, createdActor: { ...PROFILE, id: memberProfileId } }),
+    );
+    try {
+      const tools = await cliTools(run);
+      spawnSubagentDirect.mockReset();
+      spawnSubagentDirect.mockResolvedValue({ status: "forbidden", error: "stopped by the test" });
+      const spawn = tools.find((tool) => tool.name === "sessions_spawn");
+      await spawn?.execute("spawn", { task: "work" }, undefined, undefined);
+      expect(spawnSubagentDirect).toHaveBeenCalledOnce();
+      expect(spawnSubagentDirect.mock.calls[0]?.[1].inheritedToolDenylist).toEqual(
+        expect.arrayContaining(["computer", "nodes", "portal", "screen", "terminal"]),
+      );
+    } finally {
+      run.settle();
+    }
+  });
 
   it("offers the intent stand-in only to an explicit owner identity", async () => {
     seedScheduledSessions();
