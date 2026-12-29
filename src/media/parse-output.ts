@@ -408,6 +408,12 @@ function readQuotedMediaReferenceList(rawPayload: string): string[] | null {
 export type RelativeMediaSplit = {
   parts: readonly string[];
   prefix?: string;
+  listCaption?: {
+    source: string;
+    text: string;
+    extractMarkdownImages?: boolean;
+    preserveTrailingWhitespace?: boolean;
+  };
 };
 
 type RelativeMediaOptions = {
@@ -480,15 +486,14 @@ function splitMediaDirectiveParts(payload: string, options?: RelativeMediaOption
       if (
         !boundary &&
         pending?.complete &&
-        pending.end === previousEnd &&
         local &&
         (options.knownMediaUrls?.has(payload.slice(pending.start, end)) ||
           (options.relativeMedia === "prepare" &&
             options.isMediaFile?.(candidate) &&
-            !options.knownMediaUrls?.has(payload.slice(pending.start, previousEnd))))
+            !options.knownMediaUrls?.has(payload.slice(pending.start, pending.end))))
       ) {
-        if (parts.length > pending.index + 1) {
-          pending.prefix = payload.slice(pending.start, previousEnd);
+        if (pending.limit && pending.limit > pending.index + 1) {
+          pending.prefix = payload.slice(pending.start, pending.end);
         }
         pending.end = end;
         pending.limit = parts.length + 1;

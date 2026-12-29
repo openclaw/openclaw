@@ -499,6 +499,7 @@ describe("splitMediaFromOutput", () => {
 
   it.each([
     "reports/Sample Folder/Sample Report.pdf",
+    "reports/2026.pdf Final Draft/summary.pdf",
     "reports/Quarterly Finance/2026.pdf Draft/summary.pdf",
     "reports/Quarterly reports/summary.pdf",
     "reports/Quarterly Finance/2026.final Draft/summary.pdf",
@@ -507,10 +508,23 @@ describe("splitMediaFromOutput", () => {
     "reports/Quarterly reports/summary.v2 final.pdf",
   ])("prepares an unquoted relative path: %s", (source) => {
     expectParsedMediaOutputCase(
-      `MEDIA:${source}`,
-      { mediaUrls: [source] },
+      `Ready\nMEDIA:${source}\nDone`,
+      { text: "Ready\nDone", mediaUrls: [source] },
       { relativeMedia: "prepare" },
     );
+  });
+
+  it("keeps a shorter file candidate separate from directory words and the next attachment", () => {
+    const report = "reports/Quarterly Finance/2026.pdf Final  Team Draft/summary.pdf";
+    const parsed = expectParsedMediaOutputCase(
+      `MEDIA:${report} art/next.png See below`,
+      { text: "See below", mediaUrls: [report, "art/next.png"] },
+      { relativeMedia: "prepare" },
+    );
+    expect(parsed.relativeMediaSplits?.get(report)).toMatchObject({
+      parts: ["reports/Quarterly", "Finance/2026.pdf", "Draft/summary.pdf"],
+      prefix: "reports/Quarterly Finance/2026.pdf",
+    });
   });
 
   it.each([

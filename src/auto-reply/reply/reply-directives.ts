@@ -66,8 +66,20 @@ export function parseReplyDirectives(
     }),
   );
 
+  text = appendReplyMediaFailures(text, mediaFailures) ?? "";
+  for (const [source, group] of split.relativeMediaSplits ?? []) {
+    if (source.split(/\s+/).length > group.parts.length) {
+      group.listCaption = {
+        source: raw,
+        text,
+        extractMarkdownImages: options.extractMarkdownImages,
+        preserveTrailingWhitespace: options.preserveTrailingWhitespace,
+      };
+    }
+  }
+
   return {
-    text: appendReplyMediaFailures(text, mediaFailures) ?? "",
+    text,
     mediaUrls: split.mediaUrls?.map((source) => trySafeFileURLToPath(source) ?? source),
     ...(split.relativeMediaSplits ? { relativeMediaSplits: split.relativeMediaSplits } : {}),
     ...(mediaFailures.length ? { mediaFailures } : {}),

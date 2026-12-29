@@ -329,7 +329,7 @@ export function handleMessageEnd(
   if (canEmitReply()) {
     ctx.emitAssistantStreamData(
       {
-        text: cleanedText,
+        text: preview.text,
         delta: "",
         mediaUrls: mediaUrls.length ? mediaUrls : undefined,
         managedMediaUrls: managedMediaUrls.length ? managedMediaUrls : undefined,

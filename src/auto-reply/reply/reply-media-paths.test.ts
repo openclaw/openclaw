@@ -199,6 +199,49 @@ it.each([true, false])("stages the list and its quoted file (quoted first: %s)",
 const reportPrefix = "reports/Quarterly Finance/2026.pdf";
 const reportPath = `${reportPrefix} Draft/summary.pdf`;
 
+it.each([true, false])("keeps intervening words only for a list (%s)", async (list) => {
+  const first = "reports/2026.pdf";
+  const second = "Draft/summary.pdf";
+  const full = `${first} Final ${second}`;
+  provideWorkspaceFiles(...(list ? [first, second, full] : [full]));
+  const result = await stageReply({ text: `Ready\nMEDIA:${full}\nDone` });
+  expect(result.text).toBe(list ? "Ready\nFinal\nDone" : "Ready\nDone");
+  const files = list ? [first, second] : [full];
+  expect(result.mediaUrls).toEqual(
+    files.map((file) => path.join("/tmp/outbound-media", path.basename(file))),
+  );
+  expect(resolveOutboundAttachmentFromUrl).toHaveBeenCalledTimes(list ? 2 : 3);
+});
+
+it("restores list text without repeating extracted images or reply tags", async () => {
+  provideWorkspaceFiles("art/one.png", "other/two.png");
+  const { payload } = normalizeReplyPayloadDirectives({
+    payload: {
+      text: [
+        "[[reply_to_current]] Ready",
+        "MEDIA:art/one.png and other/two.png",
+        "![chart](https://example.com/chart.png)",
+        "Done",
+      ].join("\n"),
+    },
+    extractMarkdownImages: true,
+  });
+  const result = await createTestReplyMediaNormalizer()(payload);
+  expect(result.text).toBe("Ready\nand\nDone");
+  expect(result.replyToCurrent).toBe(true);
+  expect(result.mediaUrls).toHaveLength(3);
+});
+
+it("keeps a replacement caption when the original list is staged", async () => {
+  provideWorkspaceFiles("art/one.png", "other/two.png");
+  const { payload } = normalizeReplyPayloadDirectives({
+    payload: { text: "Ready\nMEDIA:art/one.png and other/two.png" },
+  });
+  payload.text = "Edited";
+  const result = await createTestReplyMediaNormalizer()(payload);
+  expect(result.text).toBe("Edited");
+});
+
 it("tries a path containing a recognized suffix only after the shorter list is absent", async () => {
   provideWorkspaceFiles(reportPath);
   const result = await stageReply({ text: `MEDIA:${reportPath}` });

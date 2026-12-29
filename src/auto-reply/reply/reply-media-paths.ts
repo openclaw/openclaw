@@ -38,6 +38,7 @@ import { resolveLocalMediaPath } from "../../media/local-media-path.js";
 import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
 import { resolveInboundMediaReference } from "../../media/media-reference.js";
 import { resolveOutboundAttachmentFromUrl } from "../../media/outbound-attachment.js";
+import type { RelativeMediaSplit } from "../../media/parse-output.js";
 import { resolveAgentScopedHostOutboundMediaAccess } from "../../media/read-capability.js";
 import { saveMediaFile } from "../../media/store.js";
 import { SaveMediaSourceError } from "../../media/store.shared.js";
@@ -50,6 +51,7 @@ import {
   type ReplyMediaFailure,
 } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
+import { parseReplyDirectives } from "./reply-directives.js";
 
 const FILE_URL_RE = /^file:/i;
 const WINDOWS_DRIVE_RE = /^[a-zA-Z]:[\\/]/;
@@ -635,6 +637,7 @@ export function applyPreparedReplyMedia(
   let hasTrustedLocalMedia = payload.trustedLocalMedia === true;
   const mediaFailures: ReplyMediaFailure[] = [];
   const failureSources = new Map(getReplyPayloadMetadata(payload)?.assistantMediaFailureSources);
+  let caption: RelativeMediaSplit["listCaption"];
   const mediaEntries = collectReplyMediaEntries(payload, mediaList).flatMap((entry) => {
     const { url, attachment } = entry;
     const split = splits?.get(url);
@@ -650,6 +653,7 @@ export function applyPreparedReplyMedia(
     if (bySource.has(url) && (!prefix || references[0] === prefix) && references.every(missing)) {
       return [{ url, attachment, original: url }];
     }
+    caption ??= split.listCaption;
     return references
       .filter((part) => bySource.has(part))
       .map((part) => ({ url: part, attachment, original: url }));
@@ -711,7 +715,15 @@ export function applyPreparedReplyMedia(
           [...sourcesByReference].map(([key, sources]) => [key, [...sources]]),
         )
       : undefined;
-  const text = appendReplyMediaFailures(payload.text, mediaFailures);
+  const resolvedText =
+    caption && caption.text === (payload.text ?? "")
+      ? parseReplyDirectives(caption.source, {
+          extractMarkdownImages: caption.extractMarkdownImages,
+          preserveTrailingWhitespace: caption.preserveTrailingWhitespace,
+          knownMedia: { mediaUrls: mediaEntries.map(({ url }) => url) },
+        }).text
+      : payload.text;
+  const text = appendReplyMediaFailures(resolvedText, mediaFailures);
   const previousMediaFailures = getReplyPayloadMetadata(payload)?.assistantMediaFailures ?? [];
   const assistantMediaFailures = [...previousMediaFailures, ...mediaFailures];
 
