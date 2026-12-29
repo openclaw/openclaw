@@ -10,10 +10,10 @@
 
     <!-- Native locale refresh removes translated rows after source strings are removed. -->
     <issue id="ExtraTranslation">
-        <ignore regexp="previous_item|next_item" />
+        <ignore regexp="previous_item|next_item|spoken_reply_preview" />
     </issue>
     <issue id="UnusedResources">
-        <ignore regexp="previous_item|next_item" />
+        <ignore regexp="previous_item|next_item|spoken_reply_preview" />
     </issue>
 
     <!-- Target SDK follows the current release train; bump only after platform compatibility testing. -->

@@ -82,6 +82,7 @@ export type ChatThreadState = Parameters<typeof createAsyncQuestionPresentation>
   search: TranscriptSearchState;
   transcriptRenderDependencies: readonly unknown[];
   transcriptRenderContext: {
+    artworkFrame?: readonly unknown[];
     actions?: Pick<
       ChatThreadProps,
       | "onOpenSidebar"

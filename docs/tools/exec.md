@@ -175,12 +175,12 @@ partial clones and makes heavy commands in a shared clone take turns. It is not 
 
 ### Commands exec rejects
 
-Every mode, including `full`, rejects commands that `exec` cannot check:
+These checks run before approval in every mode, including `full`.
 
-- **Control characters:** carriage returns, vertical tabs, or form feeds outside quotes. Convert CRLF to LF, or use `printf '\r'`. Windows
-  accepts CRLF.
-- **Size:** more than 131,072 characters, or more than two shell wrappers such as `bash -c` inside each other. Use a script file.
-- **All commands**, if the command parser cannot load. Restart OpenClaw. If that fails, reinstall or update it.
+- **Ambiguous command boundaries.** Quote literal arguments or split commands. Redirect after a POSIX test, as in `[ -f report ] > log`.
+- **Unquoted carriage returns, vertical tabs, or form feeds.** Use `printf '\r'` or convert CRLF to LF (Windows accepts CRLF).
+- **Over 131,072 characters or more than two nested shell wrappers.** Use a script.
+- **Parser unavailable.** Restart OpenClaw, then reinstall or update if needed.
 
 ### Long-running work and output
 

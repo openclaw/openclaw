@@ -547,6 +547,7 @@ export type SessionControllerInput = {
     settle(accepted: boolean): void;
     readonly withdrawal: AbortController;
     admitted?: boolean;
+    submitted?: boolean;
     accepted?: boolean;
   };
   steerOutcome?: Extract<ChatSteerResult, { status: "queued" }>;

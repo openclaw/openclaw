@@ -430,11 +430,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           QA_EVIDENCE_RUN_ID: ${{ inputs.qa_evidence_run_id }}
+          TARGET_SHA: ${{ needs.validate_selected_ref.outputs.selected_revision }}
         run: |
           set -euo pipefail
           mkdir -p .artifacts/maturity-evidence
           gh run download "$QA_EVIDENCE_RUN_ID" \
             --repo "$GITHUB_REPOSITORY" \
+            --name "qa-profile-evidence-all-${TARGET_SHA}" \
             --dir .artifacts/maturity-evidence
 
       - name: Download generated QA evidence artifact
