@@ -28,6 +28,7 @@ import { createRunToolUsageRecorder } from "../tool-usage-recorder.js";
 import { withSessionCompactionPersistenceAsync } from "./session-compaction-persistence.js";
 import * as actorAppend from "./session-manager-actor-append.js";
 import { sessionScope } from "./session-manager-fixtures.test-support.js";
+import * as metadataRuntime from "./session-manager-metadata-runtime.js";
 import * as persistenceReceipt from "./session-manager-persistence-error.js";
 import { withSelectedTranscriptReader } from "./session-manager-reader.test-support.js";
 import type { SessionEntry } from "./session-manager-types.js";
@@ -330,6 +331,57 @@ it.each(["actor", "worker"] as const)(
       JSON.stringify(receiptBytes),
     ).toBe(true);
     expect(Math.max(...receiptBytes) - Math.min(...receiptBytes)).toBeLessThan(128);
+  },
+);
+
+it.each(["actor", "worker"] as const)(
+  "appends through the %s while another row lands before every attempt",
+  async (backend) => {
+    await withFixture("overtaken-append", async ({ target, manager, seed, reopen }) => {
+      const run = async () => {
+        const other = await reopen();
+        const late: string[] = [];
+        let overtaking = false;
+        const overtake = async () => {
+          if (!overtaking) {
+            overtaking = true;
+            late.push(await other.appendCustomEntryAsync("late-row", { index: late.length }));
+            overtaking = false;
+          }
+        };
+        const appendActor = actorAppend.appendSessionManagerActor;
+        vi.spyOn(actorAppend, "appendSessionManagerActor").mockImplementation(async (input) => {
+          await overtake();
+          return appendActor(input);
+        });
+        const withWorker = metadataRuntime.withSessionMetadataWorker;
+        vi.spyOn(metadataRuntime, "withSessionMetadataWorker").mockImplementation(
+          (options, database, assertCurrent, operation, controls) =>
+            withWorker(
+              options,
+              database,
+              assertCurrent,
+              (worker) =>
+                operation({
+                  execute: async (command, commandOptions) => {
+                    if (command.type === "session.metadata.append") {
+                      await overtake();
+                    }
+                    return worker.execute(command, commandOptions);
+                  },
+                }),
+              controls,
+            ),
+        );
+        const append = manager.appendCustomEntryAsync("turn-metadata");
+        await expect(append).resolves.toEqual(expect.any(String));
+        const ids = [seed, ...late, await append];
+        expect(late).toHaveLength(1);
+        expect(manager.getBranch().map((entry) => entry.id)).toEqual(ids);
+        expect((await reopen()).getBranch().map((entry) => entry.id)).toEqual(ids);
+      };
+      await (backend === "actor" ? withSelectedTranscriptReader(target, run, true) : run());
+    });
   },
 );
 

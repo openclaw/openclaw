@@ -28,10 +28,6 @@ import type {
 } from "./session-actor-memory-fork-contract.js";
 import type { SessionActorMemoryHistoryReads } from "./session-actor-memory-history-contract.js";
 import type {
-  SessionActorMemoryMetadataReads,
-  SessionActorMemoryMetadataWrites,
-} from "./session-actor-memory-metadata-contract.js";
-import type {
   SessionActorMemoryPendingReads,
   SessionActorMemoryPendingWrites,
 } from "./session-actor-memory-pending-contract.js";
@@ -50,6 +46,7 @@ import type {
   SessionActorMemoryUsageWrites,
 } from "./session-actor-memory-usage-contract.js";
 import type { SessionActorAuthority, SessionActorHotState } from "./session-actor-state.types.js";
+import type { SessionMetadataOperations } from "./session-manager-write-contract.js";
 import type { SessionLifecyclePatchEffects } from "./session-run-lifecycle-projection.js";
 import type { TranscriptAppendRefusal } from "./session-transcript-writer-claim-error.js";
 
@@ -66,7 +63,6 @@ export type SessionActorStorageReads = SessionActorMemoryConversationReads &
   SessionActorMemoryEntryReads &
   SessionActorMemoryForkReads &
   SessionActorMemoryHistoryReads &
-  SessionActorMemoryMetadataReads &
   SessionActorMemoryPendingReads;
 export type SessionActorStorageWrites = SessionActorMemoryConversationWrites &
   SessionActorMemoryCollaborationWrites &
@@ -77,7 +73,7 @@ export type SessionActorStorageWrites = SessionActorMemoryConversationWrites &
   SessionActorMemoryUsageWrites &
   SessionActorMemoryEntryWrites &
   SessionActorMemoryForkWrites &
-  SessionActorMemoryMetadataWrites &
+  SessionMetadataOperations &
   SessionActorMemoryPendingWrites;
 
 export type SessionActorStorageQuery = {

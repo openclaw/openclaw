@@ -301,7 +301,6 @@ const coreCommands = new Set([
   "session.messageRewrite.prepare",
   "session.metadata.append",
   "session.metadata.initialize",
-  "session.metadata.mutation",
   "session.nativeBindings.delete",
   "session.parentFork.commit",
   "session.parentFork.prepare",
