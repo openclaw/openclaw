@@ -13,8 +13,9 @@ import {
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { sanitizeExecApprovalDisplayText } from "../infra/exec-approval-text-sanitize.js";
 import { SESSION_EXEC_OVERRIDES_NOTE } from "../infra/exec-approvals-effective.js";
-import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
+import { normalizeAgentIdSelectorStrict, parseAgentSessionKey } from "../routing/session-key.js";
 import { defaultRuntime } from "../runtime.js";
+import { formatCliCommand } from "./command-format.js";
 import { callGatewayFromCliWithTransport, type GatewayRpcOpts } from "./gateway-rpc.js";
 
 const TERMINAL_TOOLS = ["exec", "process"] as const;
@@ -48,7 +49,13 @@ export async function buildExecPolicyToolAccess(
     throw new Error("--session must not be blank.");
   }
   const sessionAgent = sessionKey ? parseAgentSessionKey(sessionKey)?.agentId : undefined;
-  const explicitAgent = requestedAgent ? normalizeAgentId(requestedAgent) : undefined;
+  const selector = requestedAgent ? normalizeAgentIdSelectorStrict(requestedAgent) : undefined;
+  if (selector && !selector.ok) {
+    throw new Error(
+      `Invalid --agent id. Run ${formatCliCommand("openclaw agents list")} to see configured agents.`,
+    );
+  }
+  const explicitAgent = selector?.value;
   if (explicitAgent && sessionAgent && explicitAgent !== sessionAgent) {
     throw new Error(`Agent "${explicitAgent}" does not match session agent "${sessionAgent}".`);
   }
