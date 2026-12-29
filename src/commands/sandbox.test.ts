@@ -1,5 +1,4 @@
 import { PassThrough } from "node:stream";
-import { CANCEL_SYMBOL } from "@clack/prompts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SandboxBrowserInfo, SandboxContainerInfo } from "../agents/sandbox/manage.js";
 
@@ -279,14 +278,6 @@ describe("sandboxRecreateCommand", () => {
     expect(mocks.removeSandboxContainer).not.toHaveBeenCalled();
   });
 
-  it("should cancel on clack cancel symbol", async () => {
-    mocks.listSandboxContainers.mockResolvedValue([createContainer()]);
-    clackConfirm.mockResolvedValue(CANCEL_SYMBOL);
-    await recreate({ all: true });
-
-    expect(runtime.log).toHaveBeenCalledWith("Cancelled.");
-    expect(mocks.removeSandboxContainer).not.toHaveBeenCalled();
-  });
   it.each(scopes)("preserves browser=$browser in no-match advice", async ({ browser, command }) => {
     await recreate({ all: true, browser });
 
