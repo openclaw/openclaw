@@ -201,7 +201,9 @@ export function createRequesterYieldCallback(params: {
     const execs = listYieldAwaitableExecs(requesterChat);
     if (execs.length > 0) {
       await awaitExecsForYield(execs, runId, wakeOwners);
-      return { execWakeArmed: true };
+      return completionClaimed
+        ? { execWakeArmed: true, childCompletionClaimed: true }
+        : { execWakeArmed: true };
     }
     if (completionClaimed) {
       return true;

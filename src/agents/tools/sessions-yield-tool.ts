@@ -27,7 +27,7 @@ export type SessionsYieldClaimResult =
   | SessionsYieldRuntimeClaim
   | { schedulerOwned: true }
   | { resumesInPlace: true }
-  | { execWakeArmed: true }
+  | { execWakeArmed: true; childCompletionClaimed?: true }
   | { messageWaitRegistered: boolean }
   | {
       exitedExecs: readonly { text: string; details: object; acknowledge: () => void }[];
@@ -209,7 +209,9 @@ export function createSessionsYieldTool(opts?: {
       const resumingPendingChild = pendingChildren && hasResumingPendingChild(pendingChildren);
       const acknowledgmentGate =
         !acknowledgment && (!pendingChildren || resumingPendingChild)
-          ? opts.claimAcknowledgmentGate?.(claim === true)
+          ? opts.claimAcknowledgmentGate?.(
+              claim === true || ("execWakeArmed" in claim && claim.childCompletionClaimed === true),
+            )
           : undefined;
       if (acknowledgmentGate === "required") {
         return jsonResult({
