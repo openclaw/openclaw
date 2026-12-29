@@ -162,14 +162,11 @@ it("keeps a shorter end request smooth while the native viewport is still travel
   const virtualizer = offsetVirtualizer(element, 120);
   const state = new TranscriptOffsetState();
   state.scrollCommand = { target: "end", behavior: "smooth", offset: 960 };
-  scrollTranscriptOffset(
-    state,
-    { layout: new TranscriptLayoutOwner(vi.fn()), contentElement: null },
-    0,
-    943,
-    { behavior: "auto" },
-    virtualizer,
-  );
+  const host = { layout: new TranscriptLayoutOwner(vi.fn()), contentElement: null };
+  scrollTranscriptOffset(state, host, 0, 950, { behavior: "smooth" }, virtualizer);
+  expect(nativeScroll).not.toHaveBeenCalled();
+  expect(state.scrollCommand.offset).toBe(950);
+  scrollTranscriptOffset(state, host, 0, 943, { behavior: "auto" }, virtualizer);
   expect(nativeScroll).toHaveBeenCalledExactlyOnceWith({ top: 943, behavior: "smooth" });
 });
 

@@ -171,7 +171,7 @@ export function scrollTranscriptOffset(
   const shrinkingSmoothEnd =
     command?.target === "end" &&
     command.behavior === "smooth" &&
-    options.behavior === "auto" &&
+    (options.behavior === "smooth" || options.behavior === "auto") &&
     command.offset !== undefined &&
     offset < command.offset &&
     offset > before;
@@ -180,6 +180,9 @@ export function scrollTranscriptOffset(
     options.behavior !== undefined
   ) {
     command.offset = offset;
+  }
+  if (shrinkingSmoothEnd && options.behavior === "smooth") {
+    return;
   }
   if (element) {
     writeTranscriptScroll(
