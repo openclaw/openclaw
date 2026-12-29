@@ -1,3 +1,4 @@
+import { hasNonEmptyString, isRecord } from "@openclaw/normalization-core";
 import type { Command } from "commander";
 import type {
   DevicePairCodeParams,
@@ -12,6 +13,7 @@ import {
   normalizeBrowserPairCode,
   splitBrowserPairCodeProfile,
 } from "../shared/browser-pair.js";
+import { formatRecoveryCommand } from "./command-format.js";
 import { throwExpectedCliError } from "./expected-cli-error.js";
 import { addGatewayClientOptions, callGatewayFromCliWithTransport } from "./gateway-rpc.js";
 import type { GatewayRpcOpts } from "./gateway-rpc.types.js";
@@ -81,6 +83,20 @@ export async function runPairCommand(rawCode: string, opts: PairOpts): Promise<v
     );
   }
   const request = await callPairCode(opts, { code });
+  if (
+    !isRecord(request) ||
+    request.status !== "pending" ||
+    ![request.deviceId, request.requestId, request.code].every(hasNonEmptyString) ||
+    !Number.isSafeInteger(request.createdAtMs) ||
+    request.createdAtMs < 0 ||
+    [request.remoteIp, request.userAgent, request.origin].some(
+      (value) => value !== undefined && typeof value !== "string",
+    )
+  ) {
+    throwExpectedCliError(
+      "Couldn’t read the pairing request. Cancel it in the browser, then get a new code.",
+    );
+  }
   if (!opts.json) {
     logRequest(request);
   }
@@ -89,13 +105,23 @@ export async function runPairCommand(rawCode: string, opts: PairOpts): Promise<v
       "Nothing was approved because this run cannot answer a prompt. Use `ssh -t`, or rerun with --yes after checking the request details.",
     );
   }
-  const { requestId } = request;
+  const { requestId, deviceId } = request;
   if (!opts.yes && !(await promptYesNo("Approve this browser?", false))) {
-    await callPairCode(opts, { code, requestId, decision: "reject" });
+    const rejected = await callPairCode(opts, { code, requestId, decision: "reject" });
+    if (!isRecord(rejected) || rejected.status !== "rejected" || rejected.deviceId !== deviceId) {
+      throwExpectedCliError(
+        `Couldn’t confirm the decline. Check \`${formatRecoveryCommand("openclaw devices list")}\`.`,
+      );
+    }
     defaultRuntime.log("Declined. The browser was told it was not approved.");
     return;
   }
   const approved = await callPairCode(opts, { code, requestId, decision: "approve" });
+  if (!isRecord(approved) || approved.status !== "approved" || approved.deviceId !== deviceId) {
+    throwExpectedCliError(
+      `Couldn’t confirm approval. Check \`${formatRecoveryCommand("openclaw devices list")}\`.`,
+    );
+  }
   if (opts.json) {
     defaultRuntime.writeJson({ approved: true, deviceId: approved.deviceId });
     return;
