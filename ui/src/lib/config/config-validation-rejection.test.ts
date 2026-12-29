@@ -311,6 +311,29 @@ it.each(["refresh", "ensureSchemaLoaded", "openFile"] as const)(
 );
 
 it.each([
+  ["INVALID_REQUEST", "Token format is invalid"],
+  ["FORBIDDEN", "Administrator access required"],
+])("preserves credential refusal guidance for %s", async (code, message) => {
+  const { runtimeConfig } = await validationEditor(
+    () => validationError({ code, message }),
+    undefined,
+    ["config.patch"],
+  );
+  const fields = configSecretFields({
+    runtimeConfig,
+    gateway: { connectionRevision: 1, snapshot: { phase: "connected" } },
+    router: {
+      getState: () => ({ location: { pathname: "/settings/advanced", search: "" }, matches: [] }),
+      subscribe: () => () => undefined,
+    },
+  } as unknown as Parameters<typeof configSecretFields>[0]);
+  await expect(fields.save(["gateway", "auth", "token"], "synthetic-token")).resolves.toEqual({
+    ok: false,
+    error: message,
+  });
+});
+
+it.each([
   ["terminal target", "included config target changed", false],
   ["early stale revision", "config changed since last load", true],
   ["root preparation", "config changed while preparing include write", true],
@@ -367,15 +390,33 @@ it.each(["target", "contents", "root preparation"] as const)(
       await fs.writeFile(replacement, before);
       await fs.symlink(targetChanged ? replacement : original, includePath);
       let patches = 0;
+      let reads = 0;
+      const snapshots = new Map<string, { target: string; raw: string }>();
+      const submissions: Array<{ baseHash: string; raw: string }> = [];
       let config = { gateway: { auth: { token: "existing" } } };
       const transport = configServerTransport(
-        async ({ method }) => {
+        async ({ method, params }) => {
           if (method === "config.get") {
-            return { ok: true, payload: { config, hash: `revision-${patches}`, valid: true } };
+            const hash = `revision-${++reads}`;
+            snapshots.set(hash, {
+              target: reads === 1 ? original : await fs.realpath(includePath),
+              raw: reads === 1 ? "stale contents" : await fs.readFile(includePath, "utf8"),
+            });
+            return { ok: true, payload: { config, hash, valid: true } };
           }
           if (method !== "config.patch") {
             return { ok: true, payload: {} };
           }
+          const submission = params as { baseHash: string; raw: string };
+          submissions.push(submission);
+          expect(submission.baseHash).toBe(`revision-${reads}`);
+          const boundSnapshot = snapshots.get(submission.baseHash);
+          expect(boundSnapshot).toBeDefined();
+          if (!boundSnapshot) {
+            throw new Error("Unknown submitted config revision");
+          }
+          const patch = JSON.parse(submission.raw) as { gateway: { auth: { token: string } } };
+          expect(patch).toEqual({ gateway: { auth: { token: "synthetic-token" } } });
           patches++;
           try {
             if (patches === 1 && conflict === "root preparation") {
@@ -406,9 +447,9 @@ it.each(["target", "contents", "root preparation"] as const)(
               configPath,
               includePath,
               allowedRoots: [],
-              expectedTargetPath: patches === 1 || !targetChanged ? original : replacement,
-              value: { token: "synthetic-token" },
-              expectedRaw: patches === 1 ? "stale contents" : before,
+              expectedTargetPath: boundSnapshot.target,
+              value: { token: patch.gateway.auth.token },
+              expectedRaw: boundSnapshot.raw,
               includeGraph: { hashes: {}, targets: {} },
               skipBackup: true,
               skipOutputLogs: true,
@@ -459,6 +500,7 @@ it.each(["target", "contents", "root preparation"] as const)(
         ok: true,
       });
       expect(patches).toBe(2);
+      expect(submissions[0]?.baseHash).not.toBe(submissions[1]?.baseHash);
       expect(JSON.parse(await fs.readFile(targetChanged ? replacement : original, "utf8"))).toEqual(
         { token: "synthetic-token" },
       );

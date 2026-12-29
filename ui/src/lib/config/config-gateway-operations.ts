@@ -31,6 +31,7 @@ import {
 } from "./config-gateway-read.ts";
 import {
   configMutationFailure,
+  isConfigMutationConflict,
   isDefinitiveConfigMutationRejection,
 } from "./config-mutation-error.ts";
 import {
@@ -93,6 +94,7 @@ export type RuntimeConfigExternalMutationResult<T> =
       reason: "conflict" | "deferred" | "error" | "rejected" | "suspended" | "unavailable";
       error: string;
       reported?: boolean;
+      configConflict?: boolean;
     };
 
 export type RuntimeConfigExternalMutationOptions<T = unknown> = {
@@ -231,6 +233,7 @@ export async function executeConfigExternalMutation<T>(
               ? "rejected"
               : "error",
       error: outcome.message,
+      ...(isConfigMutationConflict(error) ? { configConflict: true } : {}),
     };
   }
   const refreshFailure = (error: string): RuntimeConfigExternalMutationResult<T> => ({

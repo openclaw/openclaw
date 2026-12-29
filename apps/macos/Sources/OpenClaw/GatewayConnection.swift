@@ -889,6 +889,23 @@ extension GatewayConnection {
         return lease
     }
 
+    private func leaseAcquisitionFailure(
+        client: GatewayChannelActor, endpoint: EndpointSnapshot,
+        routeGeneration: UInt64, shutdownGeneration: UInt64) async -> Error
+    {
+        let failure = await client.disconnectionError()
+        guard !Task.isCancelled,
+              self.routeGeneration == routeGeneration,
+              self.shutdownGeneration == shutdownGeneration,
+              let current = try? await self.currentEndpoint(),
+              self.routeGeneration == routeGeneration,
+              self.shutdownGeneration == shutdownGeneration,
+              self.configuredClient(endpoint: current, shutdownGeneration: shutdownGeneration) === client,
+              self.configuredConnection?.matches(endpoint: endpoint, shutdownGeneration: shutdownGeneration) == true,
+              let failure else { return OpenClawChatTransportSendError.notDispatched }
+        return failure
+    }
+
     func acquireServerLease(
         timeoutMs: Double,
         retryTransportFailures: Bool,
@@ -896,28 +913,43 @@ extension GatewayConnection {
         preflightRoute: Route? = nil) async throws -> ServerLease
     {
         let shutdownGeneration = self.shutdownGeneration
+        let expectedRoute: Route = if let preflightRoute {
+            preflightRoute
+        } else {
+            try await self.captureRequiredRoute()
+        }
         _ = try await self.request(
             method: Method.health.rawValue,
             params: nil,
             timeoutMs: timeoutMs,
             retryTransportFailures: retryTransportFailures,
             retryRejectedConnection: retryRejectedConnection,
-            preflightRoute: preflightRoute)
+            preflightRoute: expectedRoute)
         try self.requireCurrentShutdownGeneration(shutdownGeneration)
         let endpoint = try await currentEndpoint()
-        guard let client = configuredClient(
-            endpoint: endpoint,
-            shutdownGeneration: shutdownGeneration)
+        guard self.routeMatchesCurrentState(expectedRoute, endpoint: endpoint),
+              let client = configuredClient(
+                  endpoint: endpoint,
+                  shutdownGeneration: shutdownGeneration)
         else {
             throw OpenClawChatTransportSendError.notDispatched
         }
+        let generation = self.routeGeneration
         guard let socketGeneration = await client.currentConnectionGeneration() else {
-            throw OpenClawChatTransportSendError.notDispatched
+            throw await self.leaseAcquisitionFailure(
+                client: client,
+                endpoint: endpoint,
+                routeGeneration: generation,
+                shutdownGeneration: shutdownGeneration)
         }
         guard let authBinding = await client.authBinding(
             ifCurrentConnectionGeneration: socketGeneration)
         else {
-            throw OpenClawChatTransportSendError.notDispatched
+            throw await self.leaseAcquisitionFailure(
+                client: client,
+                endpoint: endpoint,
+                routeGeneration: generation,
+                shutdownGeneration: shutdownGeneration)
         }
         let lease = ServerLease(
             route: Route(
@@ -929,7 +961,11 @@ extension GatewayConnection {
             endpointRevision: endpoint.revision,
             client: client)
         guard await self.isCurrentServerLease(lease) else {
-            throw OpenClawChatTransportSendError.notDispatched
+            throw await self.leaseAcquisitionFailure(
+                client: client,
+                endpoint: endpoint,
+                routeGeneration: generation,
+                shutdownGeneration: shutdownGeneration)
         }
         return lease
     }

@@ -159,7 +159,7 @@ describe("configSecretFields", () => {
     } as never);
     await expect(fields.save(path, "abc")).resolves.toEqual({
       ok: false,
-      error: "Token format is invalid\nconfigForm.secretSaveReview",
+      error: "Token format is invalid",
     });
     expect(fields.read(path)).toBe("abc");
   });

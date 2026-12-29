@@ -7,6 +7,26 @@ import type { RuntimeConfigState } from "./config-state-model.ts";
 
 export class ConfigDraftConflictError extends Error {}
 
+export function isConfigMutationConflict(error: unknown): boolean {
+  if (error instanceof ConfigDraftConflictError) {
+    return true;
+  }
+  if (!(error instanceof GatewayRequestError) || error.gatewayCode !== ErrorCodes.INVALID_REQUEST) {
+    return false;
+  }
+  const details = isRecord(error.details) ? error.details : null;
+  return (
+    details?.mutationAccepted !== true &&
+    details?.publication === undefined &&
+    details?.persistedConfig === undefined &&
+    (details?.code === "CONFIG_MUTATION_CONFLICT" ||
+      (details?.code === undefined &&
+        /^(?:included )?config changed since last load(?:; re-run config.get and retry)?$/u.test(
+          error.message,
+        )))
+  );
+}
+
 export function configMutationFailure(
   state: RuntimeConfigState,
   error: unknown,
@@ -38,15 +58,9 @@ export function configMutationFailure(
     return { status: "error" as const, message };
   }
   if (
-    error instanceof ConfigDraftConflictError ||
-    (error instanceof GatewayRequestError &&
-      error.gatewayCode === ErrorCodes.INVALID_REQUEST &&
-      details?.persistedConfig === undefined &&
-      ((details?.code === "CONFIG_MUTATION_CONFLICT" && error.retryable) ||
-        (details?.code === undefined &&
-          /^(?:included )?config changed since last load(?:; re-run config.get and retry)?$/u.test(
-            error.message,
-          ))))
+    isConfigMutationConflict(error) &&
+    (details?.code !== "CONFIG_MUTATION_CONFLICT" ||
+      (error instanceof GatewayRequestError && error.retryable))
   ) {
     return { status: "conflict" as const, message };
   }

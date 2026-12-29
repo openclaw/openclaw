@@ -41,6 +41,7 @@ public actor GatewayChannelActor {
     private var connectionGeneration: UInt64 = 0
     private var disconnectedConnectionGeneration: UInt64?
     private var disconnectError: Error?
+    private var lastDisconnectionError: Error?
     var connectWaiters: [UUID: CheckedContinuation<Void, Error>] = [:]
     private let url: URL
     private let token: String?
@@ -539,6 +540,7 @@ public actor GatewayChannelActor {
               self.shouldReconnect
         else { throw CancellationError() }
         self.connected = true
+        self.lastDisconnectionError = nil
         self.reconnectPausedForAuthFailure = false
         self.finalCredentialRejection = nil
         self.connectFailureBackoff.reset()
@@ -1179,6 +1181,7 @@ extension GatewayChannelActor {
         self.task = nil
         disconnectedTask?.cancel(with: .goingAway, reason: nil)
         self.disconnectError = error
+        self.lastDisconnectionError = error
         self.failPending(error, socketLost: shouldReconnect)
         await self.disconnectHandler?(reason, connectionGeneration)
         self.disconnectError = nil
@@ -1571,6 +1574,11 @@ extension GatewayChannelActor {
             connectionGeneration: generation,
             reportSocketLoss: reportSocketLoss,
             responseFormat: responseFormat)
+    }
+
+    public func disconnectionError() -> Error? {
+        guard !self.connected, self.shouldReconnect else { return nil }
+        return self.lastDisconnectionError
     }
 
     public func currentConnectionGeneration() -> UInt64? {

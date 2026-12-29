@@ -1,4 +1,5 @@
 import Foundation
+import OpenClawChatUI
 import OpenClawKit
 import Synchronization
 import Testing
@@ -254,6 +255,81 @@ struct ConfigStoreTests {
             OpenClawConfigFile.saveDict(["browser": ["enabled": false]])
             let document = await ConfigStore.load(gateway: gateway)
             #expect((document.root["browser"] as? [String: Any])?["enabled"] as? Bool == false)
+        }
+    }
+
+    @Test(arguments: [AppState.ConnectionMode.local, .remote], [false, true])
+    func `socket loss after health preserves only same route local editing`(
+        mode: AppState.ConnectionMode, replaceRoute: Bool) async throws
+    {
+        let healthAnswered = Mutex(false)
+        let methods = Mutex<[String]>([])
+        let disconnectReceipt = Mutex<Task<Void, Never>?>(nil)
+        let session = GatewayTestWebSocketSession(taskFactory: {
+            GatewayTestWebSocketTask(sendHook: { socket, message, _ in
+                guard let method = GatewayWebSocketTestSupport.requestMethod(from: message),
+                      method == "health" || method == "config.get" else { return }
+                methods.withLock { $0.append(method) }
+                guard method == "health",
+                      let id = GatewayWebSocketTestSupport.requestID(from: message) else { return }
+                healthAnswered.withLock { $0 = true }
+                socket.emitReceiveSuccess(.data(Data(
+                    #"{"type":"res","id":"\#(id)","ok":true,"payload":{}}"#.utf8)))
+                socket.emitReceiveFailure(NSError(
+                    domain: NSPOSIXErrorDomain,
+                    code: Int(POSIXErrorCode.ECONNRESET.rawValue)))
+            }, receiveHook: { socket, index in
+                if index == 0 { return .data(GatewayWebSocketTestSupport.connectChallengeData()) }
+                return .data(GatewayWebSocketTestSupport
+                    .connectOkData(id: socket.snapshotConnectRequestID() ?? "connect"))
+            })
+        })
+        let gateway = GatewayConnection(configProvider: {
+            let answered = healthAnswered.withLock { $0 }
+            if answered, let receipt = disconnectReceipt.withLock({ $0 }) { await receipt.value }
+            return (
+                url: URL(string: "ws://127.0.0.1:1")!,
+                token: answered && replaceRoute ? "replacement-route" : nil,
+                password: nil)
+        }, sessionBox: WebSocketSessionBox(session: session))
+        let receipt = Task {
+            for await delivery in await gateway.subscribe() {
+                if case .disconnected = delivery.event { return }
+            }
+        }
+        disconnectReceipt.withLock { $0 = receipt }
+        await gateway._test_waitForSubscriber()
+        do {
+            try await self.withOverrides(mode: mode, .init()) {
+                OpenClawConfigFile.saveDict(["browser": ["enabled": false]])
+                var document = await ConfigStore.load(gateway: gateway)
+                #expect(methods.withLock { $0 } == ["health"])
+                if mode == .local, !replaceRoute {
+                    #expect((document.root["browser"] as? [String: Any])?["enabled"] as? Bool == false)
+                    document.root["browser"] = ["enabled": true]
+                    try await ConfigStore.save(document)
+                    #expect((OpenClawConfigFile.loadDict()["browser"] as? [String: Any])?["enabled"] as? Bool == true)
+                } else {
+                    do {
+                        try await ConfigStore.save(document)
+                        Issue.record("Expected remote or changed-route load failure to prevent saving")
+                    } catch {
+                        if replaceRoute {
+                            #expect(error is OpenClawChatTransportSendError)
+                        } else {
+                            #expect((error as NSError).domain == NSPOSIXErrorDomain)
+                            #expect((error as NSError).code == Int(POSIXErrorCode.ECONNRESET.rawValue))
+                        }
+                    }
+                    #expect((OpenClawConfigFile.loadDict()["browser"] as? [String: Any])?["enabled"] as? Bool == false)
+                }
+            }
+            receipt.cancel()
+            await gateway.shutdown()
+        } catch {
+            receipt.cancel()
+            await gateway.shutdown()
+            throw error
         }
     }
 
