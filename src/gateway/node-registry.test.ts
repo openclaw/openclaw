@@ -662,6 +662,7 @@ describe("gateway/node-registry", () => {
           ? undefined
           : {
               "worker.worker-connection.request": request,
+              "gateway.preauth-handshake": request,
               "approvals.worker-tool-admission": 130_000,
               "worker.worker-connection-contract.worker-admission-deadline": 70_000,
               "unrelated.operation": 123,
@@ -685,6 +686,7 @@ describe("gateway/node-registry", () => {
             ? {
                 connectionTimeouts: {
                   requestTimeoutMs: expected,
+                  ...(request !== undefined && request > 0 ? { admissionTimeoutMs: request } : {}),
                   admissionDeadlineMs: request === undefined ? 120_000 : 70_000,
                   toolAdmissionTimeoutMs: request === undefined ? 1_280_000 : 130_000,
                   execApprovalTimeoutMs: 1_810_000,

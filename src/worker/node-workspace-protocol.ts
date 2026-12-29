@@ -21,7 +21,7 @@ const OUTPUT_MAX_BYTES = 64 * 1024;
 const STDERR_MAX_BYTES = 16 * 1024;
 const ARGV_MAX_ITEMS = 128;
 const ARG_MAX_BYTES = 128 * 1024;
-const TIMEOUT_MAX_MS = 10 * 60 * 1000;
+export const NODE_WORKER_WORKSPACE_TIMEOUT_MAX_MS = 10 * 60 * 1000;
 export const NODE_WORKSPACE_VALIDATE_DEVICE_FOLDER_COMMAND =
   "openclaw-internal-workspace-validate-device-folder";
 export const NODE_WORKSPACE_DRAIN_COMMAND = "openclaw-internal-workspace-drain";
@@ -108,7 +108,7 @@ const WorkspaceInput = workerProtocolObject({
         typeof value === "number" &&
         Number.isSafeInteger(value) &&
         value >= 1 &&
-        value <= TIMEOUT_MAX_MS,
+        value <= NODE_WORKER_WORKSPACE_TIMEOUT_MAX_MS,
       { error: "INVALID_REQUEST: workspace command timeout is invalid" },
     )
     .optional(),

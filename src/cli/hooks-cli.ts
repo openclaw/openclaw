@@ -605,11 +605,7 @@ export function registerHooksCli(program: Command): void {
       "--pre-tool-use-unavailable <mode>",
       "PreToolUse fallback mode when the originating relay is unavailable",
     )
-    .option(
-      "--timeout <ms>",
-      "Gateway timeout in ms",
-      String(resolveTimeoutMs("cli.hooks-cli", 5000)),
-    )
+    .option("--timeout <ms>", "Gateway timeout in ms")
     .action(async (opts: NativeHookRelayCliOptions) =>
       runOneShotHooksCliAction(() => runNativeHookRelayCli(opts)),
     );

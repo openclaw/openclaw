@@ -299,13 +299,17 @@ describe("meeting Chrome transport", () => {
     },
   );
 
-  it("enables output generations when the node host advertises support", async () => {
-    const { transport, nodeAudioTransport } = mockTransport({}, true);
+  it("forwards the node host audio cap and enables advertised output generations", async () => {
+    const { transport, nodeAudioTransport, createNodeAudioTransport } = mockTransport({}, true);
     const invoke = vi.fn(async ({ params }: { params: { action: string } }) => {
       return params.action === "start"
         ? {
             payload: {
-              audioBridge: { type: "node-command-pair", outputGeneration: true },
+              audioBridge: {
+                type: "node-command-pair",
+                outputGeneration: true,
+                audioPullMaxMs: 4500,
+              },
               bridgeId: "bridge-1",
               launched: true,
             },
@@ -316,6 +320,9 @@ describe("meeting Chrome transport", () => {
 
     const result = await transport.launchOnNode({ ...launchParams, runtime });
     expect(result.audioBridge).toMatchObject({ type: "node-command-pair", providerId: "openai" });
+    expect(createNodeAudioTransport).toHaveBeenCalledWith(
+      expect.objectContaining({ audioPullMaxMs: 4500 }),
+    );
     expect(runtime.nodes.invoke).toHaveBeenCalledWith(
       expect.objectContaining({
         params: expect.objectContaining({

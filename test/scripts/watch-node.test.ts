@@ -55,8 +55,8 @@ async function expectEscalation(
   expect(child.signals).toEqual(["SIGTERM"]);
 
   await vi.advanceTimersByTimeAsync(1);
-  await expect(settled).resolves.toBe(process.platform === "win32" ? 143 : "SIGKILL");
   expect(child.signals).toEqual(["SIGTERM", "SIGKILL"]);
+  await expect(settled).resolves.toBe(process.platform === "win32" ? 143 : "SIGKILL");
 }
 
 it.each([false, true])(
@@ -75,6 +75,15 @@ it.each([false, true])(
     await expectEscalation(watch, child, repair ? 5_000 : 335_000);
   },
 );
+
+it.each([6000, 400_000])("keeps the watch exit margin over a %i ms service stop", async (stop) => {
+  const child = new FakeChild();
+  const watch = start([child], undefined, {
+    OPENCLAW_TIMEOUTS: JSON.stringify({ "gateway.service-stop": stop }),
+  });
+  await watchReady();
+  await expectEscalation(watch, child, stop + 5000);
+});
 
 it("force-cleans the child process group when the leader exits after shutdown", async () => {
   const child = new FakeChild(4_242);

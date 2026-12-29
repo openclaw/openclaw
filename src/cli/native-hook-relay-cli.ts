@@ -74,9 +74,15 @@ export async function runNativeHookRelayCli(opts: NativeHookRelayCliOptions): Pr
   const event = readRequiredOption(opts.event, "event");
   let timeoutMs: number;
   try {
+    const config =
+      opts.timeout === undefined
+        ? await import("../config/gateway-dispatch-config.js")
+            .then(({ readGatewayDispatchConfig }) => readGatewayDispatchConfig())
+            .catch(() => undefined)
+        : undefined;
     timeoutMs = parseTimeoutMsWithFallback(
       opts.timeout,
-      resolveTimeoutMs("cli.native-hook-relay-cli", 5_000),
+      resolveTimeoutMs("cli.native-hook-relay-cli", 5_000, config),
       { invalidType: "error" },
     );
   } catch (error) {

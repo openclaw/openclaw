@@ -30,11 +30,7 @@ function addAccountOptions(command: Command): Command {
     .option("--port <port>", "Local Gateway port")
     .option("--token-file <path>", "Read the Gateway token from a file")
     .option("--password-file <path>", "Read the Gateway password from a file")
-    .option(
-      "--timeout <ms>",
-      "Gateway connection and request timeout in ms",
-      String(resolveTimeoutMs("cli.models-cli.add-account-options", 30000)),
-    )
+    .option("--timeout <ms>", "Gateway connection and request timeout in ms")
     .option("--json", "Output JSON", false);
 }
 

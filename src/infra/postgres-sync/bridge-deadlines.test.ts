@@ -25,15 +25,16 @@ it.each([
   { connect: 180_000, transport: 10_000, statement: 90_000, elapsed: 189_999 },
   { connect: 60_000, transport: 10_000, statement: 1000, elapsed: 69_999 },
   { connect: 180_000, transport: 150_000, statement: 1000, elapsed: 479_999 },
+  { connect: 60_000, transport: 10_000, statement: 120_000, elapsed: 50_000, configured: true },
 ])(
   "allows connect and read-only setup to finish at $elapsed ms",
-  ({ connect, transport, statement, elapsed }) => {
+  ({ connect, transport, statement, elapsed, configured }) => {
     vi.stubEnv(
       "OPENCLAW_TIMEOUTS",
       JSON.stringify({
         "infra.postgres-connect": connect,
         "infra.bridge.transport": transport,
-        "infra.postgres-statement": 75_000,
+        "infra.postgres-statement": configured ? statement : 75_000,
       }),
     );
     const service = new MessageChannel();
@@ -79,7 +80,7 @@ it.each([
     try {
       withEngineStoreAdmission(() => {
         const db = new PostgresSyncConnection("postgres:///unused", "test", anchor, "test", {
-          statementTimeoutMs: statement,
+          ...(configured ? {} : { statementTimeoutMs: statement }),
           readOnly: true,
         });
         db.exec("SELECT 7");
@@ -108,7 +109,11 @@ const after = (ms: number) =>
     setTimeout(resolve, ms);
   });
 
-async function workerFixture(transportTimeoutMs: number, connectTimeoutMs = 60_000) {
+async function workerFixture(
+  transportTimeoutMs: number,
+  connectTimeoutMs = 60_000,
+  statementTimeoutMs = 1000,
+) {
   await import("./bridge.worker.js");
   vi.useFakeTimers();
   const port = new EventEmitter();
@@ -132,11 +137,16 @@ async function workerFixture(transportTimeoutMs: number, connectTimeoutMs = 60_0
       connectTimeoutMs,
       transportTimeoutMs,
       lockTimeoutMs: 60_000,
-      statementTimeoutMs: 1000,
+      statementTimeoutMs,
       readOnly: true,
     },
   });
-  return { port, send, end, connect, query, control };
+  async function open() {
+    port.emit("message", { operation: "connect", schema: "test", id: 1, deadlineMs: 120_000 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(send.mock.lastCall?.[0]).toHaveProperty("result");
+  }
+  return { port, send, end, connect, query, control, open };
 }
 
 it("allows a slow idle validation, reconnect and read-only setup before starting the statement watchdog", async () => {
@@ -146,6 +156,7 @@ it("allows a slow idle validation, reconnect and read-only setup before starting
     port,
     send,
     end,
+    open,
     connect: connectClient,
     query,
   } = await workerFixture(transport, connect);
@@ -168,9 +179,7 @@ it("allows a slow idle validation, reconnect and read-only setup before starting
     }
     return result;
   });
-  port.emit("message", { operation: "connect", schema: "test", id: 1, deadlineMs: 120_000 });
-  await vi.advanceTimersByTimeAsync(0);
-  expect(send.mock.lastCall?.[0]).toHaveProperty("result");
+  await open();
   recovering = true;
   port.emit("message", {
     operation: "query",
@@ -213,8 +222,12 @@ it("allows a slow idle validation, reconnect and read-only setup before starting
   expect(vi.getTimerCount()).toBe(0);
 });
 
-async function busyWorker(transport: number, probe: () => Promise<boolean>, validationMs = 0) {
-  const { port, send, end, connect, query, control } = await workerFixture(transport);
+async function busyWorker(
+  transport: number,
+  probe: () => Promise<boolean>,
+  validate?: () => Promise<void>,
+) {
+  const { port, send, end, connect, query, control, open } = await workerFixture(transport);
   let statement = Promise.withResolvers<void>();
   query.mockImplementation(async (input) => {
     if (typeof input === "string" && input.includes("FROM pg_stat_activity")) {
@@ -224,8 +237,8 @@ async function busyWorker(transport: number, probe: () => Promise<boolean>, vali
       if (input.text.includes("pg_backend_pid()")) {
         return { ...result, rows: [{ backend_pid: 73 }] };
       }
-      if (input.text === "SELECT 1" && validationMs) {
-        await after(validationMs);
+      if (input.text === "SELECT 1") {
+        await validate?.();
       }
       if (input.text === "SELECT 7") {
         await statement.promise;
@@ -233,9 +246,7 @@ async function busyWorker(transport: number, probe: () => Promise<boolean>, vali
     }
     return result;
   });
-  port.emit("message", { operation: "connect", schema: "test", id: 1, deadlineMs: 120_000 });
-  await vi.advanceTimersByTimeAsync(0);
-  expect(send.mock.lastCall?.[0]).toHaveProperty("result");
+  await open();
   function start(id: number, cutoffMs: number) {
     statement = Promise.withResolvers<void>();
     port.emit("message", {
@@ -247,16 +258,16 @@ async function busyWorker(transport: number, probe: () => Promise<boolean>, vali
       deadlineMs: 31_000,
       workerCutoffAtMs: performance.now() + cutoffMs,
       busyServerGraceMs: 35_000,
-      ...(validationMs ? { reconnectIfIdle: true, validateIfIdle: true } : {}),
+      ...(validate ? { reconnectIfIdle: true, validateIfIdle: true } : {}),
     } satisfies BridgeRequest);
     return statement.resolve;
   }
-  return { start, send, end, primary: connect.mock.contexts[0], control };
+  return { start, send, end, connect, primary: connect.mock.contexts[0], control };
 }
 
 it("grants only confirmed busy time from the capped cutoff, without exceeding the request's grace", async () => {
   const probe = vi.fn().mockResolvedValue(true);
-  const { start, end, primary, control } = await busyWorker(120_000, probe, 500);
+  const { start, end, primary, control } = await busyWorker(120_000, probe, () => after(500));
   const finish = start(2, 1000);
   await vi.advanceTimersByTimeAsync(999);
   expect(probe).not.toHaveBeenCalled();
@@ -274,21 +285,81 @@ it("grants only confirmed busy time from the capped cutoff, without exceeding th
   expect(vi.getTimerCount()).toBe(0);
 });
 
-it("does not extend idle setup or start a statement after its absolute cutoff", async () => {
-  const probe = vi.fn().mockResolvedValue(true);
-  const { start, send, end, primary, control } = await busyWorker(120_000, probe, 1001);
-  start(2, 1000);
-  await vi.advanceTimersByTimeAsync(1000);
-  expect(end.mock.contexts).toContain(primary);
-  await vi.advanceTimersByTimeAsync(1);
-  expect(send.mock.lastCall?.[0]).toMatchObject({
-    id: 2,
-    error: { message: "PostgreSQL connection setup timed out" },
-  });
-  expect(probe).not.toHaveBeenCalled();
-  expect(Atomics.load(control, 1)).toBe(0);
-  expect(vi.getTimerCount()).toBe(0);
-});
+it.each(["late reply", "watchdog disconnect"])(
+  "does not reconnect or start a statement after idle setup expires (%s)",
+  async (outcome) => {
+    const probe = vi.fn().mockResolvedValue(true);
+    const pending = Promise.withResolvers<void>();
+    const { start, send, end, connect, primary, control } = await busyWorker(
+      120_000,
+      probe,
+      () => pending.promise,
+    );
+    if (outcome === "watchdog disconnect") {
+      end.mockImplementationOnce(async () => pending.reject(new Error("connection ended")));
+    }
+    start(2, 1000);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(end.mock.contexts).toContain(primary);
+    await vi.advanceTimersByTimeAsync(1);
+    pending.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(connect).toHaveBeenCalledTimes(1);
+    expect(send.mock.lastCall?.[0]).toMatchObject({
+      id: 2,
+      error: { message: "PostgreSQL connection setup timed out" },
+    });
+    expect(probe).not.toHaveBeenCalled();
+    expect(Atomics.load(control, 1)).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);
+
+it.each([
+  { statement: 90_000, endsAt100s: 2 },
+  { statement: 120_000, endsAt100s: 1 },
+])(
+  "runs a 100s statement after a 50s idle reconnect (statement timeout: $statement ms)",
+  async ({ statement, endsAt100s }) => {
+    const { port, send, end, connect, query, open } = await workerFixture(
+      10_000,
+      60_000,
+      statement,
+    );
+    await open();
+    connect.mockImplementationOnce(() => after(50_000));
+    query.mockImplementation(async (input) => {
+      if (typeof input === "object" && input.text === "SELECT 1") {
+        throw new Error("idle connection lost");
+      }
+      if (typeof input === "object" && input.text === "SELECT 7") {
+        await after(100_000);
+      }
+      return result;
+    });
+    port.emit("message", {
+      operation: "query",
+      schema: "test",
+      parameters: [],
+      sql: "SELECT 7",
+      reconnectIfIdle: true,
+      validateIfIdle: true,
+      id: 2,
+      deadlineMs: statement + 30_000,
+    } satisfies BridgeRequest);
+    await vi.advanceTimersByTimeAsync(99_999);
+    expect(connect).toHaveBeenCalledTimes(2);
+    expect(end).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(end).toHaveBeenCalledTimes(endsAt100s);
+    await vi.advanceTimersByTimeAsync(49_999);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(end).toHaveBeenCalledTimes(endsAt100s);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(send.mock.lastCall?.[0]).toMatchObject({ id: 2, result: { command: "SELECT" } });
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);
 
 it.each([false, true])(
   "ignores a late busy=%s probe after the caller starts its next request",

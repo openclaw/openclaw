@@ -32,10 +32,11 @@ type WatchExit = number | ProcessSignal;
 type TimerHandle = ReturnType<typeof setTimeout>;
 type WatchPathClassifier = ReturnType<typeof createRunNodePathClassifier>;
 
-const resolveWatchShutdownGraceMs = (args: string[]) =>
+const resolveWatchShutdownGraceMs = (args: string[], env: NodeJS.ProcessEnv = process.env) =>
   isForegroundGatewayRunArgv([process.execPath, WATCH_NODE_RUNNER, ...args])
-    ? GATEWAY_SERVICE_STOP_TIMEOUT_MS + GATEWAY_SUPERVISOR_EXIT_MARGIN_MS
-    : resolveTimeoutMs("dev.child.shutdown", 5_000);
+    ? resolveTimeoutMs("gateway.service-stop", GATEWAY_SERVICE_STOP_TIMEOUT_MS, env) +
+      GATEWAY_SUPERVISOR_EXIT_MARGIN_MS
+    : resolveTimeoutMs("dev.child.shutdown", 5_000, env);
 
 type WatchLock = {
   pid: number;
@@ -403,7 +404,7 @@ export async function runWatchMain(): Promise<WatchExit> {
         exitSignal: ProcessSignal | null,
       ) => void,
     ) => {
-      shutdownGraceMs = resolveWatchShutdownGraceMs(childArgs.slice(1));
+      shutdownGraceMs = resolveWatchShutdownGraceMs(childArgs.slice(1), spawnEnv);
       watchProcess = spawn(process.execPath, childArgs, {
         cwd,
         detached: useChildProcessGroup,

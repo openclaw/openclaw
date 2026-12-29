@@ -86,6 +86,7 @@ import {
   gitTargetSupportsReleaseUpdates,
   resolveTarget,
   resolveTargetKind,
+  resolveTargetTimeoutMs,
   type UpdateTarget,
 } from "./target.js";
 
@@ -197,7 +198,11 @@ export async function prepareUpdate(params: {
   const resolveCandidate = (
     options: Omit<Parameters<typeof resolveTarget>[0], "channel" | "timeoutMs">,
   ) =>
-    resolveTarget({ ...options, channel, timeoutMs: remainingMs() }).catch((error: unknown) => {
+    resolveTarget({
+      ...options,
+      channel,
+      timeoutMs: Math.min(resolveTargetTimeoutMs(timeoutMs, env), remainingMs()),
+    }).catch((error: unknown) => {
       throw error instanceof UpdatePreMutationError
         ? error
         : new UpdatePreMutationError("no-target", `No update target: ${formatErrorMessage(error)}`);

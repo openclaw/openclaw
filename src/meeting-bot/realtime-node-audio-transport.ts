@@ -1,3 +1,4 @@
+import { asSafeIntegerInRange } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import { resolveTimeoutMs } from "../config/timeout-defaults.js";
@@ -24,7 +25,9 @@ export function createNodeMeetingRealtimeAudioTransport(params: {
   logScope: string;
   logPrefix: string;
   audioFormat?: MeetingRealtimeAudioFormat;
+  audioPullMaxMs?: number;
 }): MeetingRealtimeAudioTransport {
+  const audioPullMaxMs = asSafeIntegerInRange(params.audioPullMaxMs, { min: 1 }) ?? 2_000;
   let stopped = false;
   let inputStarted = false;
   let consecutiveInputErrors = 0;
@@ -87,7 +90,10 @@ export function createNodeMeetingRealtimeAudioTransport(params: {
             break;
           }
           try {
-            const timeoutMs = resolveTimeoutMs("meeting-bot.realtime-node-audio-transport", 250);
+            const timeoutMs = Math.min(
+              resolveTimeoutMs("meeting-bot.realtime-node-audio-transport", 250),
+              audioPullMaxMs,
+            );
             const raw = await invoke(
               "pullAudio",
               { timeoutMs },

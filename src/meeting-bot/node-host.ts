@@ -19,6 +19,7 @@ import { MeetingNodeAudioPullWaiters } from "./node-audio-pull-waiters.js";
 
 export type { MeetingNodeAudioConfig } from "./node-audio-config.js";
 
+const nodeAudioPullMaxMs = () => resolveTimeoutMs("meeting-bot.audio-pull-max", 2_000);
 const NODE_BRIDGE_TERMINATION_GRACE_MS = 2_000;
 const nodeBridgeInputDrainMs = () =>
   resolveTimeoutMs(
@@ -311,7 +312,7 @@ export function createMeetingNodeHost(options: MeetingNodeHostOptions): {
     }
     const timeoutMs = Math.min(
       asPositiveFiniteNumber(params.timeoutMs) ?? resolveTimeoutMs("meeting-bot.audio-pull", 250),
-      resolveTimeoutMs("meeting-bot.audio-pull-max", 2_000),
+      nodeAudioPullMaxMs(),
     );
     if (session.chunks.length === 0 && !session.closed) {
       await session.waiters.wait(timeoutMs);
@@ -422,7 +423,7 @@ export function createMeetingNodeHost(options: MeetingNodeHostOptions): {
     let bridgeId: string | undefined;
     let audioBridge:
       | { type: "external-command" }
-      | { type: "node-command-pair"; outputGeneration: true }
+      | { type: "node-command-pair"; outputGeneration: true; audioPullMaxMs: number }
       | undefined;
     if (mode && options.talkBackModes.has(mode)) {
       audioRuntime = await prepareMeetingNodeAudio(
@@ -451,7 +452,11 @@ export function createMeetingNodeHost(options: MeetingNodeHostOptions): {
           mode,
         });
         bridgeId = session.id;
-        audioBridge = { type: "node-command-pair", outputGeneration: true };
+        audioBridge = {
+          type: "node-command-pair",
+          outputGeneration: true,
+          audioPullMaxMs: nodeAudioPullMaxMs(),
+        };
       }
     }
 

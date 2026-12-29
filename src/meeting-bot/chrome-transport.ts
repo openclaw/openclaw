@@ -490,6 +490,7 @@ function createMeetingChromeTransportWithAudioPolicy<
         nodeId,
         bridgeId: result.bridgeId,
         audioFormat: params.config.chrome.audioFormat,
+        audioPullMaxMs: result.audioBridge.audioPullMaxMs,
         logger: params.logger,
         commandName: options.nodeCommandName,
         logScope: options.platform.logScope,

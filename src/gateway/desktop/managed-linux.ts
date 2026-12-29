@@ -333,16 +333,19 @@ export function createManagedLinuxDesktop(
   };
 
   const waitUntilReady = async (active: ManagedResources) => {
-    const deadline = Date.now() + getManagedReadinessTimeoutMs();
+    const readinessMs = getManagedReadinessTimeoutMs();
+    const probeMs = resolveTimeoutMs("gateway.managed-linux.wait-until-ready", 1_000);
+    const deadline = Date.now() + readinessMs;
     let lastProbe = "unreachable";
     for (;;) {
-      if (stopping) {
+      const remaining = deadline - Date.now();
+      if (stopping || remaining <= 0) {
         break;
       }
       const probe = await probeRfbServer({
         host: "127.0.0.1",
         port: active.port,
-        timeoutMs: resolveTimeoutMs("gateway.managed-linux.wait-until-ready", 1_000),
+        timeoutMs: Math.min(probeMs, remaining),
         vncPassword: active.password,
       });
       if (probe.kind === "auth-rejected") {
@@ -354,14 +357,15 @@ export function createManagedLinuxDesktop(
       if (probe.kind === "rfb" && probe.securityTypes.includes(2)) {
         return;
       }
-      if (Date.now() >= deadline) {
+      const leftMs = deadline - Date.now();
+      if (leftMs <= 0) {
         break;
       }
-      await sleepWithAbort(MANAGED_READINESS_POLL_MS, undefined, { ref: false });
+      await sleepWithAbort(Math.min(MANAGED_READINESS_POLL_MS, leftMs), undefined, { ref: false });
     }
     assertStartupCurrent();
     throw new Error(
-      `managed Linux desktop did not become ready on 127.0.0.1:${active.port} within ${getManagedReadinessTimeoutMs()}ms (last check: ${lastProbe})`,
+      `managed Linux desktop did not become ready on 127.0.0.1:${active.port} within ${readinessMs}ms (last check: ${lastProbe})`,
     );
   };
 

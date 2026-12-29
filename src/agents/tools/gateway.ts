@@ -536,7 +536,9 @@ export async function callGatewayTool<T = Record<string, unknown>>(
     ignoreEnvUrlOverride: gateway.ignoreEnvUrlOverride,
     method,
     params: callParams,
-    timeoutMs,
+    ...(opts?.timeoutMs === undefined && timeoutMs !== null
+      ? { defaultRequestTimeoutMs: timeoutMs }
+      : { timeoutMs }),
     signal: extra?.signal,
     expectFinal: extra?.expectFinal,
     onHelloOk: extra?.onHelloOk,

@@ -22,6 +22,7 @@ import {
   type NodeWorkerSandboxExecRequest,
 } from "../../worker/node-sandbox-exec-protocol.js";
 import {
+  NODE_WORKER_WORKSPACE_TIMEOUT_MAX_MS,
   NODE_WORKSPACE_VALIDATE_DEVICE_FOLDER_COMMAND,
   parseNodeWorkerWorkspaceExecResult,
   type NodeWorkerWorkspaceExecInput,
@@ -196,7 +197,9 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
         ? [NODE_WORKSPACE_GIT_INSPECTION_COMMAND, ...command.argv.slice(3)]
         : [...command.argv],
       ...(command.input === undefined ? {} : { input: command.input }),
-      ...(command.transfer ? {} : { timeoutMs: commandTimeoutMs }),
+      ...(command.transfer && commandTimeoutMs > NODE_WORKER_WORKSPACE_TIMEOUT_MAX_MS
+        ? {}
+        : { timeoutMs: commandTimeoutMs }),
       ...(command.resetWorkspace === undefined ? {} : { resetWorkspace: command.resetWorkspace }),
       ...(command.transfer === undefined ? {} : { transfer: command.transfer }),
       ...(command.seed === undefined ? {} : { seed: command.seed }),

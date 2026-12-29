@@ -416,13 +416,15 @@ async function withModelsAccountsGateway<T>(
   run: (context: ModelsAccountsGatewayContext) => Promise<T>,
 ): Promise<T> {
   const localPortOverride = resolveGatewayLocalPortOverride(options);
-  const timeoutMs = resolveTimerTimeoutMs(
-    parseTimeoutMsWithFallback(options.timeout, resolveTimeoutMs("cli.models.accounts", 30_000), {
-      invalidType: "error",
-    }),
-    resolveTimeoutMs("cli.models.accounts", 30_000),
-  );
+  const explicitTimeoutMs =
+    options.timeout === undefined
+      ? undefined
+      : parseTimeoutMsWithFallback(options.timeout, 30_000, { invalidType: "error" });
   const config = await readGatewayDispatchConfigWithShellEnvFallback();
+  const timeoutMs = resolveTimerTimeoutMs(
+    explicitTimeoutMs,
+    resolveTimeoutMs("cli.models.accounts", 30_000, config),
+  );
   const { gatewayToken: token, gatewayPassword: password } = resolveGatewayAuthOptions(options);
   const bootstrap = await resolveGatewayClientBootstrap({
     config,

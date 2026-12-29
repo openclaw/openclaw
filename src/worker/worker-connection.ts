@@ -102,7 +102,7 @@ export class WorkerConnection {
     const defaults = readWorkerConnectionTimeouts();
     this.admissionTimeoutMs = resolvePositiveTimeout(
       options.admissionTimeoutMs,
-      DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS,
+      defaults.admissionTimeoutMs ?? DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS,
     );
     this.admissionDeadlineMs = resolvePositiveTimeout(
       options.admissionDeadlineMs,

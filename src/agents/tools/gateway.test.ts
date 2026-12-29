@@ -155,7 +155,13 @@ describe("gateway tool defaults", () => {
     async (callTimeoutMs, timeoutMs, expected) => {
       mocks.config = { gateway: { callTimeoutMs } };
       await callInProcessGatewayTool("health", {}, { timeoutMs });
-      expect(capturedGatewayCall().timeoutMs).toBe(expected);
+      const call = capturedGatewayCall();
+      if (timeoutMs === undefined) {
+        expect(call.timeoutMs).toBeUndefined();
+        expect(call.defaultRequestTimeoutMs).toBe(expected);
+      } else {
+        expect(call.timeoutMs).toBe(expected);
+      }
     },
   );
 

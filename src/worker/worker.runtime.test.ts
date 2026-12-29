@@ -1418,6 +1418,7 @@ it.each(["initial admission", "running turn"] as const)(
     const launch = descriptor(path.join(workspaceDir, "gateway.sock"), workspaceDir);
     const connectionTimeouts = {
       requestTimeoutMs: phase === "initial admission" ? 5_000 : 90_000,
+      admissionTimeoutMs: 45_000,
       admissionDeadlineMs: 70_000,
       toolAdmissionTimeoutMs: 130_000,
       execApprovalTimeoutMs: 190_000,

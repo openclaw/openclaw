@@ -376,13 +376,13 @@ export async function isProcessGroupGoneByCensusAsync(pgid: number): Promise<boo
   }
 }
 
-function darwinPids(filter: "-g" | "-P", ids: number[], timeout: number) {
+function darwinPids(filter: "-g" | "-P", ids: number[], timeout: number, cap = 1_000) {
   if (timeout < 1) {
     return undefined;
   }
   const result = spawnSync("/usr/bin/pgrep", ["-a", filter, ids.join(",")], {
     encoding: "utf8",
-    timeout: Math.min(1_000, Math.floor(timeout)),
+    timeout: Math.min(cap, Math.floor(timeout)),
   });
   if (result.error || result.stderr?.trim()) {
     return undefined;
@@ -397,18 +397,17 @@ function darwinPids(filter: "-g" | "-P", ids: number[], timeout: number) {
   return pids.every((pid) => Number.isSafeInteger(pid) && pid > 0) ? pids : undefined;
 }
 
-export function hasLiveOwnedProcessGroupMembers(
-  timeoutMs = resolveTimeoutMs(
+export function hasLiveOwnedProcessGroupMembers(timeoutMs?: number): boolean | undefined {
+  const cap = resolveTimeoutMs(
     "process.service-child-group-ownership.has-live-owned-process-group-members",
     1_000,
-  ),
-): boolean | undefined {
-  let budget = Math.max(1, Math.min(1_000, timeoutMs));
+  );
+  let budget = Math.max(1, Math.min(cap, timeoutMs ?? Infinity));
   let observedOwner = false;
   try {
     if (process.platform === "darwin" && !process.versions.bun) {
       const started = performance.now();
-      const group = darwinPids("-g", [process.pid], budget);
+      const group = darwinPids("-g", [process.pid], budget, cap);
       if (group?.length === 1 && group[0] === process.pid) {
         return false;
       }

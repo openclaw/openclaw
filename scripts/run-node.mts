@@ -1113,8 +1113,8 @@ const runNodeChild = async (deps: RunNodeDeps, args: string[], execPath = deps.e
   deps.cancellation.signal.throwIfAborted();
   const useProcessGroup = shouldUseRunNodeChildProcessGroup(deps);
   const shutdownGraceMs = isForegroundGatewayRunArgv([deps.execPath, "openclaw.mjs", ...deps.args])
-    ? GATEWAY_SERVICE_STOP_TIMEOUT_MS
-    : resolveTimeoutMs("dev.child.shutdown", 5_000);
+    ? resolveTimeoutMs("gateway.service-stop", GATEWAY_SERVICE_STOP_TIMEOUT_MS, deps.env)
+    : resolveTimeoutMs("dev.child.shutdown", 5_000, deps.env);
   const acceptShutdownGrace =
     getCommandArgsWithRootOptions([deps.execPath, "openclaw.mjs", ...deps.args], {
       commandPath: ["qa", "mantis", "run"],

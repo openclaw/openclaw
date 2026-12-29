@@ -1336,6 +1336,32 @@ describe("callGateway error details", () => {
     },
   );
 
+  it.each([
+    [undefined, 10_000],
+    [45_000, 45_000],
+  ] as const)(
+    "keeps preauth %s independent of a short default request",
+    async (preauth, expected) => {
+      const env = captureEnv([
+        "OPENCLAW_HANDSHAKE_TIMEOUT_MS",
+        "OPENCLAW_TEST_HANDSHAKE_TIMEOUT_MS",
+      ]);
+      try {
+        deleteTestEnvValue("OPENCLAW_HANDSHAKE_TIMEOUT_MS");
+        deleteTestEnvValue("OPENCLAW_TEST_HANDSHAKE_TIMEOUT_MS");
+        getRuntimeConfig.mockReturnValue({
+          gateway: { mode: "local", callTimeoutMs: 250 },
+          timeouts: preauth === undefined ? undefined : { "gateway.preauth-handshake": preauth },
+        });
+        await callGateway({ method: "health" });
+        expect(eventLoopReadyState.calls[0]?.maxWaitMs).toBe(expected);
+        expect(lastRequestOptions?.opts?.timeoutMs).toBe(250);
+      } finally {
+        env.restore();
+      }
+    },
+  );
+
   it("starts an equal configured request budget on hello, not at startup", async () => {
     startMode = "silent";
     vi.useFakeTimers();

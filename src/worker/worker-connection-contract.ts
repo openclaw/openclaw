@@ -45,7 +45,6 @@ export type WorkerConnectionOptions = Partial<WorkerConnectionTimeouts> & {
   endpoint: WorkerConnectionEndpoint;
   connectParams: WorkerConnectParams;
   reconnectBackoff?: BackoffPolicy;
-  admissionTimeoutMs?: number;
   createSocket?: (url: string, options: GatewayWebSocketClientOptions) => WebSocket;
   heartbeatParams?: () => Pick<WorkerHeartbeatParams, "githubGeneration">;
   onHeartbeat?: (result: WorkerHeartbeatResult, assertCurrent: () => void) => Promise<void>;

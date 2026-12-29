@@ -52,6 +52,50 @@ import * as targets from "./target.js";
 const exec = promisify(execFile);
 
 it.each([
+  { configured: undefined, expected: 179_750 },
+  { configured: 2_500, expected: 2_500 },
+  { configured: 200_000, expected: 179_750 },
+])(
+  "limits the Git target lookup to $expected ms during preparation",
+  async ({ configured, expected }) => {
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+    const sha = "a".repeat(40);
+    const start = Date.now();
+    const slot = vi.spyOn(installationIdentity, "checkUpdateInstallationSlot").mockResolvedValue();
+    vi.spyOn(Date, "now").mockImplementation(() => start + (slot.mock.calls.length ? 250 : 0));
+    const git = vi
+      .spyOn(processExec, "runCommandWithTimeout")
+      .mockRejectedValue(new Error("fixture lookup"));
+    try {
+      openOpenClawStateDatabase({ env: process.env });
+      const run = await createUpdateRunAsync({ trigger: "cli" });
+      const result = await prepareUpdate({
+        runId: run.runId,
+        runningRoot: root,
+        runningVersion: VERSION,
+        channel: "dev",
+        sha,
+        gitPin: { ref: sha, yes: true, json: false },
+        timeoutMs: 180_000,
+        env: { ...process.env, OPENCLAW_TIMEOUTS: JSON.stringify({ "update.target": configured }) },
+      });
+      expect(result).toMatchObject({
+        status: "failed",
+        reason: "no-target",
+        message: expect.stringContaining("fixture lookup"),
+      });
+      expect(git).toHaveBeenCalledWith(
+        ["git", "--no-lazy-fetch", "version"],
+        expect.objectContaining({ timeoutMs: expected }),
+      );
+    } finally {
+      await closeOpenClawStateDatabaseAsync();
+      closeOpenClawStateDatabaseForTest();
+    }
+  },
+);
+
+it.each([
   { configured: undefined, timeoutMs: undefined, gitMs: 10_000, npmMs: 10_000 },
   { configured: 0, timeoutMs: undefined, gitMs: 10_000, npmMs: 10_000 },
   { configured: 800, timeoutMs: undefined, gitMs: 800, npmMs: 800 },

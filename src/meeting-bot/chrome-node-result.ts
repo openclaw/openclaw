@@ -4,7 +4,7 @@ type MeetingChromeNodeStartResult<Health> = {
   launched?: boolean;
   bridgeId?: string;
   audioBackend?: MeetingAudioBackend;
-  audioBridge?: { type?: string; outputGeneration?: boolean };
+  audioBridge?: { type?: string; outputGeneration?: boolean; audioPullMaxMs?: number };
   browser?: Health;
 };
 

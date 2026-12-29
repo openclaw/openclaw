@@ -54,8 +54,6 @@ const log = createSubsystemLogger("agents/tools/music-generate");
 const MAX_INPUT_IMAGES = 10;
 const GENERATED_MUSIC_MEDIA_SUBDIR = "tool-music-generation";
 const DEFAULT_MUSIC_GENERATION_TIMEOUT_MS = 300_000;
-const getMinMusicGenerationTimeoutMs = () =>
-  resolveTimeoutMs("agents.min-music-generation", 120_000);
 const GENERATED_MUSIC_PROBE_BUDGET_MS = 3000;
 const GENERATED_MUSIC_PROBE_CONCURRENCY = 2;
 const MAX_GENERATED_MUSIC_PROBES = 8;
@@ -175,28 +173,27 @@ export function createMusicGenerateTool(
             const durationSeconds = readGenerationDurationSeconds(args);
             const format = normalizeOutputFormat(readToolStringParam(args, "format"));
             const filename = readToolStringParam(args, "filename");
-            const requestedTimeoutMs = musicGenerationModelConfig.timeoutMs;
+            const requestedTimeoutMs =
+              musicGenerationModelConfig.timeoutMs ??
+              resolveTimeoutMs(
+                "agents.music-generation",
+                DEFAULT_MUSIC_GENERATION_TIMEOUT_MS,
+                effectiveCfg,
+              );
+            const minimum = resolveTimeoutMs("agents.min-music-generation", 120_000, effectiveCfg);
+            const timeoutMs = Math.max(requestedTimeoutMs, minimum);
             const timeoutNormalization =
-              requestedTimeoutMs === undefined ||
-              requestedTimeoutMs >= getMinMusicGenerationTimeoutMs()
-                ? undefined
-                : {
-                    requested: requestedTimeoutMs,
-                    applied: getMinMusicGenerationTimeoutMs(),
-                    minimum: getMinMusicGenerationTimeoutMs(),
-                  };
-            const timeoutMs =
-              timeoutNormalization?.applied ??
-              requestedTimeoutMs ??
-              resolveTimeoutMs("agents.music-generation", DEFAULT_MUSIC_GENERATION_TIMEOUT_MS);
+              requestedTimeoutMs < minimum
+                ? { requested: requestedTimeoutMs, applied: timeoutMs, minimum }
+                : undefined;
             const timeoutMessage = timeoutNormalization
-              ? `Timeout normalized: requested ${requestedTimeoutMs}ms; used ${getMinMusicGenerationTimeoutMs()}ms.`
+              ? `Timeout normalized: requested ${requestedTimeoutMs}ms; used ${timeoutMs}ms.`
               : undefined;
             if (timeoutNormalization) {
               log.warn("music_generate timeoutMs is below provider minimum; using minimum", {
                 requestedTimeoutMs,
-                appliedTimeoutMs: getMinMusicGenerationTimeoutMs(),
-                minimumTimeoutMs: getMinMusicGenerationTimeoutMs(),
+                appliedTimeoutMs: timeoutMs,
+                minimumTimeoutMs: minimum,
               });
             }
             const imageInputs = normalizeMediaReferenceInputs({

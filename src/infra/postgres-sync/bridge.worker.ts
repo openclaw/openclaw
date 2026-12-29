@@ -227,7 +227,13 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
     Atomics.notify(control, 0);
   }
 
-  async function configureSchema(namespace: string, initial = false) {
+  function assertSetupTime(cutoffAt: number) {
+    if (performance.now() >= cutoffAt) {
+      throw new Error("PostgreSQL connection setup timed out");
+    }
+  }
+
+  async function configureSchema(namespace: string, initial = false, cutoffAt = Infinity) {
     const identity = storeIdentity(namespace, startupName);
     const settings = {
       text:
@@ -251,6 +257,7 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
       settings,
     );
     if (initial && data.readOnly) {
+      assertSetupTime(cutoffAt);
       const readOnly = {
         text: "SET default_transaction_read_only = on",
         query_timeout: data.transportTimeoutMs,
@@ -263,9 +270,11 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
     store = identity.family;
   }
 
-  async function connect(namespace: string) {
+  async function connect(namespace: string, cutoffAt = Infinity) {
     if (client) {
+      assertSetupTime(cutoffAt);
       await client.end().catch(() => {});
+      assertSetupTime(cutoffAt);
     }
     connectionError = undefined;
     backendPid = undefined;
@@ -287,15 +296,22 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
       connectionError = error;
     });
     await client.connect();
-    await configureSchema(namespace, true);
+    assertSetupTime(cutoffAt);
+    await configureSchema(namespace, true, cutoffAt);
   }
 
-  function useSchema(namespace: string, reconnectIfIdle: boolean, validateIfIdle: boolean) {
+  function useSchema(
+    namespace: string,
+    reconnectIfIdle: boolean,
+    validateIfIdle: boolean,
+    cutoffAt: number,
+  ) {
+    assertSetupTime(cutoffAt);
     if (connectionError) {
       if (!reconnectIfIdle || client.getTransactionStatus() !== "I") {
         throw connectionError;
       }
-      return connect(namespace);
+      return connect(namespace, cutoffAt);
     }
     const switching = schema !== namespace;
     if (!switching && !validateIfIdle) {
@@ -306,7 +322,7 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
     }
     const validation = { text: "SELECT 1", query_timeout: data.transportTimeoutMs };
     const probe = switching ? configureSchema(namespace) : client.query(validation);
-    return probe.catch(() => connect(namespace));
+    return probe.catch(() => connect(namespace, cutoffAt));
   }
 
   type QueryRequest = Extract<BridgeRequest, { operation: "query" }>;
@@ -493,34 +509,34 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
     let cancelCutoff: (() => void) | undefined;
     try {
       if (request.operation === "query" || request.operation === "recovery-generation") {
+        const startedAt = performance.now();
+        const statementWindow = request.deadlineMs - POSTGRES_REPLY_GRACE_MS;
+        const setupWindow = request.reconnectIfIdle
+          ? postgresIdleSetupAllowanceMs(data, statementWindow)
+          : 0;
+        const latest = request.workerCutoffAtMs ?? Infinity;
+        const setupCutoffAt = Math.min(startedAt + (setupWindow || statementWindow), latest);
         const setup = useSchema(
           request.schema,
           request.reconnectIfIdle === true,
           request.validateIfIdle === true,
+          setupCutoffAt,
         );
-        const statementWindow = request.deadlineMs - POSTGRES_REPLY_GRACE_MS;
-        const setupWindow =
-          setup && request.reconnectIfIdle
-            ? postgresIdleSetupAllowanceMs(data, statementWindow)
-            : 0;
-        const latest = request.workerCutoffAtMs ?? Infinity;
-        let cutoffAt = Math.min(performance.now() + (setupWindow || statementWindow), latest);
         if (setup) {
           cancelCutoff = scheduleAbsoluteDeadline(
-            cutoffAt,
+            setupCutoffAt,
             () => void client.end().catch(() => {}),
             () => performance.now(),
           );
           await setup;
           cancelCutoff();
-          if (performance.now() >= cutoffAt) {
-            throw new Error("PostgreSQL connection setup timed out");
-          }
-          if (setupWindow) {
-            cutoffAt = Math.min(performance.now() + statementWindow, latest);
-          }
+          assertSetupTime(setupCutoffAt);
         }
-        cancelCutoff = armStatementCutoff(cutoffAt, request.busyServerGraceMs);
+        const statementStart = setup && setupWindow ? performance.now() : startedAt;
+        cancelCutoff = armStatementCutoff(
+          Math.min(statementStart + statementWindow, latest),
+          request.busyServerGraceMs,
+        );
       }
       if (request.operation === "connect") {
         await connect(request.schema);

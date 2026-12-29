@@ -42,11 +42,6 @@ export async function withGatewayMaintenanceDrain<T>(
   },
   stop: (guard: { prepareEffect: (beforeCommit: () => void) => Promise<void> }) => Promise<T>,
 ): Promise<T> {
-  const drainBudgetMs = Math.min(
-    params.timeoutMs ??
-      resolveTimeoutMs("cli.update-command-service-drain.gateway-maintenance-drain", 30_000),
-    30_000,
-  );
   const explicitDrain = params.drainPolicy === "interrupt-after-drain";
   const requestId = randomUUID();
   let suspensionId: string | undefined;
@@ -332,6 +327,14 @@ export async function withGatewayMaintenanceDrain<T>(
       processTarget = { pid: identity.pid, processInstanceId: identity.processInstanceId };
       verifiedResident = true;
     }
+    const drainBudgetMs = Math.min(
+      params.timeoutMs ?? Infinity,
+      resolveTimeoutMs(
+        "cli.update-command-service-drain.gateway-maintenance-drain",
+        30_000,
+        connection?.config,
+      ),
+    );
     let deadline = performance.now() + drainBudgetMs;
     const remaining = () => Math.max(1, deadline - performance.now());
     while (true) {
@@ -352,9 +355,10 @@ export async function withGatewayMaintenanceDrain<T>(
         );
         if (lastObservation.status !== "busy" && !suspensionId) {
           suspensionId = lastObservation.suspensionId;
-          deadline =
-            performance.now() +
-            Math.min(drainBudgetMs, Math.max(0, lastObservation.expiresAtMs - Date.now() - 15_000));
+          deadline = Math.min(
+            deadline,
+            performance.now() + Math.max(0, lastObservation.expiresAtMs - Date.now() - 15_000),
+          );
         }
         observationFailure = undefined;
       } catch (error) {

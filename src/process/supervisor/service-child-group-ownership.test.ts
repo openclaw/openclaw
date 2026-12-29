@@ -179,6 +179,27 @@ it("keeps a group alive when /proc is not this PID namespace's or the census fai
   expect(await isProcessGroupGoneByCensusAsync(targetGroup)).toBe(false);
 });
 
+it("permits a longer configured census but keeps a shorter caller deadline", () => {
+  vi.stubEnv(
+    "OPENCLAW_TIMEOUTS",
+    JSON.stringify({
+      "process.service-child-group-ownership.has-live-owned-process-group-members": 3000,
+    }),
+  );
+  let now = 0;
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+  readStat.mockImplementation(() => {
+    now += 1200;
+    return stat(owner, owner);
+  });
+  try {
+    expect(hasLiveOwnedProcessGroupMembers()).toBe(false);
+    expect(hasLiveOwnedProcessGroupMembers(100)).toBeUndefined();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 it("does not report an empty Linux group after its existing census budget expires", async () => {
   let now = 0;
   let budget = 50;

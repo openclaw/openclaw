@@ -220,6 +220,24 @@ it("returns null when generation tools are disabled", () => {
   expect(createMusicGenerateTool({ config: { plugins: { enabled: false } } })).toBeNull();
 });
 
+it.each([
+  [60_000, 120_000],
+  [350_000, 350_000],
+])(
+  "applies the provider minimum to the configured %i ms music default",
+  async (configured, expected) => {
+    mockGeneratedMusic({ model: "music-2.6" });
+    const tool = musicTool("minimax/music-2.6", {
+      config: {
+        ...musicConfig({ primary: "minimax/music-2.6" }),
+        timeouts: { "agents.music-generation": configured },
+      },
+    });
+    await tool.execute("music-timeout", { prompt });
+    expect(generateMusicOptions()).toMatchObject({ timeoutMs: expected });
+  },
+);
+
 it("runs explicit deployment refs and preserves timeout-only music defaults", async () => {
   const provider = registerMusicProvider({
     id: "music-plugin",

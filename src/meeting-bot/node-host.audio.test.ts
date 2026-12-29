@@ -294,6 +294,45 @@ describe("meeting node host audio output", () => {
     await rpc(bridge, "stop");
   });
 
+  it.for([
+    { requested: undefined, configured: undefined, max: undefined, wait: 250 },
+    { requested: undefined, configured: 700, max: undefined, wait: 700 },
+    { requested: 3000, configured: 700, max: undefined, wait: 2000 },
+    { requested: 3000, configured: 700, max: 4500, wait: 3000 },
+    { requested: 3000, configured: 700, max: 125, wait: 125 },
+  ])(
+    "settles an empty pull at its $wait ms node budget",
+    async ({ requested, configured, max, wait }, { onTestFinished }) => {
+      vi.useFakeTimers();
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({
+          "meeting-bot.audio-pull": configured,
+          "meeting-bot.audio-pull-max": max,
+        }),
+      );
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
+      const bridge = await startAudioBridge();
+      try {
+        expect(bridge.started.audioBridge).toMatchObject({ audioPullMaxMs: max ?? 2000 });
+        let settled = false;
+        const pulling = rpc(bridge, "pullAudio", { timeoutMs: requested }).then((value) => {
+          settled = true;
+          return value;
+        });
+        await vi.advanceTimersByTimeAsync(wait - 1);
+        expect(settled).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(settled).toBe(true);
+        await expectPull(bridge, pulling, false);
+      } finally {
+        await rpc(bridge, "stop");
+      }
+    },
+  );
+
   it("copies only the newest bytes from an oversized input chunk", async () => {
     const bridge = await startAudioBridge();
     const source = Buffer.allocUnsafe(MAX_QUEUED_INPUT_BYTES + 4);

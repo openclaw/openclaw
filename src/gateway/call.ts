@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
 import { startGatewayClientWhenEventLoopReady } from "../../packages/gateway-client/src/readiness.js";
+import { DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS } from "../../packages/gateway-client/src/timeouts.js";
 import {
   GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_MODES,
@@ -495,6 +496,8 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
       input.method === "openclaw.setup.detect"
         ? resolveTimeoutMs("cli.gateway.setup-detect", 40_000, preferences)
         : input.defaultRequestTimeoutMs,
+      input.preauthHandshakeTimeoutMs ??
+        resolveTimeoutMs("gateway.preauth-handshake", 10_000, preferences),
     );
   const urlOverrideSource = resolveGatewayUrlOverride({
     gatewayUrl: input.url,
@@ -717,7 +720,13 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
       password,
       edgeAuthHeaders,
       tlsFingerprint,
-      preauthHandshakeTimeoutMs: opts.preauthHandshakeTimeoutMs,
+      preauthHandshakeTimeoutMs:
+        opts.preauthHandshakeTimeoutMs ??
+        resolveTimeoutMs(
+          "gateway.preauth-handshake",
+          bootstrap.sshTunnel ? 10_000 : DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS,
+          preferences,
+        ),
       assertConnectionCurrent: opts.assertConnectionCurrent,
       instanceId: opts.instanceId ?? randomUUID(),
       clientName: opts.clientName ?? GATEWAY_CLIENT_NAMES.CLI,

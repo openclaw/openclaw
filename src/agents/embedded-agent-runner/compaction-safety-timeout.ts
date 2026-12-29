@@ -7,15 +7,15 @@ import { createAbortError, racePromiseWithAbortSignal } from "../../infra/abort-
 import { runAbortableTimeout } from "../../node-host/with-timeout.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 
-const getEmbeddedCompactionTimeoutMs = () =>
-  resolveTimeoutMs("agents.embedded-compaction", 180_000);
+const getEmbeddedCompactionTimeoutMs = (cfg?: OpenClawConfig) =>
+  resolveTimeoutMs("agents.embedded-compaction", 180_000, cfg);
 const COMPACTION_CEILING_WINDOWS = 10;
 
 export function resolveCompactionTimeoutMs(cfg?: OpenClawConfig): number {
   return (
     finiteSecondsToTimerSafeMilliseconds(cfg?.agents?.defaults?.compaction?.timeoutSeconds, {
       floorSeconds: true,
-    }) ?? getEmbeddedCompactionTimeoutMs()
+    }) ?? getEmbeddedCompactionTimeoutMs(cfg)
   );
 }
 

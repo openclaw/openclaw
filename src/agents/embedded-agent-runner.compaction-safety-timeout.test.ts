@@ -115,6 +115,21 @@ it.each([
   expect(resolveCompactionTimeoutMs(config)).toBe(expected);
 });
 
+it.each([
+  [undefined, 500],
+  [2, 2000],
+] as const)(
+  "uses the supplied compaction config below explicit seconds %s",
+  (timeoutSeconds, expected) => {
+    expect(
+      resolveCompactionTimeoutMs({
+        timeouts: { "agents.embedded-compaction": 500 },
+        agents: { defaults: { compaction: { timeoutSeconds } } },
+      }),
+    ).toBe(expected);
+  },
+);
+
 it("does not start an engine after caller cancellation", async () => {
   const controller = new AbortController();
   const reason = new Error("run aborted before compaction");

@@ -1,6 +1,9 @@
 import type { SQLInputValue, SQLOutputValue } from "node:sqlite";
 import type { MessagePort } from "node:worker_threads";
-import { POSTGRES_CONNECT_TIMEOUT_MS } from "../database-engine/policy.js";
+import {
+  POSTGRES_CONNECT_TIMEOUT_MS,
+  POSTGRES_STATEMENT_TIMEOUT_MS,
+} from "../database-engine/policy.js";
 import type { PostgresStatementBatch } from "../diagnostic-process-types.js";
 import type { PostgresTrace } from "../diagnostic-trace-propagation.js";
 
@@ -30,6 +33,7 @@ export function postgresIdleSetupAllowanceMs(
 ) {
   const setupWindowMs = postgresSetupTimeoutMs(settings, "idle") + POSTGRES_CLIENT_GRACE_MS;
   return setupWindowMs > statementWindowMs ||
+    settings.statementTimeoutMs !== POSTGRES_STATEMENT_TIMEOUT_MS ||
     settings.connectTimeoutMs > POSTGRES_CONNECT_TIMEOUT_MS ||
     settings.transportTimeoutMs > POSTGRES_TRANSPORT_TIMEOUT_MS
     ? setupWindowMs

@@ -1,10 +1,13 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { Readable } from "node:stream";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withContendedConfigMutation } from "../../test/helpers/config-mutation-lock.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import * as bridge from "../agents/harness/native-hook-relay-client.js";
 import * as config from "../config/config.js";
+import * as dispatchConfig from "../config/gateway-dispatch-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as gateway from "../gateway/call.js";
 import type { HookStatusEntry, HookStatusReport } from "../hooks/hooks-status.js";
@@ -86,6 +89,56 @@ async function runHooksReport(statusReport: unknown, args: string[], output: str
     }
   }
 }
+
+it.each([
+  { configured: undefined, flag: [], expected: 5_000 },
+  { configured: 15_000, flag: [], expected: 15_000 },
+  { configured: 15_000, flag: ["--timeout", "3000"], expected: 3_000 },
+])(
+  "gives the relay bridge the remaining $expected ms budget",
+  async ({ configured, flag, expected }) => {
+    const read = vi.spyOn(dispatchConfig, "readGatewayDispatchConfig").mockReturnValue({
+      timeouts: configured === undefined ? {} : { "cli.native-hook-relay-cli": configured },
+    });
+    const invoke = vi.spyOn(bridge, "invokeNativeHookRelayBridge").mockResolvedValue({
+      stdout: "",
+      stderr: "",
+      exitCode: 0,
+    });
+    const clock = vi.spyOn(performance, "now").mockReturnValue(25);
+    const input = vi
+      .spyOn(process.stdin, Symbol.asyncIterator)
+      .mockImplementation(() => Readable.from(["{}"])[Symbol.asyncIterator]());
+    const exit = vi.spyOn(oneShotExit, "requestExitAfterOneShotOutput").mockReturnValue(true);
+    try {
+      await hooksProgram().parseAsync(
+        [
+          "hooks",
+          "relay",
+          "--provider",
+          "fixture",
+          "--relay-id",
+          "relay",
+          "--event",
+          "post_tool_use",
+          ...flag,
+        ],
+        { from: "user" },
+      );
+      expect(invoke).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ timeoutMs: expected - 25 }),
+      );
+      expect(exit).toHaveBeenCalledWith(defaultRuntime, 0);
+      if (flag.length) {
+        expect(read).not.toHaveBeenCalled();
+      }
+    } finally {
+      for (const spy of [read, invoke, clock, input, exit]) {
+        spy.mockRestore();
+      }
+    }
+  },
+);
 
 it("keeps the selected agent in the empty eligible list hint", async () => {
   const output = await runHooksReport(eventless, ["--agent", "fixture", "list", "--eligible"]);

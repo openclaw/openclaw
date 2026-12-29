@@ -482,6 +482,22 @@ describe("managed Linux desktop", () => {
     next.release();
   });
 
+  it("limits each RFB probe to the remaining managed desktop readiness budget", async () => {
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({
+        "gateway.managed-readiness": 15000,
+        "gateway.managed-linux.wait-until-ready": 60000,
+      }),
+    );
+    const { desktop, probeRfb } = await createFixture();
+    await desktop.acquire();
+    const waits = probeRfb.mock.calls.map(([params]) => params.timeoutMs);
+    expect(waits).toHaveLength(2);
+    expect(waits[0]).toBe(15000);
+    expect(waits[1]).toBeLessThan(15000);
+  });
+
   it("starts lazily with the exact TigerVNC recipe and a private ephemeral password", async () => {
     vi.stubEnv("WAYLAND_DISPLAY", "wayland-0");
     vi.stubEnv("XAUTHORITY", "/operator/.Xauthority");
