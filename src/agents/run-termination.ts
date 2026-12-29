@@ -81,7 +81,7 @@ export function createAgentRunDeadlineError(): DOMException {
   });
 }
 
-export function isAgentRunDeadlineError(value: unknown): boolean {
+export function isAgentRunDeadlineError(value: unknown): value is DOMException {
   return isSignalTimeoutReason(value) && asOptionalRecord(value)?.abortCause === "timeout";
 }
 

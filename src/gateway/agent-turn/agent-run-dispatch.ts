@@ -16,6 +16,7 @@ import {
 import { findReplaySafeRunAbort } from "../../agents/embedded-agent-runner/transcript-conflict.js";
 import { isTimeoutError } from "../../agents/failover-error.js";
 import { isHostMissingReplyNoticeText } from "../../agents/reply-completion.js";
+import { isAgentRunDeadlineError } from "../../agents/run-termination.js";
 import type {
   FollowupCompletionOwner,
   FollowupReply,
@@ -551,7 +552,11 @@ export function dispatchAgentRunFromGateway(params: {
       const payload = {
         runId: params.runId,
         status: responseStatus,
-        summary: aborted ? "aborted" : renderedErr,
+        summary: isAgentRunDeadlineError(abortCause)
+          ? abortCause.message
+          : aborted
+            ? "aborted"
+            : renderedErr,
         ...(watchdogStop ? { error: watchdogStop } : {}),
         ...(aborted
           ? {

@@ -796,7 +796,7 @@ describe("gateway agent handler", () => {
       expectRecordFields(context.dedupe.get("agent:gateway-agent-run-timeout-error")?.payload, {
         runId: "gateway-agent-run-timeout-error",
         status: "timeout",
-        summary: "aborted",
+        summary: owner === "run" ? "Subagent run timed out" : "aborted",
         stopReason: "timeout",
       });
       expect(
