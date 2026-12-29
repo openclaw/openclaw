@@ -31,7 +31,6 @@ export function readScreenshotViewport(value: unknown): ScreenshotCapture["viewp
 
 export const DEFAULT_BROWSER_SCREENSHOT_MAX_SIDE = 2000;
 export const DEFAULT_BROWSER_SCREENSHOT_MAX_BYTES = 5 * 1024 * 1024;
-const BROWSER_SCREENSHOT_MAX_SOURCE_PIXELS = 64_000_000;
 
 export async function normalizeBrowserScreenshot(
   buffer: Buffer,
@@ -49,9 +48,6 @@ export async function normalizeBrowserScreenshot(
   const maxBytes = DEFAULT_BROWSER_SCREENSHOT_MAX_BYTES;
 
   const probed = await getImageMetadata(buffer);
-  const meta =
-    probed ??
-    (await import("openclaw/plugin-sdk/image-header-runtime")).readImageMetadataFromHeader(buffer);
 
   if (
     probed &&
@@ -59,12 +55,16 @@ export async function normalizeBrowserScreenshot(
     probed.width <= maxSide &&
     probed.height <= maxSide
   ) {
-    return { buffer, sourceDimensions: meta };
+    return { buffer, sourceDimensions: probed };
   }
 
-  if (meta && meta.width * meta.height > BROWSER_SCREENSHOT_MAX_SOURCE_PIXELS) {
+  const { MAX_IMAGE_DOWNSCALE_SOURCE_PIXELS, readImageMetadataFromHeader } =
+    await import("openclaw/plugin-sdk/image-header-runtime");
+  const meta = probed ?? readImageMetadataFromHeader(buffer);
+
+  if (meta && meta.width * meta.height > MAX_IMAGE_DOWNSCALE_SOURCE_PIXELS) {
     throw new Error(
-      `Screenshot is ${meta.width}x${meta.height}, over the ${BROWSER_SCREENSHOT_MAX_SOURCE_PIXELS.toLocaleString("en-US")} pixel limit. Take a viewport or element screenshot instead.`,
+      `Screenshot is ${meta.width}x${meta.height}, over the ${MAX_IMAGE_DOWNSCALE_SOURCE_PIXELS.toLocaleString("en-US")} pixel limit. Take a viewport or element screenshot instead.`,
     );
   }
 
@@ -79,7 +79,7 @@ export async function normalizeBrowserScreenshot(
         maxSide: side,
         quality,
         withoutEnlargement: true,
-        maxInputPixels: BROWSER_SCREENSHOT_MAX_SOURCE_PIXELS,
+        maxInputPixels: MAX_IMAGE_DOWNSCALE_SOURCE_PIXELS,
       });
 
       smallestSize = Math.min(smallestSize ?? Infinity, out.byteLength);
