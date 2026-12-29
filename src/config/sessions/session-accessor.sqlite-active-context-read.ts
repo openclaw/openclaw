@@ -788,7 +788,7 @@ export function createSessionTranscriptActiveContextReader(
           opaqueParents.set(entry.parentId, previousId);
         }
         const activeParent = omitsReplaced && parents.get(String(entry.id));
-        if (activeParent && typeof previousId === "string") {
+        if (activeParent && typeof previousId === "string" && activeParent !== previousId) {
           opaqueParents.set(activeParent, previousId);
         }
         previousId = entry.id;
