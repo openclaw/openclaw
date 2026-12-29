@@ -151,7 +151,7 @@ it.each([
         skillsSnapshot: snapshot,
         readOnlyTarget: true,
         sandboxRuntime: {
-          implicitDefault: true,
+          usesDefaultImage: true,
           guestSkillsDir: "/workspace/skills",
           contextKey: "a".repeat(64),
           onSelection,

@@ -65,7 +65,7 @@ const RUNTIME_PENDING =
 export async function admitSandboxSkillRuntime(params: {
   backend?: SandboxBackendHandle;
   guestSkillsDir: string;
-  implicitDefault: boolean;
+  usesDefaultImage: boolean;
   rootIdentity: string;
   signal?: AbortSignal;
   requiredRuntime?: SandboxSkillRuntimeInvocation;
@@ -89,7 +89,7 @@ export async function admitSandboxSkillRuntime(params: {
     params.rootIdentity,
     params.guestSkillsDir,
   ]);
-  const admitted = params.implicitDefault ? admittedRuntimes.get(admissionKey) : undefined;
+  const admitted = params.usesDefaultImage ? admittedRuntimes.get(admissionKey) : undefined;
   if (
     admitted &&
     (!params.requiredRuntime ||
@@ -175,7 +175,7 @@ export async function admitSandboxSkillRuntime(params: {
   }
   if (
     params.requiredRuntime?.kind === "installed" ||
-    !params.implicitDefault ||
+    !params.usesDefaultImage ||
     (!params.requiredRuntime && !params.stage)
   ) {
     return { kind: "pending", reason: RUNTIME_PENDING };

@@ -79,8 +79,9 @@ and [recreate the sandboxes](/cli/sandbox#openclaw-sandbox-recreate).
 ### Bundled JavaScript helpers in existing sandboxes
 
 When a selected bundled skill declares a JavaScript runtime requirement, Docker and Podman
-sandboxes first use their existing Node or Bun. For the implicit default image, OpenClaw can
-also qualify its packaged Linux x64 or ARM64 Node runtime through the read-only skills mount.
+sandboxes first use their existing Node or Bun. When the effective image is
+`openclaw-sandbox:trixie-slim`, including an explicitly saved global or agent setting, OpenClaw
+can also qualify its packaged Linux x64 or ARM64 Node runtime through the read-only skills mount.
 The selected skill instructions show that executable's path. This does not change the
 container's PATH, install packages, enable network access, or restart an active session.
 

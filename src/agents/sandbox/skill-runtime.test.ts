@@ -65,7 +65,7 @@ function setup() {
   const input = {
     backend,
     guestSkillsDir: "/workspace/skills",
-    implicitDefault: true,
+    usesDefaultImage: true,
     rootIdentity: randomUUID(),
     stage,
   };
@@ -88,7 +88,7 @@ it.each(["custom", "writable", "covered", "unavailable"] as const)(
   async (mode) => {
     const f = setup();
     if (mode === "custom") {
-      f.input.implicitDefault = false;
+      f.input.usesDefaultImage = false;
     }
     if (mode === "writable") {
       f.owner.mountPlan.binds = ["/owned/skills:/workspace/skills:rw"];
@@ -145,7 +145,7 @@ it.each(["node", "bun"] as const)(
         }),
       ),
     });
-    expect(await admitSandboxSkillRuntime({ ...f.input, implicitDefault: false })).toMatchObject({
+    expect(await admitSandboxSkillRuntime({ ...f.input, usesDefaultImage: false })).toMatchObject({
       kind: "installed",
       family,
       executable: `/usr/bin/${family}`,
@@ -159,7 +159,7 @@ it("leaves an incapable custom runtime pending", async () => {
   f.run
     .mockReset()
     .mockResolvedValue({ code: 3, stderr: Buffer.alloc(0), stdout: Buffer.alloc(0) });
-  expect(await admitSandboxSkillRuntime({ ...f.input, implicitDefault: false })).toMatchObject({
+  expect(await admitSandboxSkillRuntime({ ...f.input, usesDefaultImage: false })).toMatchObject({
     kind: "pending",
   });
   expect(f.stage).not.toHaveBeenCalled();
@@ -326,7 +326,7 @@ it.skipIf(process.platform !== "linux")(
       );
       return { code: 0, stdout: result.stdout, stderr: result.stderr };
     });
-    const input = { ...f.input, implicitDefault: false };
+    const input = { ...f.input, usesDefaultImage: false };
     const admission = await admitSandboxSkillRuntime(input);
     expect(admission).toMatchObject({ kind: "installed", family, executable: wrapper });
     const requiredRuntime = {
