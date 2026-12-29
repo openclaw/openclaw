@@ -18,12 +18,18 @@ import {
   bindLegacyPluginSdkResourceHost,
   LegacyPluginSdkResourceHost,
 } from "../../plugins/legacy-sdk-resource-host.js";
-import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
+import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
+import {
+  prepareUserProfileCatalog,
+  publishUserProfilesChange,
+} from "../../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { captureGatewayAuthPolicy } from "../auth-policy.js";
+import { assertCronOwnerSignIn } from "../cron-owner-admission.js";
 import { captureGatewayDeviceRevocation } from "../device-revocation.js";
+import { operatorRefusalText } from "../operator-refusal.js";
 import { dispatchGatewayRequestInProcess } from "../server-in-process-dispatch.js";
 import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
 import { gatewayConnect, gatewayProfile } from "../server/client-fixtures.test-support.js";
@@ -38,6 +44,7 @@ const condition = { script: "await probe({}); return { fire: false };" };
 async function withOwners(
   run: (fixture: {
     nextOwner: string;
+    endNextSignIn: () => void;
     probe: ReturnType<typeof vi.fn>;
     runCommand: ReturnType<typeof vi.fn>;
     add: (definition: object) => Promise<string>;
@@ -52,6 +59,7 @@ async function withOwners(
 ) {
   await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
     const emails = { first: "first@example.test", next: "next@example.test" };
+    const trustedProxy = { userHeader: "x-user", allowUsers: Object.values(emails) };
     const config: OpenClawConfig = {
       agents: { defaults: { workspace: path.join(stateDir, "workspace") } },
       gateway: {
@@ -61,7 +69,7 @@ async function withOwners(
             [emails.first]: ["operator.admin"],
             [emails.next]: ["operator.admin"],
           },
-          trustedProxy: { userHeader: "x-user", allowUsers: Object.values(emails) },
+          trustedProxy,
         },
       },
     };
@@ -126,8 +134,10 @@ async function withOwners(
         runIsolatedAgentJob: async () => ({ status: "ok" }),
         runCommandJob: runCommand,
         evaluateCronTrigger: runtime.evaluateTrigger,
-        admitScheduledOccurrence: ({ job }) =>
-          admitScheduledOccurrence({ cfg: config, job, agentId: "main", trigger: "cron" }),
+        admitScheduledOccurrence: async ({ job }) => {
+          await assertCronOwnerSignIn(job, context);
+          return admitScheduledOccurrence({ cfg: config, job, agentId: "main", trigger: "cron" });
+        },
         runScriptJob: async (input) => {
           const result = await runtime.executePayload(input);
           return result.kind === "completed"
@@ -153,6 +163,9 @@ async function withOwners(
     try {
       await run({
         nextOwner: people.next.authenticatedUserProfile.profileId,
+        endNextSignIn: () => {
+          trustedProxy.allowUsers = [emails.first];
+        },
         probe,
         runCommand,
         add: async (definition) =>
@@ -170,20 +183,9 @@ async function withOwners(
           ).id,
         update: (person, id, patch) => rpc(person, "cron.update", { id, patch }),
         runNow: async (person, id) => {
-          const refused = await rpc(person, "cron.run", {
-            id,
-            mode: "force",
-            waitTimeoutMs: 10_000,
-          }).then(
-            (answer) => {
-              expect(answer).toMatchObject({ ok: true, enqueued: true });
-              return undefined;
-            },
-            (error: unknown) => String(error),
-          );
-          if (refused) {
-            return refused;
-          }
+          await expect(
+            rpc(person, "cron.run", { id, mode: "force", waitTimeoutMs: 10_000 }),
+          ).resolves.toMatchObject({ ok: true, enqueued: true });
           const state = (await cron.readJob(id))?.state;
           return state?.lastError ?? state?.lastRunStatus;
         },
@@ -210,19 +212,19 @@ async function withOwners(
   });
 }
 
+const ownerAdvice =
+  "This automation is waiting for its new owner to accept it. The new owner can open it on the Automations page and turn it on.";
+const administratorAdvice =
+  "This automation is waiting for its new owner. It runs a command, so an administrator must turn it on in Automations, after choosing themselves as Owner under Edit > Advanced if needed.";
+
 it.each([
-  {
-    name: "a script",
-    definition: { payload: script },
-    nextStep: "The new owner can open it on the Automations page and turn it on.",
-  },
+  { name: "a script", definition: { payload: script }, advice: ownerAdvice },
   {
     name: "a command with a condition",
     definition: { payload: command, trigger: condition },
-    nextStep:
-      "An administrator who is not its owner can choose themselves as Owner under Edit > Advanced on the Automations page, then turn it on.",
+    advice: administratorAdvice,
   },
-])("$name waits for the new owner before a manual run", async ({ definition, nextStep }) => {
+])("$name waits for the new owner before a manual run", async ({ definition, advice }) => {
   await withOwners(async ({ add, update, runNow, readJob, nextOwner, probe }) => {
     const id = await add(definition);
     await update("first", id, { enabled: false });
@@ -232,7 +234,7 @@ it.each([
     for (const person of ["first", "next"] as const) {
       const outcome = await runNow(person, id);
       expect(probe).not.toHaveBeenCalled();
-      expect(outcome).toContain(nextStep);
+      expect(outcome).toBe(advice);
     }
 
     await update("next", id, { enabled: true });
@@ -242,6 +244,61 @@ it.each([
     await update("next", id, { enabled: false });
     await runNow("next", id);
     expect(probe).toHaveBeenCalledTimes(2);
+  });
+});
+
+it.each([
+  { name: "exit", schedule: { kind: "on-exit", command: "true" } },
+  { name: "output", schedule: { kind: "stream", command: ["true"] } },
+])("a script started by a command's $name asks for an administrator", async ({ schedule }) => {
+  await withOwners(async ({ add, update, runNow, nextOwner, probe }) => {
+    const id = await add({ payload: script, schedule });
+    await update("first", id, { enabled: false });
+    await update("first", id, { ownerProfileId: nextOwner });
+    expect(await runNow("first", id)).toBe(administratorAdvice);
+    expect(probe).not.toHaveBeenCalled();
+  });
+});
+
+it("a removed new owner is named before asking anyone to accept", async () => {
+  await withOwners(async ({ add, update, runNow, nextOwner, probe }) => {
+    const id = await add({ payload: script });
+    await update("first", id, { enabled: false });
+    await update("first", id, { ownerProfileId: nextOwner });
+    runOpenClawStateWriteTransaction(({ db }) => {
+      db.prepare("DELETE FROM user_profiles WHERE id = ?").run(nextOwner);
+      publishUserProfilesChange(db, nextOwner);
+    });
+    expect(await runNow("first", id)).toBe(
+      operatorRefusalText("automation-owner-removed", "run this automation"),
+    );
+    expect(probe).not.toHaveBeenCalled();
+  });
+});
+
+it("a new owner whose sign-in ended is named before asking them to accept", async () => {
+  await withOwners(async ({ add, update, runNow, nextOwner, endNextSignIn, probe }) => {
+    const id = await add({ payload: script });
+    await update("first", id, { enabled: false });
+    await update("first", id, { ownerProfileId: nextOwner });
+    endNextSignIn();
+    expect(await runNow("first", id)).toBe(
+      operatorRefusalText("requester-access-ended", "run this automation"),
+    );
+    expect(probe).not.toHaveBeenCalled();
+  });
+});
+
+it("an administrator can take a waiting command back and turn it on", async () => {
+  await withOwners(async ({ add, update, runNow, readJob, nextOwner, probe }) => {
+    const id = await add({ payload: command, trigger: condition });
+    const firstOwner = (await readJob(id))?.ownerProfileId;
+    await update("first", id, { enabled: false });
+    await update("first", id, { ownerProfileId: nextOwner });
+    await update("first", id, { ownerProfileId: firstOwner });
+    await update("first", id, { enabled: true });
+    await runNow("first", id);
+    expect(probe.mock.calls).toEqual([[firstOwner]]);
   });
 });
 

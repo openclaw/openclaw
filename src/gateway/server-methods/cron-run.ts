@@ -3,7 +3,6 @@ import {
   errorShape,
   validateCronRunParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { resolveCronOwnerTransferError } from "../../cron/human-owner.js";
 import { readCronOwnerApprovedAccount } from "../../cron/owner-account.js";
 import { isInvalidCronSessionTargetIdError } from "../../cron/session-target.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -33,11 +32,6 @@ export const cronRunHandler = scopedCronJobHandler(
       p.expectedProcessInstanceId !== getGatewayProcessInstanceId()
     ) {
       respondInvalidCronParams(respond, "cron.run", "Gateway process changed after preflight");
-      return;
-    }
-    const transferError = job.enabled ? undefined : resolveCronOwnerTransferError(job);
-    if (transferError) {
-      respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, transferError));
       return;
     }
     let result: Awaited<ReturnType<typeof context.cron.enqueueRun>>;

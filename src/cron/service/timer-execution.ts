@@ -64,15 +64,6 @@ export async function executeJobCore(
   if (abortSignal?.aborted) {
     return resolveAbortError();
   }
-  const transferError =
-    (options?.manualRun && !job.enabled) ||
-    job.payload.kind === "agentTurn" ||
-    job.payload.kind === "systemEvent"
-      ? resolveCronOwnerTransferError(job)
-      : undefined;
-  if (transferError) {
-    return { status: "error", error: transferError, executionStarted: false };
-  }
   if (job.openClawIdSuspension) {
     return {
       status: "error",
@@ -315,6 +306,15 @@ export async function executeJobCore(
     const paused = resolvePausedOccurrence(job, occurrence);
     if (paused) {
       return paused;
+    }
+    const transferError =
+      (options?.manualRun && !job.enabled) ||
+      job.payload.kind === "agentTurn" ||
+      job.payload.kind === "systemEvent"
+        ? resolveCronOwnerTransferError(job)
+        : undefined;
+    if (transferError) {
+      return { status: "error", error: transferError, executionStarted: false };
     }
     const refused = job.guestLimit && (await refuseGuestOccurrence(occurrence, agentId!));
     if (refused) {

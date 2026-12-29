@@ -64,6 +64,16 @@ export function cronExecutionActor(
     : job.createdActor;
 }
 
+export function cronRunsHostCommand(
+  job: Pick<CronStoredJob, "payload" | "schedule" | "streamSandbox">,
+): boolean {
+  return (
+    job.payload.kind === "command" ||
+    job.schedule.kind === "on-exit" ||
+    (job.schedule.kind === "stream" && !job.streamSandbox)
+  );
+}
+
 export function resolveCronOwnerTransferError(
   job: Pick<
     CronStoredJob,
@@ -73,15 +83,9 @@ export function resolveCronOwnerTransferError(
   if (!job.ownerTransferPending || (job.payload.kind === "command" && !job.trigger)) {
     return undefined;
   }
-  const runsCommand =
-    job.payload.kind === "command" ||
-    job.schedule.kind === "on-exit" ||
-    (job.schedule.kind === "stream" && !job.streamSandbox);
-  return `This automation is waiting for its new owner to accept it. ${
-    runsCommand
-      ? "It runs a command, so only an administrator can turn it on. An administrator who is not its owner can choose themselves as Owner under Edit > Advanced on the Automations page, then turn it on."
-      : "The new owner can open it on the Automations page and turn it on."
-  }`;
+  return cronRunsHostCommand(job)
+    ? "This automation is waiting for its new owner. It runs a command, so an administrator must turn it on in Automations, after choosing themselves as Owner under Edit > Advanced if needed."
+    : "This automation is waiting for its new owner to accept it. The new owner can open it on the Automations page and turn it on.";
 }
 
 export function clearCronOwnerAccountPins(job: CronStoredJob): void {

@@ -7,6 +7,7 @@ import {
   CronJobConfigRevisionConflictError,
   resolveCronJobConfigRevision,
 } from "../../cron/config-revision.js";
+import { cronRunsHostCommand } from "../../cron/human-owner.js";
 import { resolveCronSessionTargetSessionKey } from "../../cron/session-target.js";
 import { cronUpdateRequiresStreamExecAuthority } from "../../cron/stream-exec-authority.js";
 import type { CronJob, CronJobPatch, CronStoredJob } from "../../cron/types.js";
@@ -248,11 +249,10 @@ export async function prepareCronOwnerChange(
 
 function isHostCommand(job: CronStoredJob, patch?: CronJobPatch) {
   return (
-    job.payload.kind === "command" ||
-    job.schedule.kind === "on-exit" ||
+    cronRunsHostCommand(job) ||
     patch?.payload?.kind === "command" ||
     patch?.schedule?.kind === "on-exit" ||
-    ((job.schedule.kind === "stream" || patch?.schedule?.kind === "stream") && !job.streamSandbox)
+    (patch?.schedule?.kind === "stream" && !job.streamSandbox)
   );
 }
 
