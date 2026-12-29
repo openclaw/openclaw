@@ -24,7 +24,7 @@ export function createActiveMemoryHookDeadline(
   let timer = setTimeout(expire, timeoutMs);
   timer.unref?.();
   const assertActive = (now = performance.now()) => {
-    if (!signal.aborted && now >= hookEndsAt) {
+    if (!signal.aborted && now >= endsAt) {
       expire();
     }
     signal.throwIfAborted();

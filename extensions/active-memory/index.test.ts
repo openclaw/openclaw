@@ -1911,7 +1911,7 @@ describe("active-memory plugin", () => {
   );
 
   it("returns partial transcript text after temporary SQLite recall rows are cleaned up", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
     registerPluginConfig({
       timeoutMs: 250,
       maxSummaryChars: 40,
@@ -2362,6 +2362,30 @@ describe("active-memory plugin", () => {
       expect(completed).toHaveBeenCalledExactlyOnceWith(undefined);
       expect(api.runtime.agent.session.resolveStorePath).not.toHaveBeenCalled();
       expect(runEmbeddedAgent).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["preflight", "recall"] as const)(
+    "discards overdue %s work before its timer is delivered",
+    async (phase) => {
+      vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+      configureRecallTimeout(250);
+      const elapsed = vi.spyOn(performance, "now");
+      const lookup = vi.fn(async () => {
+        if (phase === "preflight") {
+          elapsed.mockReturnValue(performance.now() + 1_500);
+        }
+        return undefined;
+      });
+      vi.spyOn(api.runtime.state, "openKeyedStore").mockReturnValue({ lookup });
+      mockRun(async (params) => {
+        await writeUsableMemoryTranscript(params.sessionFile, "lemon pepper wings");
+        elapsed.mockReturnValue(performance.now() + 1_750);
+        return { payloads: [{ text: "- lemon pepper wings" }] };
+      });
+      await expect(runRecall()).resolves.toBeUndefined();
+      expect(lookup).toHaveBeenCalledOnce();
+      expect(runEmbeddedAgent).toHaveBeenCalledTimes(phase === "preflight" ? 0 : 1);
     },
   );
 
