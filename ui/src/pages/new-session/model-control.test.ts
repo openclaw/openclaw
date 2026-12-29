@@ -1571,3 +1571,36 @@ it("does not replay a cleared speed after a failed refresh", async () => {
   await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
   expect(control.fastMode).toBeUndefined();
 });
+
+it("keeps the remembered model when preferences arrive again during discovery", async () => {
+  const state = contextWith([{ provider: "example", id: "default", name: "Default" }]);
+  state.context.config.current.newSessionModelDefaults = "last-used";
+  state.request.mockResolvedValue({
+    models: [{ provider: "example", id: "default", name: "Default", reasoning: true }],
+    pendingProviders: ["remembered"],
+  });
+  const stored: Record<string, unknown> = { model: "remembered/model", thinkingLevel: "high" };
+  const control = managed.make(
+    () => undefined,
+    (patch) => Object.assign(stored, patch),
+  );
+  const agent = { id: "main", model: { primary: "example/default" } };
+  const load = () =>
+    control.load(state.context, "main", true, { agent, preference: { ...stored } });
+  const pick = (level: string) => {
+    const props = control.renderProps({
+      context: state.context,
+      agent,
+      agentId: "main",
+      sending: false,
+    });
+    props.onThinkingSelect?.(level, props.sessionKey);
+  };
+  load();
+  await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
+  pick("low");
+  load();
+  pick("low");
+  expect(control.thinkingLevel).toBe("low");
+  expect(stored).toEqual({ model: "remembered/model", thinkingLevel: "high" });
+});
