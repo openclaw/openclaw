@@ -139,10 +139,10 @@ export function SessionGlyph(props: {
               </Show>
             </svg>
             <Show when={!props.queued}>
-              <span class="session-glyph__trace-run" style="left:16px;top:0px">
+              <span class="session-glyph__trace-run" style="left:16px;top:0">
                 <svg
                   viewBox="-11 -11 22 22"
-                  style="margin:0px 0 0 -7px;rotate:-113.578deg;animation-delay:-0.8647s"
+                  style="margin:0 0 0 -7px;rotate:-113.578deg;animation-delay:-0.8647s"
                 >
                   <circle
                     r="10"
@@ -153,10 +153,7 @@ export function SessionGlyph(props: {
                 </svg>
               </span>
               <span class="session-glyph__trace-run" style="left:16px;top:11px">
-                <svg
-                  viewBox="-11 -11 22 22"
-                  style="margin:-11px 0 0 -7px;rotate:0deg;animation-delay:-0.3647s"
-                >
+                <svg viewBox="-11 -11 22 22" style="margin:-11px 0 0 -7px;animation-delay:-0.3647s">
                   <circle
                     r="10"
                     pathLength="360"
@@ -165,7 +162,7 @@ export function SessionGlyph(props: {
                   />
                 </svg>
               </span>
-              <span class="session-glyph__trace-run" style="left:0px;top:11px">
+              <span class="session-glyph__trace-run" style="left:0;top:11px">
                 <svg
                   viewBox="-11 -11 22 22"
                   style="margin:-11px 0 0 1px;rotate:66.422deg;animation-delay:-1.8647s"
@@ -178,10 +175,10 @@ export function SessionGlyph(props: {
                   />
                 </svg>
               </span>
-              <span class="session-glyph__trace-run" style="left:0px;top:0px">
+              <span class="session-glyph__trace-run" style="left:0;top:0">
                 <svg
                   viewBox="-11 -11 22 22"
-                  style="margin:0px 0 0 1px;rotate:180deg;animation-delay:-1.3647s"
+                  style="margin:0 0 0 1px;rotate:180deg;animation-delay:-1.3647s"
                 >
                   <circle
                     r="10"
