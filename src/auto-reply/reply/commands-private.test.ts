@@ -14,6 +14,7 @@ import {
   testing,
   type SessionBindingRecord,
 } from "../../infra/outbound/session-binding-service.js";
+import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import { isReservedCommandName } from "../../plugins/command-registration.js";
 import {
   captureActivePluginRegistrySnapshot,
@@ -51,7 +52,7 @@ const channel = "telegram";
 const dmKey = "agent:main:telegram:direct:user-1";
 const isolatedDms = { session: { dmScope: "per-channel-peer" } } as OpenClawConfig;
 const records: SessionBindingRecord[] = [];
-let bindFailure: string | undefined;
+let bindFailure: string | Error | undefined;
 let lateBindFailure: string | undefined;
 let resolveFailsAfterBind = false;
 let bindAttempted = false;
@@ -125,7 +126,7 @@ beforeEach(() => {
       input.assertCurrent?.();
       bindAttempted = true;
       if (bindFailure) {
-        throw new Error(bindFailure);
+        throw typeof bindFailure === "string" ? new Error(bindFailure) : bindFailure;
       }
       const existing = records.findIndex(
         (r) => r.conversation.conversationId === input.conversation.conversationId,
@@ -275,9 +276,25 @@ it("keeps the private session when it cannot tell whether the bind took effect",
     resolveFailsAfterBind = true;
     const result = await handlePrivateCommand(params("/private on", cfg), true);
     expect(result?.reply?.text).toBe(
-      "Could not complete /private on: connection lost. Send /private status to see which session this conversation uses.",
+      "Could not complete /private on: connection lost. This conversation may already use the new private session, or start using it after the Gateway restarts. Send /private status to check.",
     );
     expect(privateSessionKeys(cfg)).toEqual(records.map((record) => record.targetSessionKey));
+  });
+});
+
+it("keeps the private session when the binding write has an unknown outcome", async () => {
+  await withOpenClawTestState({ label: "private-command-unknown-write" }, async (state) => {
+    const cfg = configWithWorkspace(state.workspaceDir);
+    await state.writeConfig(cfg);
+    setRuntimeConfigSnapshot(cfg);
+    bindFailure = new Error("restart the account", {
+      cause: new SqliteWorkerError("worker lost", "outcome-unknown"),
+    });
+    const result = await handlePrivateCommand(params("/private on", cfg), true);
+    expect(result?.reply?.text).toBe(
+      "Could not complete /private on: restart the account | worker lost | outcome-unknown. This conversation may already use the new private session, or start using it after the Gateway restarts. Send /private status to check.",
+    );
+    expect(privateSessionKeys(cfg)).toHaveLength(1);
   });
 });
 

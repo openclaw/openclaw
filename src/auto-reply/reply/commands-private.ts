@@ -11,6 +11,7 @@ import type {
   ConversationRef,
   SessionBindingRecord,
 } from "../../infra/outbound/session-binding.types.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { commandReply, defineAuthorizedTextCommand, matchCommandPrefix } from "./command-gates.js";
 import type {
@@ -36,7 +37,8 @@ const NOT_PRIVATE_REPLY =
   "This session is not private. Send /private on to start a private session.";
 const UNAVAILABLE_REPLY =
   "/private isn't available here: OpenClaw can't move this conversation to a separate session. Your current session is unchanged. Use /private in a DM on a channel that supports it, such as Telegram, Discord or Matrix.";
-const UNKNOWN_ROUTE_REPLY = "Send /private status to see which session this conversation uses.";
+const UNKNOWN_ROUTE_REPLY =
+  "This conversation may already use the new private session, or start using it after the Gateway restarts. Send /private status to check.";
 const NOT_DURABLE_REPLY =
   "/private isn't available here: this channel can't keep a private conversation separate after the Gateway restarts. Your current session is unchanged. Use /private in a DM on a channel that supports it, such as Telegram, Discord or Matrix.";
 const SHARED_MAIN_REPLY =
@@ -137,6 +139,9 @@ async function startPrivateSession(
       },
     });
   } catch (error) {
+    if (hasSqliteWorkerOutcomeUnknown(error)) {
+      return failedSwitch("on", formatErrorMessage(error), UNKNOWN_ROUTE_REPLY);
+    }
     let route: SessionBindingRecord | null;
     try {
       route = await bindings.resolveByConversationAsync(conversation);
