@@ -29,6 +29,7 @@ import {
   readGatewayLastShutdownAsync,
   readGatewayRecentCrashesAsync,
 } from "../../infra/gateway-boot-lifecycle.js";
+import { StateDatabaseOfflineMaintenanceError } from "../../infra/gateway-state-owner-errors.js";
 import { isGatewayExternallySupervised } from "../../infra/gateway-supervision.js";
 import { resolveOpenClawPackageRoot } from "../../infra/openclaw-root.js";
 import { inspectPortConnections } from "../../infra/ports-inspect.js";
@@ -145,6 +146,7 @@ async function checkStatusStateSchema(
   stateEnv: NodeJS.ProcessEnv,
   inPlace: boolean,
   signal?: AbortSignal,
+  startupPid?: number,
 ): Promise<void> {
   const {
     preflightOpenClawDatabaseSchemas,
@@ -164,10 +166,19 @@ async function checkStatusStateSchema(
     (database) => database.kind === "state",
   );
   if (unreadableStateDatabase) {
+    const cause = getOpenClawDatabaseReadinessFailure(unreadableStateDatabase);
+    if (
+      startupPid &&
+      cause instanceof StateDatabaseOfflineMaintenanceError &&
+      cause.localHolder &&
+      cause.holderPid === startupPid
+    ) {
+      throw cause;
+    }
     const { problem, recovery } = describeUnreadableStateDatabase(
       unreadableStateDatabase.path,
       unreadableStateDatabase.reason,
-      { cause: getOpenClawDatabaseReadinessFailure(unreadableStateDatabase) },
+      { cause },
     );
     throw new Error(`${problem}. ${recovery}`);
   }
@@ -178,6 +189,7 @@ async function gatherDaemonStatusImpl(
     rpc: GatewayRpcOpts;
     dashboardTarget?: { port: number; probeUrl: string };
     probe: boolean;
+    probeForPluginVersionOnly?: boolean;
     requireRpc?: boolean;
     signal?: AbortSignal;
     deep?: boolean;
@@ -185,6 +197,7 @@ async function gatherDaemonStatusImpl(
     pluginVersionTarget?: "running" | "restart";
   } & FindExtraGatewayServicesOptions,
 ) {
+  const startedAt = performance.now();
   const localPortOverride = resolveGatewayLocalPortOverride(opts.rpc);
   const timeoutMs = parseTimeoutMsWithFallback(opts.rpc.timeout, 10_000, {
     invalidType: "error",
@@ -291,6 +304,10 @@ async function gatherDaemonStatusImpl(
     useNativeServiceTargetContext &&
     (dashboardTarget ? dashboardMatchesNative && !summary.probeUrlOverride : !hasUrlOverride);
   const shouldInspectLocalGateway = !hasUrlOverride;
+  const canInspectRestartPluginVersions =
+    shouldInspectLocalGateway &&
+    useNativeServiceTargetContext &&
+    Boolean(targetServiceCommand || loaded);
   let duelingScopesWarning: string | null = null;
   if (opts.deep && serviceTargetsProbe && process.platform === "linux") {
     const { findSystemdGatewayInstallation, formatDuelingScopesWarning } =
@@ -404,7 +421,10 @@ async function gatherDaemonStatusImpl(
   }
 
   let publishedCrashes: GatewayCrashHistory["recentCrashes"];
-  const rpc = opts.probe
+  const shouldProbe =
+    opts.probe &&
+    (!opts.probeForPluginVersionOnly || !doctorRead || canInspectRestartPluginVersions);
+  const rpc = shouldProbe
     ? await import("./probe.js").then(({ probeGatewayStatus }) =>
         probeGatewayStatus({
           url: probeUrl,
@@ -452,14 +472,29 @@ async function gatherDaemonStatusImpl(
   const health =
     opts.probe && serviceTargetsProbe && loaded && rpc?.ok !== true
       ? await import("./restart-health.js")
-          .then(({ inspectGatewayRestart }) =>
-            inspectGatewayRestart({
+          .then(async ({ inspectGatewayRestart }) => {
+            const params = {
               service,
               port: daemonPort,
               env: serviceEnv,
               probeHosts: resolveGatewayRequiredListenHosts(gateway.bindHost),
-            }),
-          )
+            };
+            if (opts.rpc.timeout === undefined) {
+              return inspectGatewayRestart(params);
+            }
+            const { createGatewayRestartDeadline } = await import("./restart-health-deadline.js");
+            const { GATEWAY_RESTART_PROBE_TIMEOUT_MS } = await import("./restart-health-probe.js");
+            const deadline = createGatewayRestartDeadline({ timeoutMs, signal: opts.signal });
+            try {
+              return await inspectGatewayRestart({
+                ...params,
+                deadline,
+                probeTimeoutMs: GATEWAY_RESTART_PROBE_TIMEOUT_MS,
+              });
+            } finally {
+              deadline.dispose();
+            }
+          })
           .catch(() => undefined)
       : undefined;
   if (
@@ -468,7 +503,27 @@ async function gatherDaemonStatusImpl(
     !checkSchemaBeforeProbe &&
     publishedCrashes === undefined
   ) {
-    await checkStatusStateSchema(stateEnv, true, opts.signal);
+    if (
+      opts.requireRpc &&
+      serviceTargetsProbe &&
+      loaded &&
+      runtime?.status === "running" &&
+      runtime.pid
+    ) {
+      const { readServiceStartupState } = await import("./service-start-maintenance.js");
+      await readServiceStartupState(
+        () => checkStatusStateSchema(stateEnv, true, opts.signal, runtime.pid),
+        "status",
+        undefined,
+        {
+          serviceEnv,
+          signal: opts.signal,
+          remainingMs: () => Math.max(0, startedAt + timeoutMs - performance.now()),
+        },
+      );
+    } else {
+      await checkStatusStateSchema(stateEnv, true, opts.signal);
+    }
   }
   const lastShutdown =
     opts.deep && shouldInspectLocalGateway
@@ -508,7 +563,7 @@ async function gatherDaemonStatusImpl(
     try {
       if (opts.pluginVersionTarget === "restart") {
         const runningGatewayVersion = gatewayVersion ?? undefined;
-        if (useNativeServiceTargetContext && (targetServiceCommand || loaded)) {
+        if (canInspectRestartPluginVersions) {
           const installRecords = await loadInstallRecords();
           if (hasOfficialPluginVersionCandidates({ installRecords, config: daemonCfg })) {
             if (!targetServiceCommand) {

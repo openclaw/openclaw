@@ -2,6 +2,7 @@ import {
   hasSessionProjectionAcceptedFinal,
   reduceSessionProjectionRunEvent,
 } from "../../packages/gateway-client/src/session-projection.js";
+import { parseAgentSessionKey } from "../routing/session-key.js";
 import type { ChatLogOperations } from "./components/chat-log.js";
 import {
   extractTextFromMessage,
@@ -10,6 +11,7 @@ import {
   isCommandMarkedMessage,
 } from "./tui-formatters.js";
 import { extractTuiImageSources } from "./tui-images.js";
+import type { TuiQueuedSessionScope } from "./tui-message-queue.js";
 import { createTuiRunLifecycle } from "./tui-run-lifecycle.js";
 import {
   captureTuiSessionSelection,
@@ -51,7 +53,7 @@ type EventHandlerContext = Omit<
 > & {
   chatLog: ChatLogOperations;
   btw: {
-    showResult: (params: { question: string; text: string; isError?: boolean }) => void;
+    showResult: (params: Pick<BtwEvent, "question" | "text" | "isError" | "runId">) => void;
     clear: () => void;
   };
   updateFooter: () => void;
@@ -59,7 +61,8 @@ type EventHandlerContext = Omit<
   applySessionEventRow?: (row: TuiSessionRow) => boolean;
   noteLocalRunId?: (runId: string) => void;
   isLocalBtwRunId?: (runId: string) => boolean;
-  forgetLocalBtwRunId?: (runId: string) => void;
+  forgetLocalBtwRunId?: (runId: string, outcome?: "empty") => void;
+  pauseMessageQueue?: (scope?: TuiQueuedSessionScope) => void;
 };
 
 export function createEventHandlers(context: EventHandlerContext) {
@@ -216,6 +219,13 @@ export function createEventHandlers(context: EventHandlerContext) {
         }
       }
     }
+    const firstEventFinal =
+      localMode &&
+      evt.state === "final" &&
+      !isFailedTuiRunStatus(previousProjectedRun?.status) &&
+      !sessionRuns.has(evt.runId) &&
+      !completedRuns.has(evt.runId) &&
+      !finalizedRuns.has(evt.runId);
     acknowledgeChatRun(evt.runId, { protectStream });
     const isLocalBtwRun = isLocalBtwRunId?.(evt.runId) ?? false;
     const isLocalChatRun = isLocalRunId?.(evt.runId) ?? false;
@@ -252,7 +262,7 @@ export function createEventHandlers(context: EventHandlerContext) {
         const wasActiveRun = state.activeChatRunId === evt.runId;
         const failed = state.sessionProjection.runs[evt.runId]?.stopReason === "error";
         if (!evt.message && isLocalBtwRun) {
-          forgetLocalBtwRunId?.(evt.runId);
+          forgetLocalBtwRunId?.(evt.runId, "empty");
           runCoordinator.noteFinalizedRun(evt.runId);
           clearStaleStreamingIfNoTrackedRunRemains();
           tui.requestRender(true);
@@ -301,6 +311,7 @@ export function createEventHandlers(context: EventHandlerContext) {
           wasActiveRun,
           status: failed ? "error" : "idle",
           runOutcome: failed ? undefined : "completed",
+          firstEventFinal,
           displayedFinal,
         });
         tui.requestRender(forceRender);
@@ -339,6 +350,11 @@ export function createEventHandlers(context: EventHandlerContext) {
 
   const handleSessionsChangedEvent = eventHandler((evt: SessionChangedEvent) => {
     if (!matchesSelectedTuiSession(state, evt, { requireAliasOwnership: true })) {
+      if (evt.reason === "reset" && evt.sessionKey) {
+        const agentId =
+          evt.agentId ?? parseAgentSessionKey(evt.sessionKey)?.agentId ?? state.agentDefaultId;
+        context.pauseMessageQueue?.({ agentId, sessionKey: evt.sessionKey });
+      }
       return;
     }
 
@@ -388,6 +404,7 @@ export function createEventHandlers(context: EventHandlerContext) {
       runCoordinator.collectTrackedSessionRunIds();
     const preserveRuns = evt.reason === "new" && !replacesKnownSession && runIds.size > 0;
     if (!preserveRuns) {
+      context.pauseMessageQueue?.();
       state.sessionGeneration = (state.sessionGeneration ?? 0) + 1;
       reduceTuiSessionProjection(state, {
         type: "sessionReset",
@@ -517,6 +534,9 @@ export function createEventHandlers(context: EventHandlerContext) {
             ? "Waiting for a free model slot"
             : "Waiting for the local model to respond",
         );
+      } else if (phase === "retrying" && data?.reason === "offline") {
+        pauseStreamingWatchdog();
+        setActivityStatus("Waiting for network");
       } else if (phase === "starting_model") {
         armStreamingWatchdog(runId);
         setActivityStatus("running");
@@ -580,7 +600,7 @@ export function createEventHandlers(context: EventHandlerContext) {
           break;
         case "finishing":
           clearStreamingWatchdog();
-          setActivityStatus("finishing context");
+          setActivityStatus("finishing context", undefined, finalized ? "post-final" : undefined);
           break;
         case "end":
           if (!localMode || !isLocalRunId?.(runId) || finalized) {
@@ -616,11 +636,11 @@ export function createEventHandlers(context: EventHandlerContext) {
     ) {
       return;
     }
-    const [question, text] = [evt.question.trim(), evt.text.trim()];
-    if (!question || !text) {
+    const question = evt.question.trim();
+    if (!question || !evt.text.trim()) {
       return;
     }
-    btw.showResult({ question, text, isError: evt.isError });
+    btw.showResult({ question, text: evt.text, isError: evt.isError, runId: evt.runId });
     tui.requestRender();
   });
 

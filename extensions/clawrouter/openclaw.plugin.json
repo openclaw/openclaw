@@ -4,6 +4,7 @@
   "categories": [
     "models"
   ],
+  "homepage": "https://docs.openclaw.ai/providers/clawrouter",
   "activation": {
     "onStartup": false,
     "onConfigPaths": [
@@ -24,6 +25,7 @@
       "defaultModels": { "audio": "gpt-4o-transcribe" }
     }
   },
+  "providerUsageProfileTypes": { "clawrouter": ["api_key"] },
   "contracts": {
     "embeddingProviders": ["clawrouter"],
     "webSearchProviders": ["clawrouter"],

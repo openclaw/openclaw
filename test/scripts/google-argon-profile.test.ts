@@ -1,9 +1,12 @@
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { assert, beforeAll, expect, it, vi } from "vitest";
 import { resolveProviderModelInput } from "../../src/agents/embedded-agent-runner/model.inline-provider.js";
-import { resolveInitialThinkLevel } from "../../src/agents/embedded-agent-runner/run/runtime-resolution.js";
+import { resolveAttemptThinkLevel } from "../../src/agents/embedded-agent-runner/run/runtime-resolution.js";
 import { prepareCandidateModelProfile } from "../../src/agents/model-profile-selection.js";
-import { prepareThinkingProfileFixture } from "../../src/agents/model-profile-thinking.test-support.js";
+import {
+  prepareThinkingAttemptFixture,
+  prepareThinkingProfileFixture,
+} from "../../src/agents/model-profile-thinking.test-support.js";
 import { resolveThinkingSelection } from "../../src/agents/model-thinking-default.js";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import { runProviderStaticCatalog } from "../../src/plugins/provider-discovery.js";
@@ -159,14 +162,16 @@ it.each(["google-interactions", "google-generative-ai"] as const)(
       const thinkingLevel = selected.level;
       assert(thinkingLevel === expected);
       expect(
-        resolveInitialThinkLevel({
-          ...route,
-          config,
-          requested,
-          model: normalized,
-          agentRuntime: query.agentRuntime,
-          preparedModelProfile: query.preparedModelProfile,
-        }),
+        resolveAttemptThinkLevel(
+          prepareThinkingAttemptFixture({
+            ...route,
+            config,
+            requested,
+            model: normalized,
+            agentRuntime: query.agentRuntime,
+            preparedModelProfile: query.preparedModelProfile,
+          }),
+        ),
       ).toBe(thinkingLevel);
       const wrapped = google.wrapStreamFn?.({
         ...route,

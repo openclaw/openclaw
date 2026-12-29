@@ -620,3 +620,16 @@ describe("update formatting", () => {
     );
   });
 });
+
+it.each([
+  { error: "TimeoutError: request timed out", expected: "npm latest unknown (check timed out)" },
+  { error: "npm view failed: E503", expected: "npm latest unknown" },
+])("shows a failed release check as $expected", ({ error, expected }) => {
+  const line = formatUpdateOneLiner({
+    root: "/fixture/openclaw",
+    installKind: "package",
+    packageManager: "npm",
+    registry: { latestVersion: null, error },
+  });
+  expect(line.endsWith(` · ${expected}`)).toBe(true);
+});

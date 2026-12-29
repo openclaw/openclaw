@@ -54,6 +54,8 @@ Return `coverage: "live"`, at most 128 children (`id`, `label`, and observed `st
 
 `hostCapabilities.prepareBoundedSeed({ assertCurrent, signal, tokenBudget })` is optional and returns a readonly `AgentMessage[]`. Call it after native reuse fails and before you inject history. It can attempt one compaction for omitted history.
 
+`hostCapabilities.findAcpRequest(requestId, signal)` is optional. It finds an earlier ACP request on the current branch, also when a compaction dropped it from the history you read: the saved reply, or the prompt if there is no reply. Without `requestId` it finds the newest entry an ACP turn saved, which can be a tool call or result. It returns `undefined` when nothing matches and rejects while the transcript index is not current. Read the full history then.
+
 - Pass the history allowance as `tokenBudget`. Smaller valid values narrow the budget; larger, invalid, or non-finite values cannot widen it. Restored text and images count.
 - Active requests are never trimmed. Preparation rejects if they alone exceed the allowance.
 - Pass the binding's current-authority assertion and cancellation signal. Reuse the returned message instances with `prepareContextMedia`.

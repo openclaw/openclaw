@@ -18,7 +18,11 @@ import {
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
 import { captureRuntimeConfigAsyncReader } from "../io.runtime.js";
-import { createSessionEntryWithTranscript, replaceSessionEntry } from "./session-accessor.js";
+import {
+  appendTranscriptMessage,
+  createSessionEntryWithTranscript,
+  replaceSessionEntry,
+} from "./session-accessor.js";
 import { findSessionTranscriptArchiveEventReadOnly } from "./session-accessor.sqlite-history.js";
 import { historyActivity } from "./session-accessor.sqlite-history.test-support.js";
 import { seedUnindexedTranscriptForTest } from "./session-accessor.sqlite-import.test-support.js";
@@ -36,6 +40,12 @@ import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import { loadSessionTranscriptEvents } from "./session-transcript-events.js";
 import { findTranscriptEvent } from "./session-transcript-match.js";
 import { hasSessionTranscriptMessage } from "./session-transcript-message-presence.js";
+import { SessionTranscriptProjectionUnavailableError } from "./session-transcript-projection-error.js";
+import {
+  startSessionTranscriptIndexReconcile,
+  waitForSessionTranscriptIndexReconcile,
+} from "./session-transcript-reconcile.js";
+import { createExactAssistantMessage } from "./transcript-message.test-support.js";
 
 afterEach(() => memorySessionActorOwners.reset());
 
@@ -107,6 +117,98 @@ it("keeps incognito matching and raw reads in their memory owner without creatin
     await expectMatch(scope, { kind: "latest" });
     await expect(loadSessionTranscriptEvents(scope)).resolves.toEqual([]);
     await expectNoArchiveOrDisk();
+  }));
+
+it("finds an ACP request only on the current branch and refuses to guess without an index", () =>
+  withOpenClawTestState({ label: "transcript-acp-request" }, async (state) => {
+    const scope = transcriptScope(state, "acp-request");
+    const { sessionId } = scope;
+    const row = (id: string, parentId: string | null, message: Record<string, unknown>) => ({
+      type: "message",
+      id,
+      parentId,
+      timestamp: new Date(1).toISOString(),
+      message: { content: id, timestamp: 1, ...message },
+    });
+    const prompt = row("prompt", null, { role: "user" });
+    const reply = row("reply", "prompt", {
+      role: "assistant",
+      idempotencyKey: "prompt:acp:one:acp:assistant",
+    });
+    const events = [
+      {
+        type: "session",
+        id: sessionId,
+        version: 3,
+        timestamp: new Date(1).toISOString(),
+        cwd: "/",
+      },
+      prompt,
+      reply,
+      row("abandoned", "reply", { role: "user" }),
+      row("abandoned-reply", "abandoned", {
+        role: "assistant",
+        idempotencyKey: "abandoned:acp:two:acp:assistant",
+      }),
+      row("current", "reply", { role: "user" }),
+    ];
+    await createSessionEntryWithTranscript(scope, () => ({
+      ok: true,
+      entry: { sessionId, updatedAt: 1 },
+      transcriptEvents: events,
+    }));
+    const database = toDatabaseOptions(resolveSqliteScope(scope));
+    startSessionTranscriptIndexReconcile({ ...database, preferredSessionId: sessionId });
+    await waitForSessionTranscriptIndexReconcile(database);
+    const find = (requestId?: string) => ({ kind: "acp-request", requestId }) as const;
+    await expectMatch(scope, find("prompt:acp:one"), reply);
+    await expectMatch(scope, find("prompt:acp:interrupted"), prompt);
+    await expectMatch(scope, find("prompt"), prompt);
+    await expectMatch(scope, find(), reply);
+    await expectMatch(scope, find("abandoned:acp:two"));
+
+    // A retry saves its prompt under the same key, so the prompt keeps its place before the reply.
+    const retried = transcriptScope(state, "acp-request-retried");
+    await createSessionEntryWithTranscript(retried, () => ({
+      ok: true,
+      entry: { sessionId: retried.sessionId, updatedAt: 1 },
+      transcriptEvents: [{ ...events[0], id: retried.sessionId }],
+    }));
+    const userInput = {
+      role: "user" as const,
+      content: "ask",
+      timestamp: 1,
+      idempotencyKey: "run:user",
+    };
+    const saved = await appendTranscriptMessage(retried, { message: userInput });
+    const requestId = `${saved?.messageId}:acp:one`;
+    const answer = await appendTranscriptMessage(retried, {
+      message: {
+        ...createExactAssistantMessage({ text: "answer" }),
+        idempotencyKey: `${requestId}:acp:assistant`,
+      },
+    });
+    const again = await appendTranscriptMessage(retried, { message: userInput });
+    expect(again?.messageId).toBe(saved?.messageId);
+    expect(await findTranscriptEvent(retried, find(requestId))).toMatchObject({
+      event: { id: answer?.messageId },
+    });
+    await expectMatch(scope, find("missing:acp:three"));
+
+    const stale = transcriptScope(state, "acp-request-stale");
+    await seedUnindexedTranscriptForTest({
+      ...stale,
+      entry: { sessionId: stale.sessionId, updatedAt: 1 },
+      events: events.map((event, seq) => ({
+        session_id: stale.sessionId,
+        seq,
+        created_at: seq + 1,
+        event_json: JSON.stringify(seq === 0 ? { ...event, id: stale.sessionId } : event),
+      })),
+    });
+    await expect(findTranscriptEvent(stale, find("prompt:acp:one"))).rejects.toThrow(
+      SessionTranscriptProjectionUnavailableError,
+    );
   }));
 
 it("recovers the exact complete child answer without preventing host event progress", () =>

@@ -49,10 +49,7 @@ import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-wr
 import { createRetainedSkillsSnapshotFixture } from "./session-skills-snapshot.test-support.js";
 import { readSessionTranscriptAnchorsAsync } from "./session-transcript-anchor-read.js";
 import * as reportReader from "./session-transcript-report-read.js";
-import {
-  canRuleOutTranscriptReport,
-  readTranscriptReportEvent,
-} from "./session-transcript-report-read.js";
+import { readTranscriptReportEvent } from "./session-transcript-report-read.js";
 import { messageEvent } from "./transcript-message.test-support.js";
 import {
   createTranscriptEventInserter,
@@ -272,8 +269,6 @@ describe("SQLite report payload selection", () => {
       { type: "custom_message", id: "off-branch", parentId: "root", ...statusReport("other") },
       messageEvent("tail", "root", { role: "user", content: "active" }),
     ]);
-    expect(canRuleOutTranscriptReport({ db }, scope.sessionId, ["absent"])).toBe(true);
-    expect(canRuleOutTranscriptReport({ db }, scope.sessionId, ["absent", "status"])).toBe(false);
     expect(await readLatestSessionTranscriptReport(scope, ["status"])).toEqual({
       ok: true,
       value: undefined,
@@ -281,24 +276,38 @@ describe("SQLite report payload selection", () => {
     db.prepare(
       "UPDATE transcript_events SET event_json = '{' WHERE session_id = ? AND seq = 1",
     ).run(scope.sessionId);
-    await expect(readLatestSessionTranscriptReport(scope, ["absent"])).rejects.toThrow();
+    expect(await readLatestSessionTranscriptReport(scope, ["absent"])).toEqual({
+      ok: true,
+      value: undefined,
+    });
     const selectReport = vi.fn(() => statusReport("yield"));
-    await expect(
-      appendSessionTranscriptReport(scope, { ...custom(selectReport), customTypes: [] }),
-    ).rejects.toThrow(SyntaxError);
+    await expect(appendSessionTranscriptReport(scope, custom(selectReport))).rejects.toThrow(
+      SyntaxError,
+    );
     expect(selectReport).not.toHaveBeenCalled();
   });
 
-  function prepareYieldReport() {
+  it("does not match a report before a message whose parent is missing", async () => {
+    await seedEvents([
+      { type: "custom_message", id: "report", parentId: null, ...statusReport("saved") },
+      messageEvent("tail", "missing", { role: "user", content: "after the gap" }),
+    ]);
+    const selectReport = vi.fn(() => undefined);
+    await expectReport(custom(selectReport));
+    expect(selectReport).toHaveBeenCalledExactlyOnceWith(undefined);
+  });
+
+  function prepareReport(customTypes: string[] = [], customRunId?: string) {
     const database = agentDatabase();
     const resolved = resolveSqliteTranscriptScope(scope);
     const counter = trackSqliteStatementExecutions(nativeDatabase(), ["events"], (sql) =>
-      sql.includes('from "transcript_events"') ? "events" : null,
+      sql.includes('"transcript_events"') ? "events" : null,
     );
     try {
       const result = prepareTranscriptReportSelection(database, resolved, {
         kind: "custom",
-        customTypes: [],
+        customTypes,
+        customRunId,
       });
       return { ...result, eventRows: counter.rowCounts.events };
     } finally {
@@ -306,30 +315,196 @@ describe("SQLite report payload selection", () => {
     }
   }
 
-  it("validates an unconditional report without projecting the message branch", async () => {
-    await seedEvents(
-      Array.from({ length: 20 }, (_, index) =>
-        messageEvent(`row-${index}`, index ? `row-${index - 1}` : null, {
-          role: "user",
-          content: index === 5 ? body : "ok",
-        }),
+  it("finds a saved report and its append parent in a compacted chat without reading messages", async () => {
+    const message = (index: number, parentId: string | null) =>
+      messageEvent(`row-${index}`, parentId, { role: "user", content: body });
+    const saved = { ...statusReport(body), details: { runId: "saved" } };
+    await seedEvents([
+      ...Array.from({ length: 20 }, (_, index) =>
+        message(index, index ? `row-${index - 1}` : null),
       ),
-    );
-    expect(prepareYieldReport()).toEqual({
-      appendParentId: "row-19",
-      suppressed: false,
-      latest: undefined,
+      { type: "custom_message", id: "report", parentId: "row-19", ...saved },
+      {
+        type: "compaction",
+        id: "summary",
+        parentId: "report",
+        firstKeptEntryId: "report",
+        summary: "summary",
+        tokensBefore: 1,
+      },
+      message(20, "summary"),
+    ]);
+    const prepared = { appendParentId: "row-20", suppressed: false, latest: undefined };
+    expect(prepareReport()).toEqual({ ...prepared, eventRows: 1 });
+    expect(prepareReport(["status"], "new")).toEqual({ ...prepared, eventRows: 3 });
+    expect(prepareReport(["status"], "saved")).toEqual({
+      ...prepared,
+      latest: { customType: "status", content: body, details: { runId: "saved" } },
       eventRows: 3,
     });
-    const selectReport = vi.fn(() => statusReport("yield"));
-    const report = { ...custom(selectReport), customTypes: [] };
-    expect(await appendSessionTranscriptReport(scope, report)).toMatchObject({ ok: true });
+    nativeDatabase()
+      .prepare(
+        "UPDATE transcript_event_identities SET event_type = NULL WHERE session_id = ? AND event_id = 'report'",
+      )
+      .run(scope.sessionId);
+    expect(prepareReport(["status"], "saved").latest).toMatchObject({ content: body });
+    const selectReport = vi.fn(() => statusReport("next"));
+    await expectReport({ ...custom(selectReport), customRunId: "new" });
     expect(selectReport).toHaveBeenCalledExactlyOnceWith(undefined);
     expect((await loadTranscriptEvents(scope)).at(-1)).toMatchObject({
       type: "custom_message",
-      parentId: "row-19",
-      content: "yield",
+      parentId: "row-20",
+      content: "next",
     });
+  });
+
+  it("checks a new run ID without rereading saved reports once they are indexed", async () => {
+    const pairs = 40;
+    const events: unknown[] = [messageEvent("root", null, { role: "user", content: body })];
+    for (let index = 0; index < pairs; index += 1) {
+      const parentId = index ? `notice-${index - 1}` : "root";
+      const details = { runId: `run-${index}` };
+      events.push(
+        {
+          type: "custom_message",
+          id: `result-${index}`,
+          parentId,
+          ...selected,
+          customType: "status-result",
+          display: false,
+          details,
+        },
+        {
+          type: "custom_message",
+          id: `notice-${index}`,
+          parentId: `result-${index}`,
+          ...statusReport("done"),
+          details,
+        },
+      );
+    }
+    await seedEvents(events);
+    const lookup = (customRunId: string, customType = "status") => {
+      const database = agentDatabase();
+      const { generation } = readTranscriptContextVersionInTransaction(database, scope.sessionId);
+      const counter = trackSqliteStatementExecutions(nativeDatabase(), ["events"], (sql) =>
+        sql.includes('"transcript_events"') ? "events" : null,
+      );
+      try {
+        const { latest } = prepareTranscriptReportSelection(
+          database,
+          resolveSqliteTranscriptScope(scope),
+          { kind: "custom", customTypes: [customType], customRunId },
+          generation,
+        );
+        return { latest, eventRows: counter.rowCounts.events };
+      } finally {
+        counter.restore();
+      }
+    };
+    const save = (customRunId: string) =>
+      expectReport({
+        kind: "custom",
+        customTypes: ["status"],
+        customRunId,
+        selectReport: (latest) =>
+          latest ? undefined : { ...statusReport("next"), details: { runId: customRunId } },
+      });
+    await save("first");
+    await save("second");
+    expect(lookup("third")).toEqual({ latest: undefined, eventRows: 2 });
+    expect(lookup("run-3")).toMatchObject({
+      latest: { customType: "status", content: "done", details: { runId: "run-3" } },
+    });
+    expect(lookup("run-3").eventRows).toBeLessThanOrEqual(4);
+    expect(lookup("run-3", "status-result")).toMatchObject({
+      latest: { customType: "status-result", content: body, details: { runId: "run-3" } },
+    });
+    await save("run-3");
+    expect(
+      (await loadTranscriptEvents(scope)).filter(
+        (event) => asOptionalRecord(asOptionalRecord(event)?.details)?.runId === "run-3",
+      ),
+    ).toHaveLength(2);
+    await replaceTranscriptEvents(scope, [
+      header,
+      messageEvent("root", null, { role: "user", content: body }),
+      {
+        type: "custom_message",
+        id: "rewritten",
+        parentId: "root",
+        ...selected,
+        display: false,
+        details: { runId: "third" },
+      },
+    ]);
+    expect(lookup("third").latest).toMatchObject({ details: { runId: "third" } });
+  });
+
+  it("saves a new run when an older compressed report of another type is unreadable", async () => {
+    const db = await seedEvents([
+      messageEvent("root", null, { role: "user", content: body }),
+      {
+        type: "custom_message",
+        id: "old-notice",
+        parentId: "root",
+        customType: "other-notice",
+        content: body,
+        display: true,
+        details: { runId: "old" },
+      },
+    ]);
+    const damaged = db
+      .prepare(
+        "UPDATE transcript_events SET event_zstd = x'010203' WHERE session_id = ? AND seq = 2 AND event_zstd IS NOT NULL",
+      )
+      .run(scope.sessionId);
+    expect(damaged.changes).toBe(1);
+    const selectReport = vi.fn(() => ({ ...statusReport("next"), details: { runId: "new" } }));
+    await expectReport({ ...custom(selectReport), customRunId: "new" });
+    expect(selectReport).toHaveBeenCalledExactlyOnceWith(undefined);
+    expect(
+      db
+        .prepare(
+          "SELECT (SELECT count(*) FROM transcript_report_runs) + (SELECT count(*) FROM transcript_report_run_coverage) AS count",
+        )
+        .get(),
+    ).toEqual({ count: 0 });
+  });
+
+  it("records saved report run IDs when a new run ID is first checked", async () => {
+    const db = await seedEvents([
+      messageEvent("root", null, { role: "user", content: body }),
+      {
+        type: "custom_message",
+        id: "saved",
+        parentId: "root",
+        ...statusReport("done"),
+        details: { runId: "saved" },
+      },
+    ]);
+    expect(db.prepare("SELECT count(*) AS count FROM transcript_report_runs").get()).toEqual({
+      count: 0,
+    });
+    const selectReport = vi.fn(() => ({ ...statusReport("next"), details: { runId: "new" } }));
+    await expectReport({ ...custom(selectReport), customRunId: "new" });
+    expect(selectReport).toHaveBeenCalledExactlyOnceWith(undefined);
+    expect(db.prepare("SELECT seq, run_id FROM transcript_report_runs ORDER BY seq").all()).toEqual(
+      [{ seq: 2, run_id: "saved" }],
+    );
+    expect(db.prepare("SELECT seq FROM transcript_report_run_coverage").all()).toEqual([
+      { seq: 2 },
+    ]);
+    db.prepare("DELETE FROM transcript_events WHERE session_id = ? AND seq = 2").run(
+      scope.sessionId,
+    );
+    expect(
+      db
+        .prepare(
+          "SELECT (SELECT count(*) FROM transcript_report_runs) + (SELECT count(*) FROM transcript_report_run_coverage) AS count",
+        )
+        .get(),
+    ).toEqual({ count: 0 });
   });
 
   it("keeps an opaque message link as the yield parent without replaying compressed history", async () => {
@@ -338,33 +513,36 @@ describe("SQLite report payload selection", () => {
       messageEvent("other", "root", { role: "user", content: body }),
       messageEvent("opaque", "other", { role: "assistant", content: null }),
     ]);
-    expect(prepareYieldReport()).toEqual({
+    expect(prepareReport()).toEqual({
       appendParentId: "opaque",
       suppressed: false,
       latest: undefined,
-      eventRows: 4,
+      eventRows: 1,
     });
   });
 
-  it("validates the first stored header when checking the tail first", async () => {
+  it("uses the first stored header even when a later header is obsolete", async () => {
     await seedEvents([
       { ...header, version: 1 },
       messageEvent("latest", null, { role: "user", content: "ok" }),
     ]);
-    expect(prepareYieldReport().appendParentId).toBe("latest");
+    expect(prepareReport().appendParentId).toBe("latest");
   });
 
-  it("keeps the selected append parent when the last record is a leaf", async () => {
+  it.each([
+    [undefined, "root"],
+    ["other", "other"],
+  ])("appends after a leaf with append parent %s", async (appendParentId, expected) => {
     await seedEvents([
       messageEvent("root", null, { role: "user", content: body }),
       messageEvent("other", "root", { role: "user", content: body }),
-      { type: "leaf", id: "switch", parentId: "other", targetId: "root" },
+      { type: "leaf", id: "switch", parentId: "other", targetId: "root", appendParentId },
     ]);
-    expect(prepareYieldReport()).toEqual({
-      appendParentId: "root",
+    expect(prepareReport()).toEqual({
+      appendParentId: expected,
       suppressed: false,
       latest: undefined,
-      eventRows: 4,
+      eventRows: 1,
     });
     expect(
       await appendSessionTranscriptReport(scope, {
@@ -372,7 +550,97 @@ describe("SQLite report payload selection", () => {
         customTypes: [],
       }),
     ).toMatchObject({ ok: true });
-    expect((await loadTranscriptEvents(scope)).at(-1)).toMatchObject({ parentId: "root" });
+    expect((await loadTranscriptEvents(scope)).at(-1)).toMatchObject({ parentId: expected });
+  });
+
+  it("reads only the requested report type when a retry finds its saved run before indexing", async () => {
+    const events: Record<string, unknown>[] = [];
+    for (let index = 0; index < 6; index += 1) {
+      for (const customType of ["status-result", "status"]) {
+        events.push({
+          type: "custom_message",
+          id: `${customType}-${index}`,
+          parentId: (events.at(-1)?.id as string | undefined) ?? null,
+          customType,
+          content: body,
+          display: true,
+          details: { runId: `run-${index}` },
+        });
+      }
+    }
+    const db = await seedEvents(events);
+    const compressed = transcriptSnapshot(db)
+      .events.filter((event) => event.event_zstd !== null)
+      .map((event) => Number(event.seq))
+      .toSorted((left, right) => left - right);
+    expect(compressed).toHaveLength(12);
+    const statusSeqs = compressed.filter((_, index) => index % 2 === 1);
+    const database = agentDatabase();
+    const { generation } = readTranscriptContextVersionInTransaction(database, scope.sessionId);
+    const record = vi.fn();
+    using read = vi.spyOn(reportReader, "readTranscriptReportEvent");
+    const { latest } = prepareTranscriptReportSelection(
+      database,
+      resolveSqliteTranscriptScope(scope),
+      { kind: "custom", customTypes: ["status"], customRunId: "run-0" },
+      generation,
+      record,
+    );
+    expect(latest?.details).toEqual({ runId: "run-0" });
+    expect(record).not.toHaveBeenCalled();
+    expect(new Set(read.mock.calls.map((call) => call[2]))).toEqual(new Set(statusSeqs));
+  });
+
+  it("finds an indexed run without reading newer reports of other types", async () => {
+    const db = await seedEvents([
+      messageEvent("root", null, { role: "user", content: body }),
+      {
+        type: "custom_message",
+        id: "saved",
+        parentId: "root",
+        customType: "status",
+        content: body,
+        display: true,
+        details: { runId: "saved" },
+      },
+    ]);
+    await expectReport({
+      kind: "custom",
+      customTypes: ["status"],
+      customRunId: "fill",
+      selectReport: (latest) =>
+        latest ? undefined : { ...statusReport("next"), details: { runId: "fill" } },
+    });
+    const covered = (
+      db.prepare("SELECT seq FROM transcript_report_run_coverage").get() as { seq: number }
+    ).seq;
+    for (let index = 0; index < 3; index += 1) {
+      await expectReport({
+        kind: "custom",
+        customTypes: [],
+        selectReport: () => ({ customType: "status-marker", content: body, display: false }),
+      });
+    }
+    const markers = transcriptSnapshot(db)
+      .events.map((event) => Number(event.seq))
+      .filter((seq) => seq > covered);
+    expect(markers.length).toBeGreaterThanOrEqual(3);
+    const database = agentDatabase();
+    const { generation } = readTranscriptContextVersionInTransaction(database, scope.sessionId);
+    const record = vi.fn();
+    using read = vi.spyOn(reportReader, "readTranscriptReportEvent");
+    const { latest } = prepareTranscriptReportSelection(
+      database,
+      resolveSqliteTranscriptScope(scope),
+      { kind: "custom", customTypes: ["status"], customRunId: "saved" },
+      generation,
+      record,
+    );
+    expect(latest?.details).toEqual({ runId: "saved" });
+    expect(record).not.toHaveBeenCalled();
+    expect(read.mock.calls.map((call) => call[2]).filter((seq) => markers.includes(seq))).toEqual(
+      [],
+    );
   });
 
   it("reuses compressed report identities only until the transcript is rewritten", async () => {
@@ -813,14 +1081,17 @@ describe("SQLite report payload selection", () => {
       const selectReport = vi.fn(() =>
         kind === "compressed facts" ? { ...selected, display: true } : undefined,
       );
-      const report = custom(selectReport);
+      const report = {
+        ...custom(selectReport),
+        ...(kind === "compressed facts" ? { customRunId: "new" } : {}),
+      };
       if (kind === "compressed facts") {
         db.prepare(`UPDATE transcript_events SET navigation_json = json_set(navigation_json, '$.report', json(?))
-            WHERE session_id = ? AND seq = 1`).run(
+            WHERE session_id = ? AND seq = 2`).run(
           JSON.stringify({
             kind: "canonical",
             hasParentId: true,
-            entry: { id: "root", type: "message" },
+            entry: { id: "old", parentId: "root", type: "custom_message" },
           }),
           scope.sessionId,
         );
@@ -840,11 +1111,6 @@ describe("SQLite report payload selection", () => {
         kind === "compressed facts" ? "Invalid compressed transcript report facts" : SyntaxError,
       );
       await expect(appendSessionTranscriptReport(scope, report)).rejects.toThrow(
-        kind === "compressed facts" ? "Invalid compressed transcript report facts" : SyntaxError,
-      );
-      await expect(
-        appendSessionTranscriptReport(scope, { ...report, customTypes: [] }),
-      ).rejects.toThrow(
         kind === "compressed facts" ? "Invalid compressed transcript report facts" : SyntaxError,
       );
       expect(selectReport).not.toHaveBeenCalled();

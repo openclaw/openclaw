@@ -209,6 +209,7 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
       try {
         await this.syncAdmitted({ reason: "embedding-bootstrap-recovery", force: true });
       } catch (err) {
+        this.cliSignal?.throwIfAborted();
         const message = redactSensitiveText(formatErrorMessage(err), { mode: "tools" });
         log.warn(`memory sync failed (embedding-bootstrap-recovery): ${message}`);
         activeFailure = this.markEmbeddingBootstrapFailure(err, { retainProvider: true });
@@ -303,10 +304,11 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
       return false;
     }
     try {
-      await this.probeEmbeddingProvider(provider, this.providerRuntime);
+      await this.probeEmbeddingProvider(provider, this.providerRuntime, this.cliSignal);
       this.cacheProbeResult({ ok: true });
       return true;
     } catch (err) {
+      this.cliSignal?.throwIfAborted();
       this.markEmbeddingBootstrapFailure(err, {
         retainProvider: true,
         provider: provider.id,
@@ -724,7 +726,11 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
             this.providerUnavailableReason ?? "No embedding provider available (FTS-only mode)",
         });
       }
-      const signal = this.cliSignal ?? getAsyncWorkSignal();
+      const workSignal = getAsyncWorkSignal();
+      const signal =
+        this.cliSignal && workSignal
+          ? AbortSignal.any([this.cliSignal, workSignal])
+          : (this.cliSignal ?? workSignal);
       try {
         await this.probeEmbeddingProvider(this.provider, this.providerRuntime, signal);
         await this.forgetEmbeddingRefusal();

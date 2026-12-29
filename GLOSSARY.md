@@ -73,11 +73,12 @@ Look up the relevant rows rather than loading the whole file. From the repositor
 
 ## Devices
 
-| Use            | Meaning                                                                                              | Avoid for this meaning |
-| -------------- | ---------------------------------------------------------------------------------------------------- | ---------------------- |
-| device         | A computer, phone, or other hardware paired with a Gateway, where agents can run commands and tools. | node, runner, worker   |
-| cloud device   | A device that OpenClaw starts for you in the cloud and stops when the work is done.                  | cloud worker           |
-| desktop access | Letting people and agents see and control a device's screen from OpenClaw.                           | desktop sharing        |
+| Use                        | Meaning                                                                                              | Avoid for this meaning |
+| -------------------------- | ---------------------------------------------------------------------------------------------------- | ---------------------- |
+| device                     | A computer, phone, or other hardware paired with a Gateway, where agents can run commands and tools. | node, runner, worker   |
+| cloud device               | A device that OpenClaw starts for you in the cloud and stops when the work is done.                  | cloud worker           |
+| desktop access             | Letting people and agents see and control a device's screen from OpenClaw.                           | desktop sharing        |
+| Mouse and keyboard control | Permission for OpenClaw to click and type across Mac apps.                                           | Event Posting          |
 
 ## Models
 

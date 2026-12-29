@@ -19,12 +19,11 @@ export function createTuiLastSessionRestore(params: {
   const { state } = params;
   let applied = params.explicitSession;
   let superseded = false;
-  let lookupFailed = false;
-  let missingAfterRetry = false;
+  let withheldReason: string | undefined;
   let restoredDifferentSession = false;
   let provisionalSessionKey: string | null = null;
-  const rememberedByScope = new Map<string, string | null>();
-  const pendingReads = new Map<string, Promise<string | null>>();
+  const rememberedByScope = new Map<string, string | null | undefined>();
+  const pendingReads = new Map<string, Promise<string | null | undefined>>();
   const resolveRememberedSelection = (key: string | null | undefined, agentId: string) => {
     if (!key) {
       return null;
@@ -35,9 +34,9 @@ export function createTuiLastSessionRestore(params: {
       ? selection.key
       : null;
   };
-  const readRememberedKey = async (scopeKey: string): Promise<string | null> => {
+  const readRememberedKey = async (scopeKey: string): Promise<string | null | undefined> => {
     if (rememberedByScope.has(scopeKey)) {
-      return rememberedByScope.get(scopeKey) ?? null;
+      return rememberedByScope.get(scopeKey);
     }
     let promise = pendingReads.get(scopeKey);
     if (!promise) {
@@ -59,14 +58,14 @@ export function createTuiLastSessionRestore(params: {
     const agentId = state.currentAgentId;
     const scopeKey = params.buildScopeKey();
     const key = await readRememberedKey(scopeKey);
-    return resolveRememberedSelection(key, agentId);
+    return key === undefined ? undefined : resolveRememberedSelection(key, agentId);
   };
   return {
     get pending() {
       return !applied;
     },
-    get missingAfterRetry() {
-      return missingAfterRetry;
+    get withheldReason() {
+      return withheldReason;
     },
     get provisionalSessionKey() {
       return provisionalSessionKey;
@@ -117,7 +116,7 @@ export function createTuiLastSessionRestore(params: {
           }
           return;
         }
-        provisionalSessionKey = candidate;
+        provisionalSessionKey = candidate ?? null;
       } catch {
         provisionalSessionKey = null;
       }
@@ -125,6 +124,7 @@ export function createTuiLastSessionRestore(params: {
     supersede(): void {
       applied = true;
       superseded = true;
+      withheldReason = undefined;
       provisionalSessionKey = null;
       rememberedByScope.clear();
       pendingReads.clear();
@@ -162,6 +162,9 @@ export function createTuiLastSessionRestore(params: {
         return;
       }
       if (!rememberedKey) {
+        if (rememberedKey === undefined) {
+          withheldReason = "remembered chat could not be read";
+        }
         provisionalSessionKey = null;
         applied = true;
         return;
@@ -175,7 +178,6 @@ export function createTuiLastSessionRestore(params: {
       const confirmingPreview = provisionalSessionKey === rememberedKey;
       provisionalSessionKey = null;
       if (!description) {
-        lookupFailed = true;
         return;
       }
       applied = true;
@@ -193,7 +195,7 @@ export function createTuiLastSessionRestore(params: {
           applySessionSelection({ key: restored, agentId: currentAgentId });
         }
       } else {
-        missingAfterRetry = lookupFailed;
+        withheldReason = "remembered chat no longer available";
       }
     },
   };

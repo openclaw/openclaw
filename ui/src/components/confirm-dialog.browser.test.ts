@@ -35,6 +35,29 @@ afterEach(async () => {
 });
 
 describe("promise dialog native focus and dismissal", () => {
+  it("keeps the acknowledgement above the actions after scrolling past a long title", async () => {
+    await setViewport(160, 320);
+    const result = showConfirmDialog({
+      title: `Import ${"Example".repeat(13)}?`,
+      message: "Review this template before importing it.",
+      details: "Example template",
+      requiredAcknowledgement: "I reviewed this template.",
+      confirmLabel: "Import",
+      signal: controller.signal,
+    });
+    const { dialog } = await getRenderedModalDialog(document.body);
+    await Promise.all(dialog.getAnimations().map((animation) => animation.finished));
+    const checkbox = dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    checkbox.scrollIntoView({ block: "center" });
+    const actions = dialog.querySelector("openclaw-modal-actions")!;
+    expect(checkbox.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      actions.getBoundingClientRect().top,
+    );
+    await userEvent.click(checkbox);
+    await userEvent.click(button("Import"));
+    await expect(result).resolves.toBe(true);
+  });
+
   it("retains confirmation while live authority is unavailable", async () => {
     const live = createRoot((dispose) => {
       const [connected, setConnected] = createSignal(true);

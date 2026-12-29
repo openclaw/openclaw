@@ -86,6 +86,7 @@ export function projectChatTranscriptMetadata(row: GatewaySessionRow): ChatTrans
     abortedLastRun: row.abortedLastRun,
     contextTokens: row.contextTokens,
     sessionId: row.sessionId,
+    forkSource: row.forkSource,
     archived: row.archived,
     archivedAt: row.archivedAt,
     archivedBy: row.archivedBy,

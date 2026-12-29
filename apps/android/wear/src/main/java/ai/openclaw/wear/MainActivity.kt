@@ -164,11 +164,13 @@ class MainActivity : ComponentActivity() {
     val sessionKey = intent?.getStringExtra(EXTRA_SESSION_KEY)?.takeIf { it.isNotBlank() }
     val phoneNodeId = intent?.getStringExtra(EXTRA_PHONE_NODE_ID)?.takeIf { it.isNotBlank() }
     val gatewayRoute = intent?.getStringExtra(EXTRA_GATEWAY_ROUTE)?.takeIf { it.isNotBlank() }
+    val inputId = intent?.getStringExtra(EXTRA_INPUT_ID)
     intent?.removeExtra(EXTRA_SESSION_KEY)
     intent?.removeExtra(EXTRA_PHONE_NODE_ID)
     intent?.removeExtra(EXTRA_GATEWAY_ROUTE)
+    intent?.removeExtra(EXTRA_INPUT_ID)
     if (sessionKey != null && phoneNodeId != null && gatewayRoute != null) {
-      viewModel.openNotificationSession(sessionKey, phoneNodeId, gatewayRoute)
+      viewModel.openNotificationSession(sessionKey, phoneNodeId, gatewayRoute, inputId)
     }
   }
 
@@ -176,6 +178,7 @@ class MainActivity : ComponentActivity() {
     super.onStart()
     if (screenshotScene == null) {
       (application as WearApplication).onActivityStarted()
+      viewModel.refreshAfterReturning()
     }
   }
 
@@ -297,6 +300,12 @@ internal fun OpenClawWearApp(
   val sessionSearchLauncher = rememberTextInputLauncher(onText = viewModel::searchSessions)
   val modelSearchLauncher = rememberTextInputLauncher(onText = viewModel::searchModels)
 
+  fun speakReply(reply: WearChatMessage) {
+    if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+    val text = if (reply.textTruncated == true) view.context.getString(R.string.spoken_reply_preview, reply.text) else reply.text
+    speaker.speak(text)
+  }
+
   fun leaveConversationContext() {
     awaitingReply = null
     interaction = WearInteractionState.READY
@@ -392,7 +401,7 @@ internal fun OpenClawWearApp(
     interaction = WearInteractionState.READY
     if (reply != null) {
       view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
-      if (autoSpeak && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) speaker.speak(reply.text)
+      if (autoSpeak) speakReply(reply)
     }
   }
 
@@ -587,11 +596,7 @@ internal fun OpenClawWearApp(
             }
           }
         },
-        onSpeakLatest = {
-          if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-            snapshot.latestAssistantMessage()?.text?.let(speaker::speak)
-          }
-        },
+        onSpeakLatest = { snapshot.latestAssistantMessage()?.let(::speakReply) },
         onStopSpeaking = speaker::stop,
       )
       if (dialogActions != null) {

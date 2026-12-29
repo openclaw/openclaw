@@ -30,6 +30,7 @@ import {
   isWorktreePermissionError,
   isWorktreeRepositoryCorruptionError,
   WorktreeBranchMovedError,
+  WorktreePendingMergeError,
   WorktreeRemovalLockError,
 } from "./removal-errors.js";
 import { requireManagedWorktreeHead } from "./removal-git.js";
@@ -65,6 +66,18 @@ export type WorktreeLosslessRemovalOptions = WorktreeMutationGuard & {
   ownerCleanup?: WorktreeOwnerCleanup;
   onCleanup?: (cleanup: ManagedWorktreeRunEndCleanup) => void;
 };
+
+export function withReportedCleanupReason(
+  stored: ManagedWorktreeRunEndCleanup | undefined,
+  reported: ManagedWorktreeRunEndCleanup | undefined,
+): ManagedWorktreeRunEndCleanup | undefined {
+  return stored &&
+    reported?.reason &&
+    stored.outcome === reported.outcome &&
+    stored.at === reported.at
+    ? reported
+    : stored;
+}
 
 export async function removeWorktreeIfLossless(
   params: WorktreeLosslessRemovalOptions & {
@@ -246,6 +259,10 @@ export async function removeWorktreeIfLossless(
     }
     if (claimed) {
       await abortWorktreeRemoval(env, id, claimToken);
+    }
+    if (error instanceof WorktreePendingMergeError) {
+      await recordOutcome("retained-busy", error);
+      return false;
     }
     const contention = error instanceof WorktreeRemovalContentionError;
     const ownerRetained =
@@ -493,10 +510,16 @@ export function createWorktreeGcRemoval(context: {
                 );
               }
               const retired = await withOwnerMutation(() =>
-                retireMissingRegistryWorktree(env, record, now, () => {
-                  guard.commitGuard?.();
-                  assertClaim();
-                }),
+                retireMissingRegistryWorktree(
+                  env,
+                  record,
+                  now,
+                  () => {
+                    guard.commitGuard?.();
+                    assertClaim();
+                  },
+                  "gitdir",
+                ),
               );
               if (retired.protection) {
                 progress.protect("idle", record.id, retired.protection);
@@ -574,9 +597,9 @@ export function createWorktreeGcRemoval(context: {
                 retireMissingRegistryWorktree(env, record, now, assertOwnerCurrent),
               );
             });
-            if (retired.protection) {
+            if (retired.protection && retired.protection !== "checkout-reappeared") {
               progress.protect("idle", record.id, retired.protection);
-            } else if (retired.record?.removedAt === now) {
+            } else if (!retired.protection && retired.record?.removedAt === now) {
               progress.result.orphansRetired += 1;
             }
             continue;

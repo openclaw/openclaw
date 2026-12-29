@@ -15,6 +15,7 @@ export type DurableProcessRecord = Pick<
   ProcessSession,
   | "id"
   | "title"
+  | "mcpTask"
   | "scopeKey"
   | "cwd"
   | "startedAt"
@@ -22,6 +23,7 @@ export type DurableProcessRecord = Pick<
   | "startedByTaskRunId"
   | "cleanupMs"
   | "maxOutputChars"
+  | "execDelivery"
   | "notifyOnExit"
   | "notifyOnExitEmptySuccess"
   | "cancellationRequested"

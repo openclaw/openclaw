@@ -27,9 +27,12 @@ import {
   buildInlineProviderModels,
   completeInlineProviderModel,
 } from "./embedded-agent-runner/model.inline-provider.js";
-import { resolveInitialThinkLevel } from "./embedded-agent-runner/run/runtime-resolution.js";
+import { resolveAttemptThinkLevel } from "./embedded-agent-runner/run/runtime-resolution.js";
 import { prepareCandidateModelProfile } from "./model-profile-selection.js";
-import { prepareThinkingProfileFixture } from "./model-profile-thinking.test-support.js";
+import {
+  prepareThinkingAttemptFixture,
+  prepareThinkingProfileFixture,
+} from "./model-profile-thinking.test-support.js";
 
 const pluginRoot = path.resolve(import.meta.dirname, "../../extensions/xai");
 const modelId = "grok-4.3";
@@ -171,15 +174,23 @@ describe("Grok catalog profile ownership", () => {
       select({ preparedModelProfile: alternate, catalog: [structuredClone(row)] }),
     ).toStrictEqual(low);
     const start = { ...route, agentRuntime: route.runtime, model: row };
-    const standalone = resolveInitialThinkLevel(start);
+    const standalone = resolveAttemptThinkLevel(prepareThinkingAttemptFixture(start));
     expect(
-      resolveInitialThinkLevel({
-        ...start,
-        preparedModelProfile: prepareCandidateModelProfile(route),
-      }),
+      resolveAttemptThinkLevel(
+        prepareThinkingAttemptFixture({
+          ...start,
+          preparedModelProfile: prepareCandidateModelProfile(route),
+        }),
+      ),
     ).toBe(standalone);
     expect(
-      resolveInitialThinkLevel({ ...start, requested: "off", preparedModelProfile: alternate }),
+      resolveAttemptThinkLevel(
+        prepareThinkingAttemptFixture({
+          ...start,
+          requested: "off",
+          preparedModelProfile: alternate,
+        }),
+      ),
     ).toBe("off");
     expect(row.compat?.defaultThinkingLevel).toBe("low");
     const restricted = { ...row, thinkingLevelMap: { low: null } };

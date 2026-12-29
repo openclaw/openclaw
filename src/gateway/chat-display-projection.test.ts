@@ -24,6 +24,18 @@ import { sanitizeChatHistoryMessages } from "./chat-display-projection.sanitize.
 
 const text = (value: string) => ({ type: "text", text: value });
 
+it.each(["thinking", "reasoning"])("distinguishes shortened %s from a shortened answer", (type) => {
+  const thought = { type, thinking: "x".repeat(256) };
+  const project = (answer: string) =>
+    projectChatDisplayMessage(
+      { role: "assistant", content: [thought, text(answer)] },
+      { maxChars: 64 },
+    );
+  const capped = { truncated: true, reason: "display-cap" };
+  expect(project("Done")).toMatchObject({ __openclaw: { ...capped, truncatedField: "activity" } });
+  expect(project("y".repeat(256))).toHaveProperty("__openclaw", capped);
+});
+
 it("retains the inline view as the last history row when the assistant ends with NO_REPLY", () => {
   const invocation = { toolCallId: "show-card", toolName: "show_connection" };
   const view = {
@@ -318,6 +330,29 @@ it("strips attachment capabilities even after another field changed", () => {
       {},
     ),
     assistant([{ type: "attachment", attachment }], {}),
+  );
+});
+
+it("removes Claude Code signatures from thinking blocks only", () => {
+  expectSanitized(
+    assistant(
+      [
+        { type: "thinking", thinking: "Check the date.", signature: "opaque" },
+        { type: "reasoning", text: "Check the time.", signature: "opaque", data: "opaque" },
+        { type: "redacted_thinking", data: "opaque" },
+        { type: "custom", signature: "kept", data: "kept" },
+      ],
+      {},
+    ),
+    assistant(
+      [
+        { type: "thinking", thinking: "Check the date." },
+        { type: "reasoning", text: "Check the time." },
+        { type: "redacted_thinking" },
+        { type: "custom", signature: "kept", data: "kept" },
+      ],
+      {},
+    ),
   );
 });
 
@@ -630,11 +665,12 @@ it("keeps the local exec destination through history projection but not for pend
     toolName: "exec",
     toolCallId: status,
     content: [text("output")],
-    details: { status, host: "gateway" },
+    details: { status, host: "gateway", approvalNote: { decision: "deny", text: "Old note" } },
   });
-  const [failed, pending, bound] = projectStable([
+  const [failed, pending, background, bound] = projectStable([
     row("failed"),
     row("approval-pending"),
+    { ...row("background"), details: { status: "running", sessionId: "calm-reef" } },
     {
       ...row("completed"),
       toolName: "node_exec",
@@ -642,8 +678,9 @@ it("keeps the local exec destination through history projection but not for pend
     },
   ]);
   expect(bound?.details).toMatchObject({ nodeId: "ssh:Lab" });
-  expect(failed?.details).toMatchObject({ host: "gateway" });
+  expect(failed?.details).toEqual({ host: "gateway", status: "failed" });
   expect(pending?.details).toBeUndefined();
+  expect(background?.details).toEqual({ status: "running" });
 });
 
 const execStatus = {
@@ -651,6 +688,8 @@ const execStatus = {
   durationMs: 12.5,
   cwd: "/workspace",
   ok: false,
+  timedOut: true,
+  code: "SYSTEM_RUN_DENIED",
   bridgeDispatchStarted: true,
 };
 it.each([
@@ -664,6 +703,8 @@ it.each([
       durationMs: -Infinity,
       sessionKey: "s".repeat(33),
       ok: 1,
+      timedOut: "true",
+      code: "EACCES",
       bridgeDispatchStarted: "true",
     },
   ],

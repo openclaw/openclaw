@@ -21,7 +21,8 @@ const MANIFEST = ".openclaw-sync.json";
 const GENERATED_IGNORE_MODE_MASK = process.platform === "win32" ? 0o200 : 0o7777;
 // NFS renames a deleted file that is still open to this name and removes it on last close.
 const NFS_PLACEHOLDER = /^\.nfs[\da-f]{16,}$/u;
-export const SKILLS_SYNC_BATCH_CONCURRENCY = 8;
+export const SKILLS_SYNC_BATCH_SIZE = 8;
+const SKILLS_SYNC_COPY_CONCURRENCY = 2;
 
 type SkillsSyncTarget = { directory: string; identity: DirectoryIdentity };
 type SkillsSyncCopyBatchEntry = {
@@ -138,7 +139,7 @@ export async function runSkillsSyncFilesystem(
             });
           }
         }),
-        limit: SKILLS_SYNC_BATCH_CONCURRENCY,
+        limit: SKILLS_SYNC_COPY_CONCURRENCY,
         errorMode: "stop",
         throwOnError: false,
       });
@@ -269,16 +270,8 @@ async function copySkillTree(
     stat.size === destinationStat.size &&
     stat.mode === destinationStat.mode
   ) {
-    const hashes = [
-      sha256File(source, { maxBytes: stat.size }),
-      sha256File(destination, { maxBytes: destinationStat.size }),
-    ] as const;
-    const [sourceContent, destinationContent] = await Promise.all(hashes).catch(
-      async (error: unknown) => {
-        await Promise.allSettled(hashes);
-        throw error;
-      },
-    );
+    const sourceContent = await sha256File(source, { maxBytes: stat.size });
+    const destinationContent = await sha256File(destination, { maxBytes: destinationStat.size });
     if (sourceContent.digest === destinationContent.digest) {
       return;
     }
