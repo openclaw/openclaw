@@ -662,19 +662,16 @@ async function submitChat(
         : (opts.followUpMode ??
           host.chatFollowUpMode ??
           normalizeChatFollowUpModeOverride(host.settings?.chatFollowUpMode));
-    const allowActiveRunSend = intent
-      ? isChatBusy(host) || hasDirectSessionRun(host)
-      : followUpMode !== "queue" &&
-        (awaitingInitialHistory || canJoinSessionTurn(host, followUpMode));
+    const allowFollowUpDuringRun =
+      !intent &&
+      followUpMode !== "queue" &&
+      (awaitingInitialHistory || canJoinSessionTurn(host, followUpMode));
     const inheritedSteer =
       followUpMode === "steer" &&
       !opts.followUpMode &&
       !host.settings?.chatFollowUpMode &&
       !inlineEdit;
-    const activeRunQueueMode =
-      !intent && followUpMode !== "queue" && allowActiveRunSend && !inheritedSteer
-        ? followUpMode
-        : undefined;
+    const activeRunQueueMode = allowFollowUpDuringRun && !inheritedSteer ? followUpMode : undefined;
     const queuedText = trimHumanMentions(quotedMessage, effectiveMentions);
     if (!queuedText.text && !attachments) {
       return false;
@@ -745,6 +742,9 @@ async function submitChat(
       }
       pendingSettings ??= getPendingChatPickerPatch(host, submittedSessionKey);
     }
+    const allowActiveRunSend = intent
+      ? isChatBusy(host) || hasDirectSessionRun(host)
+      : allowFollowUpDuringRun;
     queued.sendState = pendingSettings ? "waiting-model" : reconnectSafeQueuedSendState(host);
     const recovery = {
       ...clearComposer(

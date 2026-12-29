@@ -105,7 +105,7 @@ export function createChatSendMessageInjectionStarter(params: {
   abortSignal: AbortSignal;
   request: Pick<
     NormalizedChatSendRequest,
-    "p" | "rawMessage" | "supportsTaskSuggestions" | "activeSteer" | "clientInfo"
+    "p" | "rawMessage" | "supportsTaskSuggestions" | "activeSteer" | "clientInfo" | "goalStart"
   >;
   session: Pick<
     PreparedChatSendSession,
@@ -145,6 +145,7 @@ export function createChatSendMessageInjectionStarter(params: {
     shouldWaitForAutomation(target?.runId, inputChannel, input.mailbox.owner.active);
   input.steer = {
     timing: chatInput ? "after-tool" : undefined,
+    allowPendingUserInputAnswer: params.request.goalStart ? false : undefined,
     waitsForAutomation: () => waitsForAutomation(undefined),
     requestedAtSequence:
       chatInput &&
@@ -423,7 +424,8 @@ export function createChatSendMessageInjectionStarter(params: {
             : {}),
           allowPendingUserInputAnswer: replaceQuestion
             ? false
-            : preparedJoin?.allowPendingUserInputAnswer,
+            : (input.steer?.allowPendingUserInputAnswer ??
+              preparedJoin?.allowPendingUserInputAnswer),
           ...(replaceQuestion
             ? {
                 onQueueAccepted: (accepted: boolean) => {

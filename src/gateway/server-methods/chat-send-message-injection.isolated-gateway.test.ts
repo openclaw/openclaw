@@ -214,6 +214,7 @@ describe("ordinary steering isolated-gateway proof", () => {
       .toEqual([request.message]);
     await withinTest(injected.promise, signal);
     expect(observedGoals).toEqual([goal]);
+    expect(queueMessage.mock.calls[0]?.[1]?.allowPendingUserInputAnswer).toBe(false);
     expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
 
     const replay = await rpcReq(ws, "chat.send", request);

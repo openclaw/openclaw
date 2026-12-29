@@ -37,7 +37,7 @@ import { handleSendChat } from "./chat-send-submit.ts";
 import { createChatWorkContextAttachment } from "./components/chat-work-context-attachment.ts";
 import { getChatSessionProjection } from "./history-merge.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
-import { prepareOutboxPayload } from "./outbox-payloads.ts";
+import * as outboxPayloads from "./outbox-payloads.ts";
 import { reconcileChatRunLifecycle } from "./run-lifecycle.ts";
 
 const attachmentDataUrl = "data:application/pdf;base64,JVBERi0xLjQK";
@@ -139,7 +139,7 @@ describe("attachment frame admission", () => {
     expectRequestCounts(source.request, { "chat.send": 0 });
     const failed = queuedAttachmentBatch(restored);
     expect(failed).toMatchObject(expectedRow);
-    const hydrated = await prepareOutboxPayload(restored, failed);
+    const hydrated = await outboxPayloads.prepareOutboxPayload(restored, failed);
     expect(
       hydrated.status === "ready" ? hydrated.update.attachments?.map(getChatAttachmentDataUrl) : [],
     ).toEqual(dataUrls);
@@ -302,6 +302,35 @@ describe("structured Goal admission", () => {
     expect(host.chatQueue).toContainEqual(
       expect.objectContaining({ text: "Keep this follow-up queued", sendAttempts: 0 }),
     );
+  });
+
+  it("sends a Goal when a reply starts during attachment preparation", async () => {
+    const host = makeChatHost({
+      chatMessage: "Verify the attached checklist",
+      chatAttachments: [createStagedAttachment("goal-checklist")],
+      currentSessionId: "incarnation-a",
+      requestHandlers: { "chat.send": { status: "started" } },
+    });
+    const prepare = outboxPayloads.prepareOutboxPayload;
+    const prepareDuringTurnStart = vi
+      .spyOn(outboxPayloads, "prepareOutboxPayload")
+      .mockImplementationOnce(async (...args) => {
+        const result = await prepare(...args);
+        host.chatRunId = "active-run";
+        return result;
+      });
+    try {
+      await handleSendChat(host, undefined, { intent });
+    } finally {
+      prepareDuringTurnStart.mockRestore();
+    }
+
+    expectRequestCounts(host.request, { "chat.send": 1, "chat.abort": 0 });
+    expect(findChatSendPayload(host)).toMatchObject({
+      message: "Verify the attached checklist",
+      intent,
+      attachments: [expect.objectContaining({ mimeType: "application/pdf" })],
+    });
   });
 
   it.each(["offline", "annotation"])(
