@@ -331,7 +331,7 @@ fixture.describe("Control UI shimmer", () => {
       expect(overflow).toEqual([0, 0, 0, 0, 0]);
     });
   });
-  it("truncates the light exactly where its label truncates", async () => {
+  it.each(["ltr", "rtl"])("truncates the light exactly where its %s label does", async (dir) => {
     await withBrowserPage(fixture.page({ reducedMotion: "no-preference" }), async (page) => {
       const text = "Reviewing every release note and checking each screenshot against main";
       const label = (style: string) =>
@@ -345,7 +345,7 @@ fixture.describe("Control UI shimmer", () => {
           .shimmer-light * { animation: none !important; mask: none !important; }
           .lit > .text-shimmer, .lit .activity-feed__recap-text { -webkit-text-fill-color: transparent; }
           .plain .shimmer-light { display: none; }`,
-          `<div id="labels" class="activity-feed plain">${label("clip")}${label("ellipsis")}${recap("")}${recap('<i class="session-row__spinner"></i>')}</div>`,
+          `<div id="labels" dir="${dir}" class="activity-feed plain">${label("clip")}${label("ellipsis")}${recap("")}${recap('<i class="session-row__spinner"></i>')}</div>`,
         ),
       );
       const labels = page.locator("#labels");

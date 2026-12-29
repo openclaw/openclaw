@@ -359,6 +359,7 @@ openclaw-session-owner-chip .viewer-avatar__initials {
   width: 32px;
   height: 22px;
   overflow: hidden;
+  direction: ltr;
   transform: translateZ(0);
   pointer-events: none;
   fill: none;
