@@ -31,6 +31,7 @@ import {
   resolveKnownPackageManagerExecInvocation,
   unwrapKnownPackageManagerExecInvocation,
 } from "./package-manager-exec-wrapper.js";
+import { resolvePowerShellFileOperand } from "./shell-inline-command.js";
 import {
   BUN_OPTIONS_WITH_VALUE,
   BUN_SUBCOMMANDS,
@@ -701,7 +702,8 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
   parsedPayload?: boolean;
   expansions?: ReadonlySet<number>;
 }): Promise<
-  { ok: true; argvIndex: number | null; programFile?: string } | SystemRunBindingFailure
+  | { ok: true; argvIndex: number | null; programFile?: string; powerShellFile?: string }
+  | SystemRunBindingFailure
 > {
   const unwrapped = unwrapArgvForMutableOperand(params.argv);
   if (unwrapped.uncertainCwd) {
@@ -744,6 +746,14 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
   }
   if (unwrapped.unboundLauncher) {
     return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+  }
+  const powerShellFile = resolvePowerShellFileOperand(unwrapped.argv);
+  if (powerShellFile && !unwrapped.opaqueMultiplexerSeen) {
+    return {
+      ok: true,
+      argvIndex: unwrapped.baseIndex + powerShellFile.index,
+      powerShellFile: powerShellFile.token,
+    };
   }
   const mawk =
     executable === "mawk"

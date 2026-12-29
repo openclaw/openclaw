@@ -322,6 +322,33 @@ const unsafeRuntimeInvocationCases = [
   ),
 ];
 
+it("checks the PowerShell receiver and selected file across a prepared approval", async () => {
+  const cwd = createFixtureDir("pwsh");
+  const receiver = path.join(cwd, process.platform === "win32" ? "pwsh.exe" : "pwsh");
+  fs.writeFileSync(receiver, "receiver", { mode: 0o755 });
+  const script = process.platform === "win32" ? " report.ps1" : "report.ps1 ";
+  writeFiles(cwd, [
+    [script, "report"],
+    ["input.txt", "data"],
+  ]);
+  const command = [receiver, "-File", script, "input.txt", ""];
+  const prepared = await buildSystemRunApprovalPlan({ command, cwd });
+  requireSuccess(prepared);
+  const snapshot = prepared.plan.mutableFileOperand;
+  if (!snapshot) {
+    throw new Error("missing PowerShell file binding");
+  }
+  expect(snapshot.path).toBe(fs.realpathSync(path.join(cwd, script)));
+  const current = () =>
+    revalidateApprovedMutableFileOperand({ snapshot, argv: prepared.plan.argv, cwd });
+  expect(await current()).toBe(true);
+  fs.writeFileSync(receiver, "updated receiver");
+  expect(await current()).toBe(false);
+  fs.writeFileSync(receiver, "receiver");
+  fs.writeFileSync(path.join(cwd, script), "updated report");
+  expect(await current()).toBe(false);
+});
+
 describe("hardenApprovedExecutionPaths", () => {
   it.runIf(process.platform !== "win32")("handles approval hardening cases", async () => {
     const tmp = createFixtureDir("openclaw-approval-hardening-");

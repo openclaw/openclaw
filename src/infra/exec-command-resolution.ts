@@ -14,12 +14,16 @@ import {
   resolveExecutablePathAsync as resolveExecutableCandidatePath,
   resolveExecutablePathCandidate,
 } from "./executable-path.js";
+import { resolvePowerShellFileOperand } from "./shell-inline-command.js";
 import {
   extractBindableShellWrapperInlineCommand,
   POSIX_PARSEABLE_SHELL_WRAPPERS,
   unwrapKnownShellMultiplexerInvocation,
 } from "./shell-wrapper-resolution.js";
-import { getWindowsProgramFilesRoots } from "./windows-install-roots.js";
+import {
+  getWindowsPowerShellExePath,
+  getWindowsProgramFilesRoots,
+} from "./windows-install-roots.js";
 
 export type ExecutableResolution = {
   kind: "executable";
@@ -137,6 +141,33 @@ export async function isVerifiedShellApplet(execution: ExecutableResolution): Pr
   );
 }
 
+export async function isInstalledPowerShell(
+  execution: ExecutableResolution | undefined,
+): Promise<boolean> {
+  const target = execution?.resolvedRealPath;
+  if (!target || !execution?.resolvedPath) {
+    return false;
+  }
+  if (process.platform === "win32") {
+    const installed = [
+      getWindowsPowerShellExePath(),
+      ...getWindowsProgramFilesRoots().map((root) =>
+        path.join(root, "PowerShell", "7", "pwsh.exe"),
+      ),
+    ];
+    return (
+      installed.some((file) => file.toLowerCase() === target.toLowerCase()) &&
+      (await resolveExecutableRealPath(execution.resolvedPath)) === target
+    );
+  }
+  return (
+    (target === "/usr/bin/pwsh" ||
+      target === "/usr/local/bin/pwsh" ||
+      /^\/(?:opt|usr\/local)\/microsoft\/powershell\/7(?:-lts|-preview)?\/pwsh$/u.test(target)) &&
+    isSystemLauncherTarget(execution.resolvedPath, target)
+  );
+}
+
 export async function isInstalledGitShell(
   execution: ExecutableResolution | undefined,
 ): Promise<boolean> {
@@ -196,13 +227,17 @@ export async function resolveCommandResolutionFromArgv(
   if (!rawExecutable) {
     return null;
   }
-  const posixShell = isPosixScriptShell(rawExecutable);
-  const ambiguous = posixShell ? unresolvedLauncher(token, !options?.literalArgv) : undefined;
+  const powerShellFile = resolvePowerShellFileOperand(effectiveArgv);
+  const scriptShell = isPosixScriptShell(rawExecutable) || powerShellFile;
+  const ambiguous = scriptShell ? unresolvedLauncher(token, !options?.literalArgv) : undefined;
   const resolutionOptions = {
     cwd,
     env,
     literalArgv: options?.literalArgv,
-    useCache: plan.shellInlineCommand === null && posixShell ? false : options?.useCache,
+    useCache:
+      powerShellFile || (scriptShell && plan.shellInlineCommand === null)
+        ? false
+        : options?.useCache,
   };
   const execution =
     ambiguous ?? (await buildExecutableResolution(rawExecutable, resolutionOptions));
@@ -216,7 +251,10 @@ export async function resolveCommandResolutionFromArgv(
         : execution,
     effectiveArgv,
     wrapperChain: plan.wrapperChain,
-    policyBlocked: plan.policyBlocked || Boolean(ambiguous),
+    policyBlocked:
+      plan.policyBlocked ||
+      Boolean(ambiguous) ||
+      Boolean(powerShellFile && execution.resolvedRealPath !== execution.resolvedRealPath?.trim()),
     blockedWrapper: plan.blockedWrapper,
   };
 }

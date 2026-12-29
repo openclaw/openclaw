@@ -348,9 +348,9 @@ BusyBox/Toybox shell applets. Approve non-system wrappers by exact path.
 After `-` or `--`, only the selected script counts. Commands like `sh - -x report`
 or those with blank arguments may offer only **Allow once** or **Deny**.
 
-Upgrades can stop unattended jobs without deleting rules. For an unverified
-interpreter such as a private Bash installation, separately approve the exact
-executable, arguments and working directory.
+Upgrades can pause unattended jobs without deleting rules. PowerShell script
+rules require a verified installation and `-NoProfile`. For profiles or private
+interpreters, approve the exact executable, arguments and working directory.
 
 Linux node login startup can change directories, affecting relative launchers,
 `PATH` lookups, scripts after `-` or `--` and `./-x`. Even absolute paths can fail

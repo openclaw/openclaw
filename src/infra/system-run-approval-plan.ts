@@ -1,6 +1,8 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { unwrapDispatchWrappersForResolution } from "./dispatch-wrapper-resolution.js";
 import { normalizeExecApprovalPolicySnapshot } from "./exec-approval-policy-snapshot.js";
 import type { SystemRunApprovalFileOperand, SystemRunApprovalPlan } from "./exec-approvals.js";
+import { resolvePowerShellFileOperand } from "./shell-inline-command.js";
 import {
   normalizeNonEmptyString,
   normalizeStringArray,
@@ -9,6 +11,7 @@ import {
 
 function normalizeSystemRunApprovalFileOperand(
   candidate: unknown,
+  argv: string[],
 ): SystemRunApprovalFileOperand | null | undefined {
   if (candidate === undefined) {
     return undefined;
@@ -22,7 +25,9 @@ function normalizeSystemRunApprovalFileOperand(
     candidate.argvIndex >= 0
       ? candidate.argvIndex
       : null;
-  const filePath = normalizeNonEmptyString(candidate.path);
+  const filePath = resolvePowerShellFileOperand(unwrapDispatchWrappersForResolution(argv))
+    ? readNonBlankString(candidate.path)
+    : normalizeNonEmptyString(candidate.path);
   const sha256 = normalizeNonEmptyString(candidate.sha256);
   if (argvIndex === null || !filePath || !sha256) {
     return null;
@@ -42,7 +47,10 @@ export function normalizeSystemRunApprovalPlan(candidate: unknown): SystemRunApp
   if (argv.length === 0) {
     return null;
   }
-  const mutableFileOperand = normalizeSystemRunApprovalFileOperand(candidate.mutableFileOperand);
+  const mutableFileOperand = normalizeSystemRunApprovalFileOperand(
+    candidate.mutableFileOperand,
+    argv,
+  );
   if (candidate.mutableFileOperand !== undefined && mutableFileOperand === null) {
     return null;
   }

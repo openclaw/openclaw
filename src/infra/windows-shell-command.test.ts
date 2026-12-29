@@ -24,6 +24,21 @@ describe("isWindowsPlatform", () => {
 });
 
 describe("analyzeWindowsShellCommand", () => {
+  it.each([
+    [
+      'pwsh -NoProfile -File report.ps1 -Command ""',
+      ["pwsh", "-NoProfile", "-File", "report.ps1", "-Command", ""],
+    ],
+    ['pwsh -NoProfile -Command "echo ok"', ["echo", "ok"]],
+  ] as const)("respects the PowerShell command boundary in %s", async (command, expected) => {
+    const result = await analyzeWindowsShellCommand({
+      command,
+      platform: "win32",
+      env: { PATH: "" },
+    });
+    expect(result.segments[0]?.argv).toEqual(expected);
+  });
+
   it("defaults to process.platform when platform is omitted", async () => {
     const originalPlatform = process.platform;
     Object.defineProperty(process, "platform", { value: "win32", configurable: true });

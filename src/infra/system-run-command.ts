@@ -11,6 +11,7 @@ import {
   POSIX_INLINE_COMMAND_FLAGS,
   isPowerShellInlineRestCommandFlag,
   resolveInlineCommandMatch,
+  resolvePowerShellFileOperand,
   resolvePowerShellInlineCommandMatch,
 } from "./shell-inline-command.js";
 import { formatExecCommand, POSIX_SHELL_WRAPPERS } from "./shell-wrapper-resolution.js";
@@ -32,7 +33,9 @@ type ResolvedSystemRunCommand =
     };
 
 export function extractShellCommandFromArgv(argv: string[]): string | null {
-  return extractShellWrapperCommand(argv).command;
+  return resolvePowerShellFileOperand(unwrapShellWrapperArgv(argv))
+    ? null
+    : extractShellWrapperCommand(argv).command;
 }
 
 const POSIX_OR_POWERSHELL_INLINE_WRAPPER_NAMES = new Set([
@@ -155,5 +158,11 @@ export function resolveSystemRunCommandRequest(params: {
     }
   }
 
-  return { ok: true, argv, commandText, shellPayload, previewText };
+  return {
+    ok: true,
+    argv,
+    commandText,
+    shellPayload: resolvePowerShellFileOperand(unwrapShellWrapperArgv(argv)) ? null : shellPayload,
+    previewText,
+  };
 }

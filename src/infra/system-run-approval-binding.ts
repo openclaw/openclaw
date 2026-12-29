@@ -8,6 +8,7 @@ import type {
   SystemRunApprovalBinding,
   SystemRunApprovalFileOperand,
 } from "./exec-approvals-core.js";
+import { analyzeArgvCommand } from "./exec-argv-analysis.js";
 import { planShellAuthorization, resolveShellScriptPath } from "./exec-authorization-plan.js";
 import { hasUnquotedShellExpansionSource } from "./exec-authorization-risks.js";
 import {
@@ -227,6 +228,7 @@ export async function resolveMutableFileOperandSnapshot(params: {
   cwd: string | undefined;
   shellCommand: string | null;
   expansions?: ReadonlySet<number>;
+  separateExecutableBinding?: boolean;
 }): Promise<{ ok: true; snapshot: SystemRunApprovalFileOperand | null } | SystemRunBindingFailure> {
   const target = await resolveSystemRunMutableFileOperandTarget(params);
   if (!target.ok || target.argvIndex === null) {
@@ -269,20 +271,43 @@ export async function resolveMutableFileOperandSnapshot(params: {
   const filePath =
     (params.expansions?.values().next().value ?? Infinity) <= target.argvIndex
       ? undefined
-      : await resolveShellScriptPath(
-          target.programFile ?? params.argv[target.argvIndex],
-          params.cwd,
-        );
+      : target.powerShellFile
+        ? path.resolve(params.cwd ?? process.cwd(), target.powerShellFile)
+        : await resolveShellScriptPath(
+            target.programFile ?? params.argv[target.argvIndex],
+            params.cwd,
+          );
   if (!filePath) {
     return {
       ok: false,
       message: "SYSTEM_RUN_DENIED: approval requires a stable script operand",
     };
   }
-  return await snapshotFileOperandAtPath({
-    argvIndex: target.argvIndex,
-    filePath,
+  const file = await snapshotFileOperandAtPath({ argvIndex: target.argvIndex, filePath });
+  if (!file.ok || !target.powerShellFile || params.separateExecutableBinding) {
+    return file;
+  }
+  const { segments } = await analyzeArgvCommand(params);
+  if (!segments[0]?.resolution?.execution.resolvedRealPath) {
+    return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+  }
+  const launch = await prepareSystemRunExecutableIdentityBinding({
+    segments,
+    cwd: params.cwd,
+    env: params.env,
+    shellCommand: false,
   });
+  if (!launch.ok) {
+    return launch;
+  }
+  const identities = launch.binding.operands.map((operand) => operand.snapshot);
+  return {
+    ok: true,
+    snapshot: {
+      ...file.snapshot,
+      sha256: sha256Hex(JSON.stringify([file.snapshot.sha256, identities])),
+    },
+  };
 }
 
 export async function revalidateApprovedMutableFileOperand(params: {
@@ -446,6 +471,7 @@ async function prepareMutableFileBindingsForArgv(params: {
     const shellCommand = params.shellCommand ?? extractShellCommandFromArgv(argv);
     const prepared = await resolveMutableFileOperandSnapshot({
       argv,
+      separateExecutableBinding: true,
       expansions: firstExpansion === undefined ? undefined : new Set([firstExpansion]),
       env: params.env,
       cwd: params.cwd,

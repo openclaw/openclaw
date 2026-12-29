@@ -388,15 +388,59 @@ it("keeps argument grant precedence and rechecks mutable argv on each call", () 
   expect(matchAllowlist(entries, resolution, argv, "linux")).toBe(fallback);
 });
 
-it("persists empty PowerShell file arguments after dispatch unwrap", async () => {
+it("keeps empty arguments in a custom PowerShell receiver grant after dispatch unwrap", async () => {
   const f = fixture();
-  f.exe("env");
-  f.exe("pwsh");
-  const script = f.write("script.ps1", "", true);
-  const analysis = await f.analyze(["env", "pwsh", "/file", script, ""]);
+  const receiver = f.exe("pwsh");
+  const script = f.write("script.ps1");
+  const argv = ["pwsh", "/file", script, ""];
+  const analysis = await f.analyze(process.platform === "win32" ? argv : ["/usr/bin/env", ...argv]);
   const entries = await f.patterns(analysis, "win32");
-  expect(entries).toEqual([{ pattern: script, argPattern: f.hash([script, ""], "win32") }]);
-  expect(await f.allowed(analysis, [...entries], "win32", new Set())).toBe(true);
+  expect(entries).toEqual([{ pattern: receiver, argPattern: f.hash(argv, "win32") }]);
+  expect(await f.allowed(analysis, entries, "win32")).toBe(true);
+  expect(await f.allowed(await f.analyze(argv.slice(0, -1)), entries, "win32")).toBe(false);
+  expect(await f.allowed(analysis, [{ pattern: script }], "win32")).toBe(false);
+});
+
+it.runIf(process.platform !== "win32")(
+  "keeps PowerShell receiver aliases bound to their exact targets",
+  async () => {
+    const f = fixture();
+    const receiver = f.exe("runner");
+    const alias = path.join(f.dir, "pwsh");
+    const argv = [alias, "-File", f.write("report.ps1")];
+    const rule = { pattern: receiver, argPattern: f.hash(argv) };
+    fs.symlinkSync(receiver, alias);
+    expect(await f.allowed(await f.analyze(argv), [rule])).toBe(true);
+    fs.unlinkSync(alias);
+    fs.symlinkSync(f.exe("runner "), alias);
+    expect(await f.allowed(await f.analyze(argv), [rule])).toBe(false);
+  },
+);
+
+it("limits script grants to installed PowerShell without profile startup", async () => {
+  const f = fixture();
+  const dir = path.join(f.dir, "PowerShell", "7");
+  fs.mkdirSync(dir, { recursive: true });
+  const installed = path.join(dir, "pwsh.exe");
+  fs.writeFileSync(installed, "", { mode: 0o755 });
+  const custom = f.exe("pwsh");
+  const script = f.write("report.ps1");
+  f.write(" report.ps1");
+  using roots = vi.spyOn(windowsInstallRoots, "getWindowsProgramFilesRoots");
+  roots.mockReturnValue([f.dir]);
+  await withMockedPlatform("win32", async () => {
+    for (const [argv, allowed] of [
+      [[installed, "-NoProfile", "-File", "report.ps1", ""], true],
+      [[installed, "-nop", "-f", " report.ps1", ""], false],
+      [[installed, "-File", "report.ps1", "-NoProfile"], false],
+      [[installed, "-WorkingDirectory", "-NoProfile", "-File", "report.ps1"], false],
+      [[installed, "report.ps1"], false],
+      [[custom, "-NoProfile", "-File", "report.ps1", ""], false],
+    ] as const) {
+      const analysis = await f.analyze([...argv]);
+      expect(await f.allowed(analysis, [{ pattern: script }]), argv.join(" ")).toBe(allowed);
+    }
+  });
 });
 
 it("extracts all inner binaries from reusable shell chains and deduplicates", async () => {

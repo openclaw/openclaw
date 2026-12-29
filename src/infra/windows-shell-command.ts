@@ -1,6 +1,7 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { ExecCommandAnalysis } from "./exec-command-analysis-types.js";
 import { resolveCommandResolutionFromArgv } from "./exec-command-resolution.js";
+import { resolvePowerShellFileOperand } from "./shell-inline-command.js";
 
 const WINDOWS_UNSUPPORTED_TOKENS = new Set([
   "&",
@@ -121,6 +122,9 @@ function stripWindowsShellWrapperOnce(command: string): string {
   for (const { quote, pattern } of POWERSHELL_INVOKE_PATTERNS) {
     const match = command.match(pattern);
     if (match?.[1]) {
+      if (resolvePowerShellFileOperand(tokenizeWindowsSegment(command) ?? [])) {
+        return command;
+      }
       return quote ? match[1].replaceAll(quote + quote, quote) : match[1];
     }
   }

@@ -52,6 +52,16 @@ test.each`
   });
 });
 
+test("treats a PowerShell file preview as data while retaining the complete command", () => {
+  const command = ["pwsh", "-NoProfile", "-File", "report.ps1", ""];
+  expect(extractShellCommandFromArgv(command)).toBeNull();
+  expect(resolveSystemRunCommandRequest({ command, rawCommand: "report.ps1" })).toMatchObject({
+    ok: true,
+    shellPayload: null,
+    commandText: 'pwsh -NoProfile -File report.ps1 ""',
+  });
+});
+
 test("keeps PowerShell command-with-args payloads bound", () => {
   expect(
     resolveSystemRunCommandRequest({

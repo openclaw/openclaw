@@ -38,6 +38,10 @@ const POWERSHELL_COMMAND_FLAGS = [
 const POWERSHELL_FILE_FLAGS = expandPowerShellSwitchPrefixForms("file", "f");
 const POWERSHELL_INLINE_FILE_FLAGS = new Set(POWERSHELL_FILE_FLAGS);
 const POWERSHELL_NO_PROFILE_FLAGS = new Set(expandPowerShellSwitchPrefixForms("noprofile", "nop"));
+const POWERSHELL_STARTUP_SWITCHES = new Set([
+  ...expandPowerShellSwitchPrefixForms("nologo", "nol"),
+  ...expandPowerShellSwitchPrefixForms("noninteractive", "noni"),
+]);
 const POWERSHELL_UNREVIEWED_STARTUP_FLAGS = new Set([
   ...expandPowerShellSwitchPrefixForms("configurationfile", "conf"),
   ...expandPowerShellSwitchPrefixForms("configurationname", "config"),
@@ -335,6 +339,41 @@ export function resolvePowerShellInlineCommandMatch(argv: string[]): {
     stopAtFirstNonOption: true,
     valueOptions: POWERSHELL_OPTIONS_WITH_SEPARATE_VALUES,
   });
+}
+
+export function resolvePowerShellFileOperand(argv: string[]) {
+  const executable = normalizeExecutableToken(argv[0] ?? "");
+  if (executable !== "pwsh" && executable !== "powershell") {
+    return undefined;
+  }
+  for (let i = 1; i < argv.length;) {
+    const arg = argv[i] ?? "";
+    const flag = normalizeLowercaseStringOrEmpty(arg);
+    const explicit = POWERSHELL_INLINE_FILE_FLAGS.has(flag);
+    if (explicit || !isPowerShellOptionToken(arg) || flag.endsWith(".ps1")) {
+      const index = explicit ? i + 1 : i;
+      const token = argv[index];
+      return token && token !== "-"
+        ? {
+            index,
+            token: token.replaceAll("\\", "/"),
+            noProfile: !hasPowerShellProfileStartupBeforeInlineCommand(argv, i + 1),
+          }
+        : undefined;
+    }
+    if (POWERSHELL_OPTIONS_WITH_SEPARATE_VALUES.has(flag)) {
+      i += 2;
+    } else if (
+      POWERSHELL_NO_PROFILE_FLAGS.has(flag) ||
+      POWERSHELL_STARTUP_SWITCHES.has(flag) ||
+      POWERSHELL_UNREVIEWED_STARTUP_FLAGS.has(flag)
+    ) {
+      i += 1;
+    } else {
+      return undefined;
+    }
+  }
+  return undefined;
 }
 
 export function hasPowerShellProfileStartupBeforeInlineCommand(
