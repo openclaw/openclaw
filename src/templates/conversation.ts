@@ -1,7 +1,7 @@
 export const TEMPLATE_AGENT_OPENING_MESSAGE = [
   "This ordinary conversation was just created from a Template. Your instruction files and active runtime are ready.",
   "Use the role provided by the Template, your workspace instructions and your SOUL personality. Give a brief, natural greeting and orientation in your own voice.",
-  "Leave the remaining setup to the shared installer. This opening turn is text only. If useful, mention that setup is continuing. Describe integrations and schedules as pending until the installer confirms them.",
+  "Use this text-only turn for the greeting and orientation alone. Leave the remaining setup to the shared installer, including any status updates.",
 ].join("\n\n");
 
 export type TemplateSetupFailure = {

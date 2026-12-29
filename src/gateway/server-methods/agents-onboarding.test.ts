@@ -226,6 +226,7 @@ it("waits for a fresh tool-free greeting on each import of the same Template age
   expect(request.params.message).toContain("SOUL");
   expect(request.params.message).toContain("Use the role provided by the Template");
   expect(request.params.message).toContain("Leave the remaining setup to the shared installer");
+  expect(request.params.message).not.toMatch(/setup is continuing|pending|integrations|schedules/i);
   expect(request.params.message).not.toContain("Chief of staff");
   expect(request.params.systemInputProvenance).toEqual({
     kind: "internal_system",
