@@ -1,12 +1,53 @@
 import { getRuntimeConfig } from "../config/io.js";
 import { resolveCronJobSessionBindings } from "../cron/job-session-bindings.js";
-import type { CronJob } from "../cron/types.js";
+import type { CronJob, CronStoredJob } from "../cron/types.js";
 import type { getChildLogger } from "../logging.js";
+import { onSessionIdentityMutation } from "../sessions/session-lifecycle-events.js";
 import type { GatewayBroadcastFn } from "./server-broadcast-types.js";
 import type { GatewayCronServiceContract } from "./server-cron-contract.js";
+import { cronJobVisibilityTarget } from "./server-methods/cron-visibility.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { invalidateSessionAutomationIndex } from "./session-automation-index.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
+import { resolveSessionStoreIdentity } from "./session-store-key.js";
+
+export function publishCronVisibilityTargetChanges(params: {
+  broadcast: GatewayBroadcastFn;
+  getJobs: () => readonly CronStoredJob[] | undefined;
+  getDefaultAgentId: () => string | undefined;
+}): () => void {
+  return onSessionIdentityMutation((mutation) => {
+    const keys = new Set(mutation.previous.sessionKeys);
+    if (mutation.kind === "create" || keys.size === 0) {
+      return;
+    }
+    const cfg = getRuntimeConfig();
+    const defaultAgentId = params.getDefaultAgentId();
+    const affected = params.getJobs()?.some((job) => {
+      const target = cronJobVisibilityTarget(job, defaultAgentId);
+      if (!target) {
+        return false;
+      }
+      if (keys.has(target.sessionKey)) {
+        return true;
+      }
+      try {
+        return keys.has(
+          resolveSessionStoreIdentity({
+            cfg,
+            agentId: target.agentId,
+            sessionKey: target.sessionKey,
+          }).canonicalKey,
+        );
+      } catch {
+        return true;
+      }
+    });
+    if (affected) {
+      params.broadcast("cron.inventory.changed", undefined, { dropIfSlow: true });
+    }
+  });
+}
 
 export function createGatewayCronPublisher(params: {
   broadcast: GatewayBroadcastFn;
