@@ -561,6 +561,8 @@ it.each([1, 2])("keeps a Markdown-wrapped punctuation neighbor separate in part 
 it.each([
   [":", " "],
   [".", " "],
+  [":", "\t"],
+  [".", "\t"],
   [":", "\n  through: "],
   [".", "\n  through: "],
 ])(
@@ -570,7 +572,7 @@ it.each([
     const legacy = `- ${key}${separator}${progressPrefix}${new Date(later).toISOString()}`;
     const neighbor = `- \`${key}${separator}\` — ${new Date(later + 1).toISOString()}`;
     const pages = new Map([
-      [1, note(1, `- ${key} — ${iso}\n`)],
+      [1, note(1, `${key}\t${iso}\n`)],
       [2, note(2, legacy + "\n" + neighbor + "\n")],
     ]);
     const resolve = conversationCheckpoints(pages, receipts);

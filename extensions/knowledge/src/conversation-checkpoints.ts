@@ -115,7 +115,12 @@ function isNewerPartial(candidate: Partial, current: Partial | undefined) {
 
 function tabCursor(line: string, receipts: Receipts) {
   const [key, stamp, activity, receipt, extra, next, ...remarks] = line.split("\t");
-  if (!key || !stamp || stamp.match(timestamp)?.[0] !== stamp) {
+  if (
+    !key ||
+    !stamp ||
+    stamp.match(timestamp)?.[0] !== stamp ||
+    bareSeparatorKey(line, undefined) !== undefined
+  ) {
     return undefined;
   }
   const time = times(stamp)[0];
