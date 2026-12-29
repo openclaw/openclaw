@@ -975,7 +975,8 @@ describe("image tool implicit imageModel config", () => {
     },
   ])("uses $name for provider calls", async (scenario) => {
     const { models, imageUrl, timeoutMs, baseUrl, headers } = scenario;
-    const primary = scenario.primary ?? `ollama/${visionModel}`;
+    const primary =
+      ("primary" in scenario ? scenario.primary : undefined) ?? `ollama/${visionModel}`;
     await withTempWorkspacePng(async ({ workspaceDir, imagePath }) => {
       await withTempAgentDir(async (agentDir) => {
         const requests: ReturnType<typeof firstImageRequest>[] = [];
@@ -987,7 +988,7 @@ describe("image tool implicit imageModel config", () => {
           return replyImageOk(request);
         });
         installFastLocalImageProviderStubs({
-          id: scenario.provider ?? "ollama",
+          id: ("provider" in scenario ? scenario.provider : undefined) ?? "ollama",
           capabilities: ["image"],
           describeImage,
         });
