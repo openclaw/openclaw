@@ -30,11 +30,12 @@ export async function withSessionManagerAppend<T>(
   manager: Pick<SessionManagerCore, "getSessionTarget" | "getSessionId">,
   append: (admission?: SessionManagerAppendAdmission) => T | Promise<T>,
   nativeMaintenance = false,
+  afterWriteAdmission?: (written: T) => T | Promise<T>,
 ): Promise<T> {
   const target = manager.getSessionTarget();
   const binding = !nativeMaintenance && target ? getOwnedSessionTranscriptActor(target) : undefined;
   if (!binding || !target || binding.actor.target.database.kind === "memory") {
-    return withSessionManagerWrite(manager, append);
+    return withSessionManagerWrite(manager, append, afterWriteAdmission);
   }
   const { actor } = binding;
   const identity = { ...target };
@@ -50,13 +51,14 @@ export async function withSessionManagerAppend<T>(
   };
   assertCurrent();
   const options = binding.database;
-  return runSessionManagerWrite(manager, () => {
+  return runSessionManagerWrite(manager, async () => {
     assertCurrent();
-    return actor.withPhase(
+    const written = await actor.withPhase(
       "session-manager.append",
       { assertCurrent, authorize: assertCurrent },
       async () =>
         append({ actor, options, assertCurrent, toolUsageRecorder: binding.toolUsageRecorder }),
     );
+    return afterWriteAdmission ? afterWriteAdmission(written) : written;
   });
 }

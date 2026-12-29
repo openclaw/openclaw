@@ -9,10 +9,11 @@ import {
 } from "@openclaw/normalization-core/record-coerce";
 import { prepareAgentRunReplyText } from "../agents/agent-run-terminal-reply.js";
 import { decodeRequesterOrigin } from "../agents/requester-origin.js";
-import { normalizeContextUsage } from "../agents/usage.js";
+import { normalizeContextUsage, normalizeUsage } from "../agents/usage.js";
 import { readTaggedReplyControl } from "../auto-reply/reply/tagged-reply-control.js";
 import { buildInboundMediaUriFromPath } from "../media/inbound-media-path.js";
 import { parseInboundMediaUri } from "../media/inbound-media-uri.js";
+import { isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { STATE_CONTENTION_DIAGNOSTIC } from "../sessions/session-run-error-presentation.js";
 import {
   isSilentAssistantTranscriptMessage,
@@ -35,6 +36,7 @@ import {
 import {
   DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS,
   hasTranscriptMediaFacts,
+  isAssistantInternalReasoningContentType,
   isAssistantTextContentType,
   isChatHistoryToolActivityBlock,
   isProjectedForwardedMessage,
@@ -242,7 +244,10 @@ export function sanitizeChatHistoryContentBlock(
     changed ||= res.truncated;
     truncated ||= res.truncated;
   }
-  for (const field of ["thinkingSignature", "openclawReasoningReplay"]) {
+  const replayFields = isAssistantInternalReasoningContentType(entry.type)
+    ? ["signature", "data"]
+    : [];
+  for (const field of ["thinkingSignature", "openclawReasoningReplay", ...replayFields]) {
     if (field in entry) {
       delete entry[field];
       changed = true;
@@ -325,6 +330,10 @@ function sanitizeNumericMetadata(
     if (value !== undefined) {
       projected[key] = value;
     }
+  }
+  if (fields === COST_FIELDS && (record.status === "partial" || record.status === "unavailable")) {
+    // Clients must not show a known subtotal as the whole price.
+    projected.status = record.status;
   }
   if (fields === USAGE_FIELDS) {
     const generationRate = asPositiveFiniteNumber(record.generationTokensPerSecond);
@@ -503,11 +512,26 @@ export function sanitizeChatHistoryMessage(
       entry.role === "custom" && entry.customType === "openclaw.project-move"
         ? readRecord(entry.details)?.projectName
         : undefined;
+    const task =
+      entry.role === "custom" && entry.customType === "subagent-completion-notice"
+        ? readRecord(entry.details)
+        : undefined;
+    const taskDetails =
+      typeof task?.waiting === "boolean"
+        ? {
+            waiting: task.waiting,
+            ...(typeof task.childSessionKey === "string" &&
+            isSubagentSessionKey(task.childSessionKey)
+              ? { childSessionKey: task.childSessionKey }
+              : {}),
+          }
+        : undefined;
     const projectedDetails =
       conflictDetails ??
       toolResultDetails?.details ??
       runFailureDetails ??
       modelChangeDetails ??
+      taskDetails ??
       (typeof projectName === "string" ? { projectName } : undefined);
     if (projectedDetails) {
       entry.details = projectedDetails;
@@ -526,6 +550,14 @@ export function sanitizeChatHistoryMessage(
       entry.role === "assistant"
         ? sanitizeNumericMetadata(entry[field], field === "usage" ? USAGE_FIELDS : COST_FIELDS)
         : undefined;
+    const normalized =
+      field === "usage" && sanitized ? normalizeUsage(readObjectRecord(entry[field])) : undefined;
+    // Clients read canonical counters only, whatever names the provider saved.
+    for (const key of ["input", "output", "cacheRead", "cacheWrite"] as const) {
+      if (sanitized && normalized?.[key] !== undefined) {
+        sanitized[key] = normalized[key];
+      }
+    }
     if (sanitized) {
       entry[field] = sanitized;
     } else {
@@ -590,9 +622,14 @@ export function sanitizeChatHistoryMessage(
         updated ??= content.slice();
         updated[index] = sanitized.block;
       }
-      const activity = isChatHistoryToolActivityBlock(content[index]);
-      activityTruncated ||= activity && sanitized.truncated;
-      truncated ||= !activity && sanitized.truncated;
+      if (sanitized.truncated) {
+        const activity =
+          isChatHistoryToolActivityBlock(content[index]) ||
+          (role === "assistant" &&
+            isAssistantInternalReasoningContentType(readRecord(content[index])?.type));
+        activityTruncated ||= activity;
+        truncated ||= !activity;
+      }
     }
     if (updated) {
       entry.content = commentary ? updated.filter((block) => block !== undefined) : updated;
@@ -672,6 +709,17 @@ export function shouldDropAssistantHistoryMessage(message: unknown): boolean {
     : isSilentAssistantTranscriptMessage(message);
 }
 
+export const UNDELIVERED_SEND_NOTICE_SOURCE = "restart-undelivered-send";
+
+function isUndeliveredSendNotice(message: unknown): boolean {
+  const entry = readObjectRecord(message);
+  return (
+    entry?.role === "custom" &&
+    entry.customType === "openclaw.system-note" &&
+    readObjectRecord(entry.details)?.source === UNDELIVERED_SEND_NOTICE_SOURCE
+  );
+}
+
 type ChatHistorySanitizeOptions = {
   includeCommentaryFallbacks?: boolean;
   includeCommentaryLineRanges?: boolean;
@@ -719,7 +767,7 @@ export function sanitizeChatHistoryMessages(
         next.push(projected.message);
       }
     }
-    if (shouldDropAssistantHistoryMessage(message)) {
+    if (shouldDropAssistantHistoryMessage(message) || isUndeliveredSendNotice(message)) {
       changed = true;
       continue;
     }

@@ -80,7 +80,7 @@ function dependenciesFor(record, file, root, projection) {
   if (record == null) {
     return { dependencies: null, dependencyReason: "record-unavailable" };
   }
-  if (!object(record) || record.version !== 1 || !object(record.projects)) {
+  if (!object(record) || ![1, 2].includes(record.version) || !object(record.projects)) {
     return { dependencies: null, dependencyReason: "invalid-record" };
   }
   if (!Object.hasOwn(record.projects, file.project)) {
@@ -98,8 +98,11 @@ function dependenciesFor(record, file, root, projection) {
   if (!nativeFile || !Object.hasOwn(project.files, nativeFile)) {
     return { dependencies: null, dependencyReason: "file-unavailable" };
   }
-  const fileIndexes = project.files[nativeFile];
-  const setupIndexes = project.globalSetup ?? [];
+  const fileRecord = project.files[nativeFile];
+  const setupRecord = project.globalSetup;
+  const fileIndexes = record.version === 2 ? fileRecord?.deps : fileRecord;
+  const setupIndexes =
+    setupRecord == null ? [] : record.version === 2 ? setupRecord.deps : setupRecord;
   if (!Array.isArray(fileIndexes) || !Array.isArray(setupIndexes)) {
     return { dependencies: null, dependencyReason: "invalid-record" };
   }
@@ -441,12 +444,15 @@ export function decodeTestObservations(observations) {
           encoded[0] >= 0 &&
           Number.isSafeInteger(encoded[1]) &&
           encoded[1] >= 0 &&
-          encoded[0] + encoded[1] <= previous.length &&
-          encoded
-            .slice(2)
-            .every((index) => Number.isSafeInteger(index) && index >= 0 && index < paths.length),
+          encoded[0] + encoded[1] <= previous.length,
         "Invalid dependency set",
       );
+      for (const index of encoded.slice(2)) {
+        assert(
+          Number.isSafeInteger(index) && index >= 0 && index < paths.length,
+          "Invalid dependency set",
+        );
+      }
       setEdges += encoded[0] + encoded[1] + encoded.length - 2;
       assert(setEdges <= maxDependencyEdges, "Dependency expansion exceeds limit");
       sets.push([
@@ -476,15 +482,16 @@ export function decodeTestObservations(observations) {
               "Invalid dependency set reference",
             );
             indexes = sets[dependencySet];
+          } else {
+            assert(
+              indexes === null ||
+                (Array.isArray(indexes) &&
+                  indexes.every(
+                    (index) => Number.isSafeInteger(index) && index >= 0 && index < paths.length,
+                  )),
+              "Invalid dependency path index",
+            );
           }
-          assert(
-            indexes === null ||
-              (Array.isArray(indexes) &&
-                indexes.every(
-                  (index) => Number.isSafeInteger(index) && index >= 0 && index < paths.length,
-                )),
-            "Invalid dependency path index",
-          );
           fileEdges += indexes?.length ?? 0;
           assert(fileEdges <= maxDependencyEdges, "Dependency expansion exceeds limit");
           return { ...rest, dependencies: indexes?.map((index) => paths[index]) ?? null };

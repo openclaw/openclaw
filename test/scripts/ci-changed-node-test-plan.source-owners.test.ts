@@ -312,8 +312,8 @@ describe("CI changed Node test plan", () => {
 
   it.each([
     {
-      source: "scripts/check-lint-disables.mts",
-      targets: ["test/scripts/check-lint-disables.test.ts"],
+      source: "scripts/check-test-timeout-race-ratchet.mts",
+      targets: ["test/scripts/check-test-timeout-race-ratchet.test.ts"],
       areas: ["scripts", "src/scripts", "test/scripts"],
     },
     {
@@ -357,6 +357,7 @@ describe("CI changed Node test plan", () => {
         "src/agents/command/delivery.restart-final.integration.test.ts",
         "src/agents/command/delivery.settle-reset.integration.test.ts",
         "src/auto-reply/reply/commands-acp.owner.test.ts",
+        "src/auto-reply/reply/commands-fork.authorization.test.ts",
         "src/auto-reply/reply/commands-plugin.channel-native.test.ts",
         "src/auto-reply/reply/commands-plugin.native-subagents.test.ts",
         "src/gateway/cron-stream-source-authority.test.ts",

@@ -3,6 +3,7 @@ import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/s
 import { normalizeUniqueStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { normalizeChatChannelId } from "../../../channels/ids.js";
 import {
+  readTextDmAllowFrom,
   resolveChannelDmAccess,
   setCanonicalDmAllowFrom,
 } from "../../../channels/plugins/dm-access.js";
@@ -10,6 +11,7 @@ import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { readChannelAllowFromStore } from "../../../pairing/pairing-store.js";
 import { normalizeAccountId } from "../../../routing/session-key.js";
 import { getDoctorChannelCapabilities } from "../channel-capabilities.js";
+import { namesGroupSender } from "./allowfrom-fallback-migration.js";
 import { hasAllowFromEntries, iterateDoctorChannelAccounts } from "./allowlist.js";
 
 export async function maybeRepairAllowlistPolicyAllowFrom(cfg: OpenClawConfig): Promise<{
@@ -48,7 +50,11 @@ export async function maybeRepairAllowlistPolicyAllowFrom(cfg: OpenClawConfig): 
         parent: params.parent,
         mode,
       });
-      if (dmPolicy !== "allowlist" || hasAllowFromEntries(allowFrom)) {
+      if (
+        dmPolicy !== "allowlist" ||
+        hasAllowFromEntries(allowFrom) ||
+        readTextDmAllowFrom({ ...params, mode }) !== undefined
+      ) {
         return;
       }
 
@@ -71,14 +77,38 @@ export async function maybeRepairAllowlistPolicyAllowFrom(cfg: OpenClawConfig): 
 
       const count = recovered.length;
       const noun = count === 1 ? "entry" : "entries";
+      const telegramNote =
+        channelName === "telegram"
+          ? ` Added: ${recovered.join(", ")}. They can now also use native commands in groups, unless your command or group settings block them. To remove someone, delete their ID here, and have the owner send /allowlist remove dm <ID> --store --channel telegram --account ${normalizedAccountId} (needs commands.config: true and configWrites not turned off). Without that command, their saved pairing stays: Doctor can add them again, and private chats with their own dmPolicy "pairing" still let them in.${params.parent ? "" : ' Before you empty this list, restrict accounts with dmPolicy "open" or "*" in their own allowFrom, or they can let everyone in.'}`
+          : "";
       setCanonicalDmAllowFrom({
         entry: params.account,
         allowFrom: recovered,
         mode,
         pathPrefix: params.prefix,
         changes,
-        reason: `restored ${count} sender ${noun} from pairing store (dmPolicy="allowlist").`,
+        reason: `restored ${count} sender ${noun} from pairing store (dmPolicy="allowlist").${telegramNote}`,
       });
+      const hasGroupList = ({ groupAllowFrom: list }: Record<string, unknown>) =>
+        Array.isArray(list) || namesGroupSender(list);
+      if (!telegramNote || [channelConfig, params.account].some(hasGroupList)) {
+        return;
+      }
+      for (const own of iterateDoctorChannelAccounts(channelConfig, params.prefix)) {
+        const { account, prefix } = own;
+        const hasOwn = hasAllowFromEntries(account.allowFrom);
+        const needsList = own.parent === params.account && !hasGroupList(account);
+        if (needsList && (hasOwn || account.groupAllowFrom !== undefined)) {
+          account.groupAllowFrom = hasOwn ? structuredClone(account.allowFrom) : [];
+          changes.push(
+            `- ${prefix}.groupAllowFrom: ${hasOwn ? `set from its allowFrom to keep group access. To remove someone later, delete them from both lists, and have the owner send /allowlist remove dm <ID> --store --channel telegram --account ${normalizeAccountId(own.accountId)} (needs commands.config: true and configWrites not turned off), or Doctor can add them again. If that empties this list, everyone in a group listed by ID can write to the bot, unless your group settings limit that. To prevent that, keep at least one ID in it.` : "replaced with [] because it was unusable and this account has no allowFrom of its own. Group access stays as it was."}`,
+          );
+        }
+      }
+      params.account.groupAllowFrom = [];
+      changes.push(
+        `- ${params.prefix}.groupAllowFrom: set to [] to keep group access as it was. As before, everyone in a group listed by ID can write to the bot, unless your group settings limit that. People you add to allowFrom later can't write in groups through it; add them to groupAllowFrom for that.`,
+      );
     };
     for (const account of iterateDoctorChannelAccounts(
       channelConfig,

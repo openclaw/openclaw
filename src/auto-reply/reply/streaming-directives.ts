@@ -23,6 +23,9 @@ export type StreamingDirectiveAccumulator = {
   reset(): void;
 };
 
+export const streamingMediaPrefix =
+  /(?:^|[\r\n])[^\S\r\n]*(?:[*_]{1,2}|`+[^\S\r\n]*)?(?:MEDIA:|(?:MEDIA|MEDI|MED|ME|M)$)/iu;
+
 export const splitTrailingDirective = (
   text: string,
   options?: { preserveTrailingWhitespace?: boolean },
@@ -42,7 +45,7 @@ export const splitTrailingDirective = (
 
   const mediaLineStart = Math.max(text.lastIndexOf("\n"), text.lastIndexOf("\r")) + 1;
   const lastLine = text.slice(mediaLineStart);
-  if (/^\s*MEDIA:/i.test(lastLine) || /^[\t ]*(MEDIA|MEDI|MED|ME|M)$/i.test(lastLine)) {
+  if (streamingMediaPrefix.test(lastLine)) {
     bufferStart = Math.min(bufferStart, mediaLineStart);
   }
 

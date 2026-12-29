@@ -6,6 +6,44 @@ export type TelegramThreadSpec = {
   scope: "direct-messages" | "dm" | "forum" | "none";
 };
 
+export const TELEGRAM_GENERAL_TOPIC_ID = 1;
+
+type TelegramThreadParams = {
+  direct_messages_topic_id?: number;
+  message_thread_id?: number;
+};
+
+export function buildTelegramThreadParams(
+  thread?: TelegramThreadSpec | null,
+): TelegramThreadParams | undefined {
+  if (thread?.id == null) {
+    return undefined;
+  }
+  const normalized = Math.trunc(thread.id);
+
+  if (!Number.isFinite(normalized)) {
+    return undefined;
+  }
+
+  if (thread.scope === "dm") {
+    return normalized > 0 ? { message_thread_id: normalized } : undefined;
+  }
+
+  if (thread.scope === "direct-messages") {
+    return normalized > 0 ? { direct_messages_topic_id: normalized } : undefined;
+  }
+
+  if (thread.scope === "none") {
+    return undefined;
+  }
+
+  if (normalized === TELEGRAM_GENERAL_TOPIC_ID) {
+    return undefined;
+  }
+
+  return { message_thread_id: normalized };
+}
+
 export function resolveTelegramSendThreadSpec(params: {
   targetMessageThreadId?: number;
   targetDirectMessagesTopicId?: number;

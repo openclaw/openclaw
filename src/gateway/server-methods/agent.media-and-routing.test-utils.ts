@@ -6,6 +6,7 @@ import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.
 import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
 import { registerSubagentCompletionToolHandoff } from "../subagent-completion-tool-handoff.js";
 import { registerAgentSendEventTests } from "./agent.session-events.test-utils.js";
+import { addressedSessionParams, sessionParams } from "./agent.session-fixtures.test-support.js";
 import { registerPluginSubagentToolForwardingTests } from "./agent.spawned-child.test-support.js";
 import {
   getAgentTestMocks,
@@ -13,7 +14,6 @@ import {
   makeContext,
   type AgentHandlerArgs,
   type AgentParams,
-  type AgentCommandCall,
   setDateOnlyFakeClockActive,
   expectRecordFields,
   expectSqliteSessionFileMarkerForEntry,
@@ -131,7 +131,7 @@ describe("gateway agent handler", () => {
       idempotencyKey: `test-idem-${scenario.sessionId}`,
     } as AgentParams);
 
-    const call = await waitForAgentCommandCall<{ sessionId?: string }>();
+    const call = await waitForAgentCommandCall();
     expect(call.sessionId).toBe(scenario.sessionId);
     if (scenario.expectsSqlitePresence) {
       expect(mocks.hasSessionTranscriptEventsSync).toHaveBeenCalledWith({
@@ -181,7 +181,7 @@ describe("gateway agent handler", () => {
 
     const capturedEntry = await runMainAgentAndCaptureEntry("test-idem-failed-present-transcript");
 
-    const call = await waitForAgentCommandCall<{ sessionId?: string }>();
+    const call = await waitForAgentCommandCall();
     expect(call.sessionId).toBe("failed-present-session-id");
     expect(capturedEntry?.sessionId).toBe("failed-present-session-id");
     expect(capturedEntry?.status).toBeUndefined();
@@ -237,11 +237,7 @@ describe("gateway agent handler", () => {
     expect(capturedEntry?.groupId).toBe("C123");
     expect(capturedEntry?.groupChannel).toBe("#trusted");
     expect(capturedEntry?.space).toBe("TTRUSTED");
-    const callArgs = await waitForAgentCommandCall<{
-      groupChannel?: string;
-      groupSpace?: string;
-      runContext?: { groupChannel?: string; groupSpace?: string };
-    }>();
+    const callArgs = await waitForAgentCommandCall();
     expect(callArgs.groupChannel).toBe("#trusted");
     expect(callArgs.groupSpace).toBe("TTRUSTED");
     expect(callArgs.runContext?.groupChannel).toBe("#trusted");
@@ -285,11 +281,7 @@ describe("gateway agent handler", () => {
     expect(capturedEntry?.groupId).toBe("C123");
     expect(capturedEntry?.groupChannel).toBe("#general");
     expect(capturedEntry?.space).toBe("TWORKSPACE");
-    const callArgs = await waitForAgentCommandCall<{
-      groupChannel?: string;
-      groupSpace?: string;
-      runContext?: { groupChannel?: string; groupSpace?: string };
-    }>();
+    const callArgs = await waitForAgentCommandCall();
     expect(callArgs.groupChannel).toBe("#general");
     expect(callArgs.groupSpace).toBe("TWORKSPACE");
     expect(callArgs.runContext?.groupChannel).toBe("#general");
@@ -315,16 +307,9 @@ describe("gateway agent handler", () => {
 
     mockSuccessfulAgentCommand();
 
-    await invokeAgent(
-      {
-        message: "write a narrative",
-        sessionKey,
-        idempotencyKey: "plugin-runtime-owner",
-      },
-      {
-        client: createSyntheticPluginRuntimeClient({ pluginRuntimeOwnerId: "memory-core" }),
-      },
-    );
+    await invokeAgent(sessionParams("write a narrative", sessionKey, "plugin-runtime-owner"), {
+      client: createSyntheticPluginRuntimeClient({ pluginRuntimeOwnerId: "memory-core" }),
+    });
 
     expect(mocks.updateSessionStore).toHaveBeenCalled();
     expect(capturedEntry?.pluginOwnerId).toBe("memory-core");
@@ -374,18 +359,7 @@ describe("gateway agent handler", () => {
       },
     );
 
-    const call = await waitForAgentCommandCall<{
-      onActiveModelSelected?: (selection: { provider: string; model: string }) => Promise<void>;
-      trustedInternalHandoff?: {
-        kind: string;
-        sourceSessionKey: string;
-        sourceSessionId?: string;
-        targetSessionKey: string;
-        targetSessionId: string;
-        provider: string;
-        model: string;
-      };
-    }>();
+    const call = await waitForAgentCommandCall();
     const trustedInternalHandoff = expectDefined(
       call.trustedInternalHandoff,
       "trusted completion handoff test invariant",
@@ -436,11 +410,7 @@ describe("gateway agent handler", () => {
     mockSuccessfulAgentCommand();
 
     await invokeAgent(
-      {
-        message: "write a narrative",
-        sessionKey,
-        idempotencyKey: "plugin-runtime-existing-owner",
-      },
+      sessionParams("write a narrative", sessionKey, "plugin-runtime-existing-owner"),
       {
         client: createSyntheticPluginRuntimeClient({ pluginRuntimeOwnerId: "memory-core" }),
       },
@@ -651,15 +621,9 @@ describe("gateway agent handler", () => {
       ...freshFields,
     }));
     mockSuccessfulAgentCommand();
-    await invokeAgent(
-      {
-        message: "hi",
-        agentId: "main",
-        sessionKey,
-        idempotencyKey: "test-5369-broader",
-      },
-      { reqId: "broader-1" },
-    );
+    await invokeAgent(addressedSessionParams("hi", "main", sessionKey, "test-5369-broader"), {
+      reqId: "broader-1",
+    });
     for (const [field, expected] of Object.entries(freshFields)) {
       expect(capturedEntry()?.[field]).toEqual(expected);
     }
@@ -761,15 +725,9 @@ describe("gateway agent handler", () => {
     }));
     mockSuccessfulAgentCommand();
 
-    await invokeAgent(
-      {
-        message: "hi",
-        agentId: "main",
-        sessionKey,
-        idempotencyKey: "test-5369-rotation",
-      },
-      { reqId: "rotation-1" },
-    );
+    await invokeAgent(addressedSessionParams("hi", "main", sessionKey, "test-5369-rotation"), {
+      reqId: "rotation-1",
+    });
 
     expectRecordFields(capturedEntry(), {
       sessionId: "fresh-session-id",
@@ -793,15 +751,9 @@ describe("gateway agent handler", () => {
       updatedAt: Date.now(),
     }));
     mockSuccessfulAgentCommand();
-    await invokeAgent(
-      {
-        message: "hi",
-        agentId: "main",
-        sessionKey,
-        idempotencyKey: "test-selfheal-write",
-      },
-      { reqId: "selfheal-1" },
-    );
+    await invokeAgent(addressedSessionParams("hi", "main", sessionKey, "test-selfheal-write"), {
+      reqId: "selfheal-1",
+    });
     expect(capturedEntry()?.sessionStartedAt).toBe(recoveredStartedAt);
   });
 
@@ -820,15 +772,9 @@ describe("gateway agent handler", () => {
       sessionStartedAt: freshStartedAt,
     }));
     mockSuccessfulAgentCommand();
-    await invokeAgent(
-      {
-        message: "hi",
-        agentId: "main",
-        sessionKey,
-        idempotencyKey: "test-selfheal-noclobber",
-      },
-      { reqId: "selfheal-2" },
-    );
+    await invokeAgent(addressedSessionParams("hi", "main", sessionKey, "test-selfheal-noclobber"), {
+      reqId: "selfheal-2",
+    });
     expect(capturedEntry()?.sessionStartedAt).toBe(freshStartedAt);
   });
 
@@ -843,7 +789,7 @@ describe("gateway agent handler", () => {
       reqId: "ts-1",
     });
 
-    const callArgs = await waitForAgentCommandCall<{ message?: string }>();
+    const callArgs = await waitForAgentCommandCall();
     expect(callArgs.message).toBe("Is it the weekend?");
 
     resetTimeConfig();
@@ -868,14 +814,7 @@ describe("gateway agent handler", () => {
       { reqId: "inter-session-marker", client: createSyntheticPluginRuntimeClient() },
     );
 
-    const callArgs = await waitForAgentCommandCall<
-      AgentCommandCall & {
-        message?: string;
-        userTurnTranscriptRecorder?: {
-          message?: unknown;
-        };
-      }
-    >();
+    const callArgs = await waitForAgentCommandCall();
     expect(callArgs.message).toMatch(/^\[Inter-session message\]/);
     expect(callArgs.message).toContain("isUser=false");
     expect(callArgs.message).toContain("forwarded reply");

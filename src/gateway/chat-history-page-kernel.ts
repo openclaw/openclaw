@@ -23,6 +23,7 @@ import {
   readChatHistoryMessageId,
   readChatHistoryRecoveryContext,
   readChatHistoryMessageSeq,
+  readChatHistorySilentReply,
   readIncrementalChatHistoryTail,
 } from "./session-history-tail.js";
 import type {
@@ -228,6 +229,7 @@ export async function readChatHistoryPageKernel(
     readScope,
     effectiveMaxChars,
     max,
+    maxRows: offset === undefined ? max * 2 - 1 : max,
     toolResultMaxChars: params.toolResultMaxChars,
     includePluginSteering: params.includePluginSteering,
     includeCommentaryLineRanges: params.includeCommentaryLineRanges,
@@ -247,9 +249,14 @@ export async function readChatHistoryPageKernel(
   const source = readPage.displaySource
     ? createTranscriptDisplaySource([readPage.displaySource])
     : undefined;
+  const silentReply =
+    params.includeSilentReply && activeLeafEntryId
+      ? readChatHistorySilentReply(incrementalTail)
+      : undefined;
   return {
     ...(incrementalTail.windowReset ? { windowReset: true } : {}),
     ...(includeActiveLeaf ? { activeLeafEntryId } : {}),
+    ...(silentReply ? { silentReply } : {}),
     ...(includeActiveLeaf &&
     readPage.transcriptSource === "active" &&
     readPage.deltaCursor &&

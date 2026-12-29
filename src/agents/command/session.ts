@@ -353,12 +353,6 @@ export async function resolveStoredSessionKeyForSessionId(opts: {
           : "Pass an explicit agent id when looking up an unscoped session by id.",
     });
   }
-  if (requestedAgentId && requestedAgentId !== resolvedAgentId) {
-    throw new AgentSelectionRequiredError(listAgentIds(opts.cfg), {
-      surface: `stored session key "${sessionKey}"`,
-      hint: `The matching row belongs to agent "${resolvedAgentId}", not agent "${requestedAgentId}".`,
-    });
-  }
   return {
     agentId: resolvedAgentId,
     sessionKey,

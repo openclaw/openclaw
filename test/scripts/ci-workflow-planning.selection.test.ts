@@ -16,6 +16,7 @@ import {
   evaluateWorkflowExpression,
   readCiWorkflow,
   readWorkflow,
+  readWorkflowOutputs,
   requiredWorkflowStep,
   runWorkflowCommand,
   runWorkflowShellScript,
@@ -23,6 +24,7 @@ import {
   type WorkflowStep,
   writeExecutable,
 } from "./ci-workflow.test-support.js";
+import { commitFixture } from "./frozen-target-fixture.test-support.js";
 
 const {
   tempDirs,
@@ -84,6 +86,59 @@ it("skips UI inventories while planning a Node-only PR", () => {
   expect(manifest.outputs.run_ui_tests).toBe("false");
   expect(manifest.outputs.run_ui_e2e).toBe("false");
 });
+
+it.each([
+  { eventName: "pull_request", hasTests: false },
+  { eventName: "schedule", hasTests: false },
+  { eventName: "workflow_dispatch", hasTests: false },
+  { eventName: "workflow_dispatch", hasTests: true },
+  { eventName: "pull_request", hasTests: true },
+] as const)(
+  "plans the target's Python skill suite for $eventName (tests=$hasTests)",
+  ({ eventName, hasTests }) => {
+    const root = tempDirs.make("ci-skill-suite-");
+    const skills = path.join(root, "skills", "remaining");
+    mkdirSync(skills, { recursive: true });
+    writeFileSync(path.join(skills, "helper.py"), "");
+    if (hasTests) {
+      writeFileSync(path.join(skills, "test_helper.py"), "");
+    }
+    const { git, sha } = commitFixture(root);
+    git("sparse-checkout", "set", "--cone", "visible");
+    mkdirSync(skills, { recursive: true });
+    writeFileSync(path.join(skills, "test_untracked.py"), "");
+
+    const preflight = readCiWorkflow().jobs.preflight.steps;
+    const output = path.join(root, "checkout.out");
+    const checkout = runWorkflowShellScript(
+      requiredWorkflowStep(preflight, "Resolve checkout SHA").run,
+      {
+        cwd: root,
+        env: { ...process.env, GITHUB_OUTPUT: output },
+      },
+    );
+    expect(checkout.status, checkout.stderr).toBe(0);
+    const fact = readWorkflowOutputs(output);
+    expect(fact).toEqual({ sha, has_skills_python_tests: String(hasTests) });
+    const capability = requiredWorkflowStep(preflight, "Build CI manifest").env
+      .OPENCLAW_CI_HAS_SKILLS_PYTHON_TESTS;
+    const result = runBundledManifest({
+      changedPaths: ["skills/ported/SKILL.md"],
+      eventName,
+      scopeEnv: {
+        OPENCLAW_CI_HAS_SKILLS_PYTHON_TESTS: String(
+          evaluateWorkflow(capability, {
+            steps: { checkout_ref: { outputs: fact } },
+          }),
+        ),
+      },
+    });
+    expect(result.outputs.run_skills_python_job).toBe(String(hasTests));
+    expect(readJsonOutput(result.outputs, "skills_python_targets_json")).toEqual(
+      hasTests ? ["skills"] : [],
+    );
+  },
+);
 
 describe("PostgreSQL conformance selection", () => {
   it.each([
@@ -620,7 +675,7 @@ describe("release fast lane", () => {
   function expectNonNodeLanesSkipped(outputs: Record<string, string>) {
     for (const key of [
       "run_checks_fast_core",
-      "run_repository_checks",
+      "run_baseline_ratchets",
       "run_plugin_contracts_shards",
       "run_channel_contracts_shards",
       "run_check_additional",
@@ -914,7 +969,7 @@ describe("ci workflow guards", () => {
       {
         path: "src/shared/runtime.ts",
         tasks: ["guards", "prod-types", "lint", "test-types", "guards-architecture"],
-        repositoryChecks: true,
+        baselineRatchets: true,
         performance: false,
         coreStripes: [1],
         lintCoreStripes: [1, 2],
@@ -925,7 +980,7 @@ describe("ci workflow guards", () => {
         path: "extensions/telegram/src/send.ts",
         boundaryOwner: "additional-checks",
         tasks: ["guards", "prod-types", "lint", "test-types", "guards-architecture"],
-        repositoryChecks: true,
+        baselineRatchets: true,
         performance: false,
         coreStripes: [],
         lintCoreStripes: [],
@@ -937,7 +992,7 @@ describe("ci workflow guards", () => {
         path: "src/wizard/i18n/locales/en.ts",
         nodeDataOnly: true,
         tasks: ["guards", "prod-types", "lint", "test-types", "guards-architecture"],
-        repositoryChecks: false,
+        baselineRatchets: false,
         performance: false,
         coreStripes: [1],
         lintCoreStripes: [1, 2],
@@ -949,7 +1004,7 @@ describe("ci workflow guards", () => {
       ({
         path: changedPath,
         tasks,
-        repositoryChecks,
+        baselineRatchets,
         performance,
         coreStripes,
         lintCoreStripes,
@@ -1091,7 +1146,7 @@ describe("ci workflow guards", () => {
             (row: { task: string }) => row.task,
           ),
         ).toEqual([]);
-        expect(manifest.outputs.run_repository_checks).toBe(String(repositoryChecks));
+        expect(manifest.outputs.run_baseline_ratchets).toBe(String(baselineRatchets));
         expect(manifest.outputs.run_plugin_contracts_shards).toBe("false");
         expect(manifest.outputs.run_channel_contracts_shards).toBe("false");
         expect(
@@ -1279,7 +1334,7 @@ describe("ci workflow guards", () => {
         ).toBe(false);
         expect(manifest.outputs.narrow_check_paths_json).toBe("");
         expect(manifest.outputs.split_pr_guards).toBe("false");
-        expect(manifest.outputs.run_repository_checks).toBe("true");
+        expect(manifest.outputs.run_baseline_ratchets).toBe("true");
         expect(manifest.outputs.run_plugin_contracts_shards).toBe("true");
         expect(manifest.outputs.run_channel_contracts_shards).toBe("true");
         expect(manifest.outputs.run_build_artifacts).toBe("true");
@@ -1832,7 +1887,7 @@ describe("ci workflow guards", () => {
                 ciShape: "main",
                 includeAndroid: true,
                 steps: {
-                  checkout_ref: { outputs: { sha } },
+                  checkout_ref: { outputs: { sha, has_skills_python_tests: "false" } },
                   diff_base: { outputs: { sha } },
                   release_correction_base: { outputs: {} },
                   historical_target: { outputs: {} },
@@ -1898,6 +1953,7 @@ describe("ci workflow guards", () => {
       expect(readJsonOutput(qualified.outputs, "checks_node_core_nondist_matrix").include).toEqual([
         expect.objectContaining({ test_runtime_policy: "bun-all" }),
       ]);
+      expect(qualified.outputs.run_skills_python_job).toBe("false");
       expect(qualified.outputs.docs_only).toBe("false");
       expect(qualified.outputs.docs_changed).toBe("true");
     }
@@ -2695,7 +2751,7 @@ describe("ci workflow guards", () => {
       "checks-ui-e2e",
       "checks-ui-e2e-real-gateway",
       "control-ui-i18n",
-      "checks-repository-checks",
+      "checks-baseline-ratchets",
       "checks-fast-core",
       "qa-smoke-ci-profile",
       "checks-fast-plugin-contracts-shard",

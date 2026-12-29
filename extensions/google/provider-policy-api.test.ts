@@ -4,6 +4,7 @@ import {
   normalizeConfig,
   resolveFastModeSupport,
   resolveModelRoutes,
+  supportsNativeAudioInput,
   resolveThinkingProfile,
 } from "./provider-policy-api.js";
 
@@ -31,6 +32,42 @@ function thinking(modelId: string) {
 }
 
 describe("google provider policy public artifact", () => {
+  it("offers recording for Gemini text models on official AI Studio and Vertex routes", () => {
+    const gemini = {
+      provider: "google",
+      modelId: "gemini-2.5-flash",
+      api: "google-interactions",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    };
+    expect(supportsNativeAudioInput(gemini)).toBe(true);
+    expect(supportsNativeAudioInput({ ...gemini, api: "google-generative-ai" })).toBe(true);
+    expect(
+      supportsNativeAudioInput({
+        provider: "google-vertex",
+        modelId: "gemini-2.5-flash",
+        api: "google-vertex",
+        baseUrl: "https://us-central1-aiplatform.googleapis.com",
+      }),
+    ).toBe(true);
+    expect(
+      supportsNativeAudioInput({
+        provider: "google-vertex",
+        modelId: "gemini-2.5-flash",
+        api: "google-vertex",
+      }),
+    ).toBe(true);
+    for (const override of [
+      { provider: "google-vertex" },
+      { provider: "google-vertex", api: "google-vertex", baseUrl: "https://proxy.example.test" },
+      { modelId: "gemma-4-26b-a4b-it" },
+      { modelId: "gemini-2.5-flash-image" },
+      { api: "openai-completions" },
+      { baseUrl: "https://proxy.example.test/v1beta" },
+    ]) {
+      expect(supportsNativeAudioInput({ ...gemini, ...override })).toBe(false);
+    }
+  });
+
   it("normalizes Google provider config without loading the full provider plugin", () => {
     const providerConfig = {
       baseUrl: "https://generativelanguage.googleapis.com",
@@ -96,6 +133,33 @@ describe("google provider policy public artifact", () => {
     });
   });
 
+  it.each([
+    { provider: "google", modelId: "gemini-4-hydrogen" },
+    { provider: "google-vertex", modelId: "gemini-4-hydrogen" },
+    { provider: "google-gemini-cli", modelId: "gemini-4-hydrogen" },
+    { provider: "google", modelId: "gemini-helium" },
+    { provider: "google-vertex", modelId: "gemini-helium" },
+    { provider: "google-gemini-cli", modelId: "gemini-helium" },
+    { provider: "google", modelId: "gemini-4-helium" },
+  ])("defaults $provider/$modelId to high thinking", (row) => {
+    const profile = resolveThinkingProfile({ ...row, reasoning: true });
+    expect(profile).toBeDefined();
+    expect(profile?.defaultLevel).toBe("high");
+  });
+
+  it.each([
+    { provider: "google", modelId: "gemini-4-neon" },
+    { provider: "google-vertex", modelId: "gemini-4-neon" },
+    { provider: "google", modelId: "gemini-4-carbon" },
+    { provider: "google", modelId: "gemini-4-hydrogen", thinkingLevelMap: { high: null } },
+    { provider: "google", modelId: "gemini-helium", thinkingLevelMap: { high: null } },
+    { provider: "openrouter", modelId: "gemini-4-hydrogen" },
+  ])("keeps the existing default for $provider/$modelId outside the High profile", (row) => {
+    const profile = resolveThinkingProfile({ ...row, reasoning: true });
+    expect(profile).toBeDefined();
+    expect(profile?.defaultLevel).toBeUndefined();
+  });
+
   it("offers each thinking level a catalog row maps, minimal and xhigh included", () => {
     const row = buildGoogleStaticCatalogProvider().models.find(
       (model) => model.id === "gemini-helium",
@@ -107,7 +171,7 @@ describe("google provider policy public artifact", () => {
         reasoning: true,
         thinkingLevelMap: row?.thinkingLevelMap,
       })?.levels.map(({ id }) => id),
-    ).toEqual(["off", "minimal", "low", "medium", "adaptive", "high", "xhigh"]);
+    ).toEqual(["off", "minimal", "low", "medium", "high", "xhigh"]);
     expect(
       resolveThinkingProfile({
         provider: "google",
@@ -126,14 +190,7 @@ describe("google provider policy public artifact", () => {
         reasoning: false,
       }),
     ).toEqual({
-      levels: [
-        { id: "off" },
-        { id: "minimal" },
-        { id: "low" },
-        { id: "medium" },
-        { id: "adaptive" },
-        { id: "high" },
-      ],
+      levels: [{ id: "off" }, { id: "minimal" }, { id: "low" }, { id: "medium" }, { id: "high" }],
       preserveWhenCatalogReasoningFalse: true,
     });
   });
@@ -146,22 +203,90 @@ describe("google provider policy public artifact", () => {
         reasoning: false,
       }),
     ).toMatchObject({
-      levels: expect.arrayContaining([{ id: "low" }, { id: "medium" }, { id: "adaptive" }]),
+      levels: expect.arrayContaining([{ id: "low" }, { id: "medium" }, { id: "high" }]),
       preserveWhenCatalogReasoningFalse: true,
     });
   });
 
   it("preserves normalized Gemini 3 aliases when catalog reasoning metadata is stale", () => {
     expect(thinking("google/gemini-3-pro")).toEqual({
-      levels: [{ id: "off" }, { id: "low" }, { id: "medium" }, { id: "adaptive" }, { id: "high" }],
+      levels: [{ id: "off" }, { id: "low" }, { id: "medium" }, { id: "high" }],
       preserveWhenCatalogReasoningFalse: true,
     });
   });
 
-  it.each(["gemini-4-argon", "google/gemini-4-argon"])(
-    "keeps the Gemini 4 thinking profile for %s despite stale catalog reasoning",
+  it.each([
+    ["gemini-2.5-pro", true],
+    ["gemini-2.5-flash", true],
+    ["gemini-2.5-flash-lite", true],
+    ["google/gemini-2.5-flash", true],
+    ["models/gemini-2.5-pro", true],
+    ["gemini-3-flash-preview", false],
+    ["gemini-3.1-pro-preview", false],
+    ["gemini-3.1-flash-lite", false],
+    ["gemini-3.5-flash", false],
+    ["gemini-3.5-flash-lite", false],
+    ["gemini-3.6-flash", false],
+    ["gemini-3.7-flash", false],
+    ["gemini-3.8-flash", false],
+    ["gemini-flash-latest", false],
+    ["gemini-flash-lite-latest", false],
+    ["gemini-pro-latest", false],
+    ["gemini-4-carbon", false],
+    ["gemini-4-neon", false],
+    ["gemini-4-hydrogen", false],
+    ["gemini-4-argon", false],
+    ["gemini-helium", false],
+    ["gemma-4-26b-a4b-it", false],
+  ] as const)(
+    "advertises adaptive thinking for %s only when supported (%s)",
+    (modelId, expectedAdaptive) => {
+      const levels = resolveThinkingProfile({
+        provider: "google",
+        modelId,
+        reasoning: true,
+      })?.levels.map(({ id }) => id);
+      expect(levels?.includes("adaptive")).toBe(expectedAdaptive);
+    },
+  );
+
+  it.each([
+    "gemini-4-argon",
+    "google/gemini-4-argon",
+    "gemini-helium",
+    "google/gemini-helium",
+    "gemini-4-helium",
+    "google/gemini-4-helium",
+  ])(
+    "keeps the mapped Gemini thinking profile for %s despite stale catalog reasoning",
     (modelId) => {
       expect(thinking(modelId)?.preserveWhenCatalogReasoningFalse).toBe(true);
+    },
+  );
+
+  it.each([
+    {
+      modelId: "gemini-4-hydrogen",
+      thinkingLevelMap: { minimal: null, xhigh: "xhigh" },
+      offered: true,
+    },
+    {
+      modelId: "gemini-4-carbon",
+      thinkingLevelMap: { minimal: null, xhigh: null },
+      offered: false,
+    },
+    { modelId: "gemini-4-argon", thinkingLevelMap: { minimal: null }, offered: false },
+    { modelId: "gemini-4-argon", thinkingLevelMap: undefined, offered: false },
+  ] as const)(
+    "$modelId offers xhigh only when thinkingLevelMap.xhigh maps to xhigh ($offered)",
+    ({ modelId, thinkingLevelMap, offered }) => {
+      const levels = resolveThinkingProfile({
+        provider: "google-vertex",
+        modelId,
+        reasoning: true,
+        thinkingLevelMap,
+      })?.levels.map(({ id }) => id);
+      expect(levels?.includes("xhigh")).toBe(offered);
     },
   );
 

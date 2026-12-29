@@ -9,11 +9,13 @@ import type { SessionEntry } from "../config/sessions/types.js";
 import { resolveTranscriptPageEnd } from "../sessions/transcript-anchor-page.js";
 import type { TranscriptReadWindow } from "../sessions/transcript-read-window.js";
 import { isSteeredTurnInput } from "../sessions/user-turn-transcript.metadata.js";
+import { isSilentAssistantTranscriptMessage } from "../shared/chat-message-content.js";
 import { messageHasToolResultShape } from "./chat-display-projection.canvas.js";
 import {
   projectChatDisplayMessagesWithState,
   type ChatDisplayProjectionOptions,
   createChatHistoryRecoveryProjection,
+  hasAssistantHistoryMaterial,
   isChatHistoryRecoveryUserBoundary,
 } from "./chat-display-projection.core.js";
 import {
@@ -21,7 +23,12 @@ import {
   projectedHistoryTurnBoundary,
   createPreSessionStartAnnouncePairFilter,
 } from "./chat-display-projection.history.js";
-import { chatTurnRunId, ChatTurnVisibility, isChatTurnActivity } from "./chat-turn-visibility.js";
+import {
+  chatTurnRunId,
+  ChatTurnVisibility,
+  isChatTurnActivity,
+  isSilentChatTurnEnd,
+} from "./chat-turn-visibility.js";
 import type { CurrentUserProfileDisplayResolver } from "./current-user-profile-display.js";
 import type {
   SessionTranscriptPageReader,
@@ -59,13 +66,28 @@ export function buildPaginatedSessionHistory(params: {
   };
 }
 
+function fillsPageSlot(message: unknown): boolean {
+  const row = asOptionalRecord(message);
+  return row?.role !== "assistant" || hasAssistantHistoryMaterial(row);
+}
+
+function isPageFilled(messages: unknown[], limit: number, maxRows: number): boolean {
+  return messages.length >= maxRows || messages.filter(fillsPageSlot).length >= limit;
+}
+
 function resolveChatHistoryPageStart(
   messages: unknown[],
   limit: number,
   endExclusive = messages.length,
   sequence = readChatHistoryMessageSeq,
+  maxRows = limit,
 ): number {
-  let start = Math.max(0, endExclusive - limit);
+  const earliestStart = Math.max(0, endExclusive - maxRows);
+  let start = endExclusive;
+  for (let slots = 0; start > earliestStart && slots < limit;) {
+    start -= 1;
+    slots += fillsPageSlot(messages[start]) ? 1 : 0;
+  }
   if (start > 0) {
     const pageSeqs = new Set<number>();
     let indexedStart = endExclusive;
@@ -246,6 +268,27 @@ function isNewHistoryTurn(message: unknown): boolean {
   );
 }
 
+export function readChatHistorySilentReply({
+  rawMessages,
+  overreadContextMessage,
+}: IncrementalChatHistoryTail) {
+  const last = rawMessages.at(-1);
+  if (!isSilentChatTurnEnd(last) || !isSilentAssistantTranscriptMessage(last)) {
+    return undefined;
+  }
+  const runId = chatTurnRunId(last);
+  const messageId = readChatHistoryMessageId(last);
+  const start = rawMessages.findLastIndex(isNewHistoryTurn);
+  if (!runId || !messageId || (start < 0 && !isNewHistoryTurn(overreadContextMessage))) {
+    return undefined;
+  }
+  const turns = new ChatTurnVisibility();
+  for (let index = start + 1; index < rawMessages.length; index++) {
+    turns.observeRun(rawMessages[index]);
+  }
+  return turns.outcome(runId) === "silent" ? { runId, messageId } : undefined;
+}
+
 type ChatHistoryRecoveryContext = { newer: unknown[]; keepActivityFor?: Set<string> };
 
 export async function readChatHistoryRecoveryContext(params: {
@@ -362,6 +405,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
   includePluginSteering?: boolean;
   includeCommentaryLineRanges?: boolean;
   max: number;
+  maxRows?: number;
   maxBytes: number;
   offset?: number;
   beforeSeq?: number;
@@ -380,6 +424,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
 }): Promise<IncrementalChatHistoryTail> {
   const { resolveCurrentUserProfileDisplay } = params;
   const readSequence = params.readMessageSequence ?? readChatHistoryMessageSeq;
+  const maxRows = params.maxRows ?? params.max;
   let offset = params.offset ?? 0;
   const requestedBeforeSeq = params.beforeSeq;
   const rawHistoryWindowMessages = Math.max(1, Math.floor(params.max)) * 20 + 20;
@@ -491,6 +536,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
       params.max,
       undefined,
       readSequence,
+      maxRows,
     );
     const projected = start > 0 ? projection.messages.slice(start) : projection.messages;
     return { filteredRawMessages, projected, projection };
@@ -541,7 +587,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
   while (rawPageMessages < availableMessages) {
     if (
       projectionDirty &&
-      (estimatedProjection.messages.length >= params.max ||
+      (isPageFilled(estimatedProjection.messages, params.max, maxRows) ||
         params.isPageFull?.(estimatedProjection))
     ) {
       result = await projectWindow();
@@ -549,7 +595,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
       estimatedProjection = result.projection;
     }
     if (
-      result.projected.length >= params.max ||
+      isPageFilled(result.projected, params.max, maxRows) ||
       (!projectionDirty && params.isPageFull?.(result.projection))
     ) {
       break;

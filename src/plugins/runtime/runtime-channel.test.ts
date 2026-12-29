@@ -1,5 +1,9 @@
 import { getEventListeners } from "node:events";
 import { describe, expect, it, vi } from "vitest";
+import {
+  registerReplyDispatcherSettledTask,
+  waitForReplyDispatcherSettlement,
+} from "../../auto-reply/dispatch-dispatcher.js";
 import type { GetReplyOptions } from "../../auto-reply/get-reply-options.types.js";
 import type { InternalGetReplyOptions } from "../../auto-reply/reply/get-reply.types.js";
 import { replyCallbackCustody } from "../../auto-reply/reply/reply-callback-custody.js";
@@ -150,6 +154,68 @@ describe("inbound dispatch", () => {
       expect.objectContaining({ replyOptions: { disableTools: true } }),
     );
     expect(replyOptions.onReplyOperationOwned).toBe(callback);
+  });
+
+  it.each(["none", "withReplyDispatcher", "settleReplyDispatcher"] as const)(
+    "runs reply cleanup once after delivery when the plugin settles with %s",
+    async (settlement) => {
+      const order: string[] = [];
+      const dispatcher = createReplyDispatcher({
+        deliver: async () => {
+          await Promise.resolve();
+          order.push("delivered");
+        },
+      });
+      const { reply } = createRuntimeChannel({
+        dispatchReplyFromConfig: async () => {
+          registerReplyDispatcherSettledTask(dispatcher, () => {
+            order.push("cleanup");
+          });
+          dispatcher.sendFinalReply({ text: "answer" });
+          return { queuedFinal: true, counts: { tool: 0, block: 0, final: 1 } };
+        },
+      });
+      const run = () =>
+        reply.dispatchReplyFromConfig({
+          ctx: { Body: "test", CommandAuthorized: false },
+          cfg: {},
+          dispatcher,
+        });
+      if (settlement === "withReplyDispatcher") {
+        await reply.withReplyDispatcher({ dispatcher, run });
+      } else {
+        await run();
+        if (settlement === "settleReplyDispatcher") {
+          await reply.settleReplyDispatcher({ dispatcher });
+        }
+      }
+      await waitForReplyDispatcherSettlement(dispatcher);
+      expect(order).toEqual(["delivered", "cleanup"]);
+    },
+  );
+
+  it("reports a cleanup failure to a plugin that settles its own dispatcher", async () => {
+    const failure = new Error("recording failed");
+    const dispatcher = createReplyDispatcher({ deliver: async () => {} });
+    const { reply } = createRuntimeChannel({
+      dispatchReplyFromConfig: async () => {
+        registerReplyDispatcherSettledTask(dispatcher, () => {
+          throw failure;
+        });
+        return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
+      },
+    });
+    await expect(
+      reply.withReplyDispatcher({
+        dispatcher,
+        run: () =>
+          reply.dispatchReplyFromConfig({
+            ctx: { Body: "test", CommandAuthorized: false },
+            cfg: {},
+            dispatcher,
+          }),
+      }),
+    ).rejects.toBe(failure);
   });
 
   it("keeps immediate delivery live after source settlement until dispatch returns", async () => {

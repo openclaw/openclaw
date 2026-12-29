@@ -1,7 +1,8 @@
 import { symlink } from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
+import { makeMissingToolResult } from "../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import * as runtimeConfig from "../config/config.js";
 import * as conversationRegistry from "../config/sessions/conversation-registry.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
@@ -16,10 +17,16 @@ import * as memoryState from "../plugins/memory-state.js";
 import * as providerRuntime from "../plugins/provider-runtime.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
 import { attachSessionTranscriptRunId } from "../sessions/transcript-events.js";
+import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { InactiveAdmittedRunError } from "./admitted-run-context.js";
 import { readObservedPromptCacheTtlMs } from "./embedded-agent-runner/cache-ttl.js";
 import { makeResponsesModel } from "./openai-transport-stream.test-harness.js";
 import { readsForeignIdleSummary } from "./prompt-cache-idle-compaction.js";
-import { persistIdleSummary, restoreHeldIdleSummary } from "./prompt-cache-idle-summary-store.js";
+import {
+  persistIdleSummary,
+  restoreHeldIdleSummary,
+  settleIdleSummaryNotes,
+} from "./prompt-cache-idle-summary-store.js";
 import {
   notePromptCacheKeepWarmChange,
   promptCacheKeepWarmState,
@@ -55,7 +62,10 @@ vi.mock("../logging/subsystem.js", async (importOriginal) => {
   };
 });
 import { AuthStorage, ModelRegistry } from "./sessions/index.js";
-import { withSessionState } from "./sessions/session-manager-fixtures.test-support.js";
+import {
+  sessionScope,
+  withSessionState,
+} from "./sessions/session-manager-fixtures.test-support.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import type { SessionEntry as TranscriptEntry } from "./sessions/session-manager.js";
 import { createSubagentRunRecord } from "./subagent-test-fixtures.test-helpers.js";
@@ -282,7 +292,14 @@ describe("keep-warm eligibility", () => {
     agentRuntimeOverride?: string;
     fastMode?: "auto" | "ultrafast";
     replyTimestamp: number;
-    tail?: "handoff" | "declined" | "running" | "already pending";
+    tail?:
+      | "handoff"
+      | "declined"
+      | "running"
+      | "already pending"
+      | "sent"
+      | "progress"
+      | "interrupted";
     pendingChild?: "running" | "paused";
     runDone?: true;
     automation?: true;
@@ -311,6 +328,7 @@ describe("keep-warm eligibility", () => {
     middleProvider?: string;
     signedReasoning?: number;
     copiedFork?: true;
+    idleView?: true;
     awaiting?: "none" | "command" | "retired";
   }) {
     const target = params.cacheRoute ?? {
@@ -373,15 +391,6 @@ describe("keep-warm eligibility", () => {
         (turn === 0 ? params.firstAnswer?.provider : undefined) ??
         (turn === 1 ? params.middleProvider : undefined) ??
         target.provider;
-      if (params.signedReasoning) {
-        // Each request records the model it ran on; a change is a model switch.
-        await manager.appendCustomEntryAsync("model-snapshot", {
-          timestamp: earlierAt + turn * 2,
-          provider,
-          modelApi: target.api,
-          modelId: target.model,
-        });
-      }
       await manager.appendMessageAsync({
         role: "user",
         content: `earlier question ${turn}`,
@@ -391,7 +400,7 @@ describe("keep-warm eligibility", () => {
       await manager.appendMessageAsync({
         role: "assistant",
         content: [
-          ...(turn === 0 && params.signedReasoning
+          ...(turn === 1 && params.signedReasoning
             ? [
                 {
                   type: "thinking" as const,
@@ -405,7 +414,9 @@ describe("keep-warm eligibility", () => {
             text:
               turn === 0 && params.firstAnswer
                 ? "x".repeat(params.firstAnswer.bytes)
-                : `earlier answer ${turn}. `.repeat(200),
+                : turn === 1 && params.idleView
+                  ? "x".repeat(200_000)
+                  : `earlier answer ${turn}. `.repeat(200),
           },
         ],
         api: target.api,
@@ -624,7 +635,65 @@ describe("keep-warm eligibility", () => {
         await manager.appendMessageAsync(mail);
       }
     };
-    if (params.tail) {
+    if (params.tail === "sent" || params.tail === "progress" || params.tail === "interrupted") {
+      await manager.appendMessageAsync({
+        role: "assistant",
+        content: [
+          {
+            type: "toolCall",
+            id: "call-send",
+            name: "message",
+            arguments: { action: "send", message: "Done.", final: params.tail !== "progress" },
+          },
+          ...(params.tail === "interrupted"
+            ? [{ type: "toolCall" as const, id: "call-check", name: "exec", arguments: {} }]
+            : []),
+        ],
+        api: target.api,
+        provider: target.provider,
+        model: target.model,
+        usage,
+        stopReason: "toolUse",
+        timestamp: params.replyTimestamp,
+      });
+      // The delivered text is mirrored between the call and its result.
+      await manager.appendMessageAsync({
+        role: "assistant",
+        content: [{ type: "text", text: "Done." }],
+        api: "openclaw-transcript",
+        provider: "openclaw",
+        model: "delivery-mirror",
+        usage: { ...usage, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+        stopReason: "stop",
+        timestamp: params.replyTimestamp + 1,
+      });
+      await manager.appendMessageAsync({
+        role: "toolResult",
+        toolCallId: "call-send",
+        toolName: "message",
+        content: [{ type: "text", text: "sent" }],
+        details: {
+          status: "ok",
+          messageDelivery: {
+            status: "settled",
+            partialDelivery: false,
+            createdThreadIds: [],
+            sourceReplyDelivered: true,
+          },
+        },
+        isError: false,
+        timestamp: params.replyTimestamp + 2,
+      });
+      if (params.tail === "interrupted") {
+        await manager.appendMessageAsync(
+          makeMissingToolResult({
+            toolCallId: "call-check",
+            toolName: "exec",
+            timestamp: params.replyTimestamp + 3,
+          }),
+        );
+      }
+    } else if (params.tail) {
       await yieldTurn(
         params.replyTimestamp,
         params.tail === "running" ? ["call-spawn"] : ["call-spawn", "call-yield"],
@@ -644,6 +713,9 @@ describe("keep-warm eligibility", () => {
         usage,
         stopReason: "stop",
         timestamp: params.replyTimestamp,
+        // The last turn was a cold return served an idle view: it kept the goal and the latest
+        // exchange, and left out the large turn between them.
+        ...(params.idleView ? { __openclaw: { contextHandoff: { omitted: 2, idle: true } } } : {}),
       });
     }
     promptCacheKeepWarmState.candidates.set(`main\u0000${params.sessionKey}`, {
@@ -661,6 +733,34 @@ describe("keep-warm eligibility", () => {
     Omit<Parameters<typeof seedKeepWarmCandidate>[0], "storePath" | "sessionKey">
   >;
 
+  let sharedState: Awaited<ReturnType<typeof createOpenClawTestState>> | undefined;
+  let sharedCase = 0;
+  const disposeSharedState = async () => {
+    const state = sharedState;
+    sharedState = undefined;
+    await state?.cleanup();
+  };
+  afterAll(disposeSharedState);
+
+  async function withState<T>(
+    label: string,
+    { fresh }: { fresh?: boolean },
+    run: Parameters<typeof withSessionState<T>>[1],
+  ) {
+    if (fresh) {
+      return withSessionState(label, run);
+    }
+    const state = (sharedState ??= await createOpenClawTestState({ label: "keep-warm-shared" }));
+    const id = `${label}-${++sharedCase}`;
+    const storePath = path.join(state.agentDir("main"), "openclaw-agent.sqlite");
+    try {
+      return await run({ state, scope: sessionScope(storePath, id) });
+    } catch (error) {
+      await disposeSharedState();
+      throw error;
+    }
+  }
+
   function withWarmSession(
     label: string,
     run: (fixture: {
@@ -668,8 +768,9 @@ describe("keep-warm eligibility", () => {
       workspaceDir: string;
       seed: (name: string, options?: SeedOptions) => Promise<string>;
     }) => Promise<void>,
+    opts: { fresh?: boolean } = {},
   ) {
-    return withSessionState(label, async ({ scope: { storePath }, state: { workspaceDir } }) => {
+    return withState(label, opts, async ({ scope: { storePath }, state: { workspaceDir } }) => {
       const recovered = promptCacheKeepWarmState.recovered;
       promptCacheKeepWarmState.recovered = true;
       promptCacheKeepWarmState.candidates.clear();
@@ -782,6 +883,9 @@ describe("keep-warm eligibility", () => {
       awaiting: "command",
       slot: "ping",
     },
+    { name: "a turn that sent its final reply with the message tool", tail: "sent", slot: "ping" },
+    { name: "a turn that only sent a progress update", tail: "progress", slot: "none" },
+    { name: "a turn interrupted after its final send", tail: "interrupted", slot: "none" },
     { name: "a turn with a tool call still running", tail: "running", slot: "none" },
     { name: "a turn whose yield found nothing to wait on", tail: "declined", slot: "none" },
     { name: "an automation turn waiting on its children", tail: "handoff", automation: true },
@@ -969,31 +1073,35 @@ describe("keep-warm eligibility", () => {
       restart: true,
     },
   ])("gives $name its slot", async ({ slot, restart, promptTokens, ...seed }) => {
-    await withWarmSession("keep-warm-handoff", async ({ seed: seedSession, workspaceDir }) => {
-      try {
-        const anchorEntryId = await seedSession("orchestrator", {
-          promptTokens: promptTokens ?? 100_000,
-          pings: 2,
-          ...seed,
-        });
-        if (restart) {
-          saveSubagentRegistryToSqlite(new Map(subagentRuns));
-          subagentRuns.clear();
-          await restoreSubagentRunsFromDisk({ runs: subagentRuns });
-        }
-        await mockWorker(workspaceDir);
-        const forkSpy = mockPing();
+    await withWarmSession(
+      "keep-warm-handoff",
+      async ({ seed: seedSession, workspaceDir }) => {
+        try {
+          const anchorEntryId = await seedSession(`orchestrator-${++sharedCase}`, {
+            promptTokens: promptTokens ?? 100_000,
+            pings: 2,
+            ...seed,
+          });
+          if (restart) {
+            saveSubagentRegistryToSqlite(new Map(subagentRuns));
+            subagentRuns.clear();
+            await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+          }
+          await mockWorker(workspaceDir);
+          const forkSpy = mockPing();
 
-        await runPromptCacheKeepWarm(new AbortController().signal);
-        const sent = forkSpy.mock.calls.map(([params]) => ({
-          slot: params.cachePrewarm ? "ping" : "summary",
-          through: params.source.entryId,
-        }));
-        expect(sent).toEqual(slot === "ping" ? [{ slot: "ping", through: anchorEntryId }] : []);
-      } finally {
-        subagentRuns.clear();
-      }
-    });
+          await runPromptCacheKeepWarm(new AbortController().signal);
+          const sent = forkSpy.mock.calls.map(([params]) => ({
+            slot: params.cachePrewarm ? "ping" : "summary",
+            through: params.source.entryId,
+          }));
+          expect(sent).toEqual(slot === "ping" ? [{ slot: "ping", through: anchorEntryId }] : []);
+        } finally {
+          subagentRuns.clear();
+        }
+      },
+      { fresh: Boolean(restart) },
+    );
   });
 
   it.each([
@@ -1003,61 +1111,65 @@ describe("keep-warm eligibility", () => {
     "skips an ultrafast session on a model %s before sending, so the provider's other sessions still get pings",
     async (_label, supportedServiceTiers) => {
       const row = supportedServiceTiers ? "restricted" : "all-tiers";
-      await withWarmSession("keep-warm-ultrafast", async ({ seed, storePath, workspaceDir }) => {
-        keepWarmInfo.mockClear();
-        const skipReasons = () =>
-          keepWarmInfo.mock.calls
-            .filter(([message]) => message === "Prompt cache keep-warm skipped")
-            .map(([, meta]) => (meta as { reason: string }).reason);
-        await seed("ultrafast", { sessionId: `ultrafast-${row}-sid`, fastMode: "ultrafast" });
-        await seed("standard", { sessionId: `standard-${row}-sid` });
-        const resolved = resolvedTestModel(400_000);
-        await mockWorker(workspaceDir, {
-          resolved: supportedServiceTiers
-            ? {
-                ...resolved,
-                model: {
-                  ...resolved.model,
-                  compat: {
-                    ...resolved.model.compat,
-                    supportedServiceTiers: [...supportedServiceTiers],
+      await withWarmSession(
+        "keep-warm-ultrafast",
+        async ({ seed, storePath, workspaceDir }) => {
+          keepWarmInfo.mockClear();
+          const skipReasons = () =>
+            keepWarmInfo.mock.calls
+              .filter(([message]) => message === "Prompt cache keep-warm skipped")
+              .map(([, meta]) => (meta as { reason: string }).reason);
+          await seed("ultrafast", { sessionId: `ultrafast-${row}-sid`, fastMode: "ultrafast" });
+          await seed("standard", { sessionId: `standard-${row}-sid` });
+          const resolved = resolvedTestModel(400_000);
+          await mockWorker(workspaceDir, {
+            resolved: supportedServiceTiers
+              ? {
+                  ...resolved,
+                  model: {
+                    ...resolved.model,
+                    compat: {
+                      ...resolved.model.compat,
+                      supportedServiceTiers: [...supportedServiceTiers],
+                    },
                   },
-                },
-              }
-            : resolved,
-        });
-        const forkSpy = vi
-          .spyOn(sessionForkRun, "runSessionFork")
-          .mockImplementation(async (params, settle) =>
-            settle(
-              params.source.sessionKey.endsWith("ultrafast")
-                ? { ok: false, error: new Error("400 unsupported_value"), cancelled: false }
-                : forkSuccess(),
-            ),
-          );
+                }
+              : resolved,
+          });
+          const forkSpy = vi
+            .spyOn(sessionForkRun, "runSessionFork")
+            .mockImplementation(async (params, settle) =>
+              settle(
+                params.source.sessionKey.endsWith("ultrafast")
+                  ? { ok: false, error: new Error("400 unsupported_value"), cancelled: false }
+                  : forkSuccess(),
+              ),
+            );
 
-        await runPromptCacheKeepWarm(new AbortController().signal);
-        expect(forkSpy.mock.calls.map(([params]) => params.source.sessionKey)).toEqual([
-          "agent:main:dashboard:standard",
-        ]);
-        expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
-        expect(skipReasons()).toEqual(["prewarm unsupported on the ultrafast tier"]);
+          await runPromptCacheKeepWarm(new AbortController().signal);
+          expect(forkSpy.mock.calls.map(([params]) => params.source.sessionKey)).toEqual([
+            "agent:main:dashboard:standard",
+          ]);
+          expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
+          expect(skipReasons()).toEqual(["prewarm unsupported on the ultrafast tier"]);
 
-        promptCacheKeepWarmState.candidates.set("main\u0000agent:main:dashboard:ultrafast", {
-          agentId: "main",
-          sessionKey: "agent:main:dashboard:ultrafast",
-          storePath,
-          dueAtMs: replyTs + 28 * 60_000,
-        });
-        await runPromptCacheKeepWarm(new AbortController().signal);
-        expect(skipReasons()).toHaveLength(1);
-        await seed("ultrafast", { sessionId: `ultrafast-${row}-sid-2`, fastMode: "ultrafast" });
-        await runPromptCacheKeepWarm(new AbortController().signal);
-        expect(skipReasons()).toEqual([
-          "prewarm unsupported on the ultrafast tier",
-          "prewarm unsupported on the ultrafast tier",
-        ]);
-      });
+          promptCacheKeepWarmState.candidates.set("main\u0000agent:main:dashboard:ultrafast", {
+            agentId: "main",
+            sessionKey: "agent:main:dashboard:ultrafast",
+            storePath,
+            dueAtMs: replyTs + 28 * 60_000,
+          });
+          await runPromptCacheKeepWarm(new AbortController().signal);
+          expect(skipReasons()).toHaveLength(1);
+          await seed("ultrafast", { sessionId: `ultrafast-${row}-sid-2`, fastMode: "ultrafast" });
+          await runPromptCacheKeepWarm(new AbortController().signal);
+          expect(skipReasons()).toEqual([
+            "prewarm unsupported on the ultrafast tier",
+            "prewarm unsupported on the ultrafast tier",
+          ]);
+        },
+        { fresh: true },
+      );
     },
   );
 
@@ -1097,23 +1209,74 @@ describe("keep-warm eligibility", () => {
     });
   });
 
-  // A prewarm refused before sending contacted no provider, so it pauses nobody else.
-  it.each([
-    ["refused before sending", "Cache prewarm is not available with budget thinking.", false],
-    ["retargeted locally", "Cache prewarm is not available with a changed model route.", false],
-    ["failed at the provider", "429 rate limited", true],
-  ])("backs off the provider for a ping %s: %s", async (_label, message, backsOff) => {
-    await withWarmSession("keep-warm-refusal", async ({ seed, workspaceDir }) => {
-      await seed("refused");
-      await mockWorker(workspaceDir);
-      vi.spyOn(sessionForkRun, "runSessionFork").mockImplementation(async (_params, settle) =>
-        settle({ ok: false, error: new Error(message), cancelled: false }),
-      );
+  it("pings once more after a restart when the last ping missed the cache", async () => {
+    await withWarmSession(
+      "keep-warm-missed-restart",
+      async ({ seed, storePath, workspaceDir }) => {
+        await seed("missed");
+        await upsertSessionEntryCore(
+          { agentId: "main", sessionKey: "agent:main:dashboard:missed", storePath },
+          { lastActivityAt: replyTs },
+        );
+        const now = await mockWorker(workspaceDir);
+        vi.spyOn(sessionTargets, "resolveAllAgentSessionStoreTargetsAsync").mockResolvedValue([
+          { agentId: "main", storePath },
+        ]);
+        const sent = vi
+          .spyOn(sessionForkRun, "runSessionFork")
+          .mockImplementation(async (_params, settle) => settle(forkSuccess({ cacheRead: 0 })));
+        const pass = () => runPromptCacheKeepWarm(new AbortController().signal);
 
-      await runPromptCacheKeepWarm(new AbortController().signal);
-      expect(promptCacheKeepWarmState.providerBackoffUntil.has("openai")).toBe(backsOff);
-    });
+        await pass();
+        now.mockReturnValue(dueNow + 10_000);
+        await pass();
+        expect(sent).toHaveBeenCalledTimes(1);
+
+        promptCacheKeepWarmState.candidates.clear();
+        promptCacheKeepWarmState.recovered = false;
+        await pass();
+        await pass();
+        expect(sent).toHaveBeenCalledTimes(2);
+      },
+      { fresh: true },
+    );
   });
+
+  // A prewarm refused before sending contacted no provider, so it pauses nobody else.
+  const inactiveRun = new InactiveAdmittedRunError();
+  it.each([
+    ["refused before sending", "Cache prewarm is not available with budget thinking.", false, []],
+    ["retargeted locally", "Cache prewarm is not available with a changed model route.", false, []],
+    ["failed at the provider", "429 rate limited", true, []],
+    ["rate limited during preparation", "429 rate limited", true, ["runner_entered"]],
+    ["retired locally", inactiveRun, false, ["runner_entered", "attempt_dispatch"]],
+    ["matching provider text", inactiveRun.message, true, ["runner_entered", "attempt_dispatch"]],
+    ["without progress information", inactiveRun, true, []],
+    [
+      "after a model call",
+      inactiveRun,
+      true,
+      ["runner_entered", "model_call_started", "attempt_dispatch"],
+    ],
+  ] as const)(
+    "handles provider backoff for a ping %s",
+    async (_label, failure, backsOff, phases) => {
+      await withWarmSession("keep-warm-refusal", async ({ seed, workspaceDir }) => {
+        await seed(`refused-${++sharedCase}`);
+        await mockWorker(workspaceDir);
+        vi.spyOn(sessionForkRun, "runSessionFork").mockImplementation(async (params, settle) => {
+          for (const phase of phases) {
+            params.onExecutionPhase?.({ phase });
+          }
+          const error = typeof failure === "string" ? new Error(failure) : failure;
+          return settle({ ok: false, error, cancelled: false });
+        });
+
+        await runPromptCacheKeepWarm(new AbortController().signal);
+        expect(promptCacheKeepWarmState.providerBackoffUntil.has("openai")).toBe(backsOff);
+      });
+    },
+  );
 
   const anthropic = {
     api: "anthropic-messages" as const,
@@ -1426,6 +1589,11 @@ describe("keep-warm eligibility", () => {
       slot: "summary",
     },
     { name: "a large session after two pings", slot: "summary", persists: true },
+    {
+      name: "a session above the history guard threshold",
+      firstAnswer: { provider: "openai", bytes: 14_000_000 },
+      slot: "none",
+    },
     // The switch turn's runner opens the session by its logical store locator.
     {
       name: "a large session whose switch turn opens it by its store locator",
@@ -1467,6 +1635,25 @@ describe("keep-warm eligibility", () => {
       heldBefore: true,
       slot: "ping",
     },
+    {
+      name: "a session below the idle summary size that holds its early summary",
+      promptTokens: 140_000,
+      heldBefore: true,
+      keepsHeld: true,
+      slot: "ping",
+    },
+    {
+      name: "a session whose early summary is still queued",
+      promptTokens: 140_000,
+      early: "queued",
+      slot: "ping",
+    },
+    {
+      name: "a session whose early summary is being written",
+      promptTokens: 140_000,
+      early: "sent",
+      slot: "none",
+    },
     // Its history fits whole, so no switch view reads the other model's summary: it retires and
     // this route takes its own summary slot.
     {
@@ -1482,6 +1669,9 @@ describe("keep-warm eligibility", () => {
       firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
       slot: "ping",
     },
+    // Its requests continue its own idle return view: the summary compacts that view, so the
+    // next cold return applies it instead of opening another view.
+    { name: "a large session inside its own idle return view", idleView: true, slot: "summary" },
     // Another model's large answer makes this route's next request a switch view, so it pings.
     {
       name: "a large session another model answered earlier, beyond the switch cap",
@@ -1516,14 +1706,20 @@ describe("keep-warm eligibility", () => {
       middleProvider: "anthropic",
       slot: "summary",
     },
-    // The request drops reasoning written before the switch back, so the history fits the byte
-    // limit and the idle summary stays eligible.
+    // The request drops another model's reasoning, so the history fits the byte limit and the
+    // idle summary stays eligible. The model's own reasoning is sent and counts.
     {
-      name: "a session that returned warm from another model, past its pre-switch reasoning",
+      name: "a session that returned warm from another model, without that model's reasoning",
       middleProvider: "anthropic",
       signedReasoning: 200_000,
       maxBytes: 100_000,
       slot: "summary",
+    },
+    {
+      name: "a session whose own reasoning exceeds the byte limit",
+      signedReasoning: 200_000,
+      maxBytes: 100_000,
+      slot: "ping",
     },
     // The same, when that answer lies before the bounded suffix the plan reads: the summary
     // refuses on the full source and the slot pings instead.
@@ -1563,34 +1759,34 @@ describe("keep-warm eligibility", () => {
     { name: "a summary still generating at expiry", late: "generating", slot: "summary" },
   ] as const)("gives $name its slot: $slot", async (scenario) => {
     const row = { ...slotDefaults, ...scenario };
-    await withSessionState("keep-warm-slot", async ({ scope, state: fixtureState }) => {
+    const fresh = "pending" in row || "receipt" in row || "rotate" in row || "firstSlot" in row;
+    await withState("keep-warm-slot", { fresh }, async ({ scope, state: fixtureState }) => {
+      const reads = vi.spyOn(SessionManager, "openModelContextAsync");
       const recovered = promptCacheKeepWarmState.recovered;
       promptCacheKeepWarmState.recovered = true;
       promptCacheKeepWarmState.candidates.clear();
       promptCacheKeepWarmState.providerBackoffUntil.clear();
       promptCacheKeepWarmState.held.clear();
+      promptCacheKeepWarmState.early.clear();
       const sessionKey =
         "historyLimit" in row
-          ? "agent:main:telegram:group:slot-group"
+          ? `agent:main:telegram:group:${scope.sessionId}`
           : "routePeer" in row
             ? "agent:main:telegram:direct:direct:peer"
-            : "agent:main:dashboard:slot-session";
+            : `agent:main:dashboard:${scope.sessionId}`;
       const target = captureSessionTranscriptTargetBinding({
         ...scope,
         ...("receipt" in row
           ? { storePath: fixtureState.statePath("custom", "sessions.json") }
           : {}),
         sessionKey,
-        sessionId: "slot-sid",
       });
       const key = `main\u0000${sessionKey}`;
       let pending: PromptCacheIdleCompaction | undefined;
       let originalManager: SessionManager | undefined;
       try {
         const anchorEntryId = await seedKeepWarmCandidate({
-          storePath: target.storePath,
-          sessionKey,
-          sessionId: "slot-sid",
+          ...target,
           promptTokens: row.promptTokens,
           replyTimestamp: replyTs,
           pings: row.pings,
@@ -1600,6 +1796,7 @@ describe("keep-warm eligibility", () => {
           ...("middleProvider" in row ? { middleProvider: row.middleProvider } : {}),
           ...("signedReasoning" in row ? { signedReasoning: row.signedReasoning } : {}),
           ...("copiedFork" in row ? { copiedFork: true as const } : {}),
+          ...("idleView" in row ? { idleView: true as const } : {}),
         });
         if ("nativeMemory" in row) {
           vi.spyOn(memoryState, "getMemoryProviderRuntime").mockReturnValue({} as never);
@@ -1620,11 +1817,23 @@ describe("keep-warm eligibility", () => {
             replyTs,
           );
         }
+        const cancelEarly = vi.fn();
+        if ("early" in row) {
+          promptCacheKeepWarmState.early.set(key, {
+            route: { provider: "openai", model: "gpt-5.6" },
+            ...(row.early === "sent"
+              ? { sent: { throughEntryId: anchorEntryId, ended: Promise.resolve(), end: () => {} } }
+              : {}),
+            cancel: cancelEarly,
+            cancelIfReplaced: () => {},
+            done: Promise.resolve(false),
+          });
+        }
         if ("heldBefore" in row || "heldOther" in row) {
           // The fallback's reply follows the turn the summary was held at.
           const heldEntryId =
             "fallbackAnswered" in row
-              ? (await SessionManager.openAsync({ ...scope, sessionKey, sessionId: "slot-sid" }))
+              ? (await SessionManager.openAsync({ ...scope, sessionKey }))
                   .getBranch()
                   .filter((item) => item.type === "message" && item.message.role === "assistant")
                   .at(-2)?.id
@@ -1632,7 +1841,6 @@ describe("keep-warm eligibility", () => {
           const source = await readActiveTranscriptEntryAnchorAsync({
             ...scope,
             sessionKey,
-            sessionId: "slot-sid",
             entryId: expectDefined(heldEntryId, "held reply"),
           });
           if (!source) {
@@ -1654,7 +1862,7 @@ describe("keep-warm eligibility", () => {
           const original = {
             agentId: "main",
             sessionKey,
-            sessionId: row.pending === "session" ? "original" : "slot-sid",
+            sessionId: row.pending === "session" ? "original" : scope.sessionId,
             storePath:
               row.pending === "store"
                 ? path.join(path.dirname(scope.storePath), "other", "sessions.json")
@@ -1696,7 +1904,7 @@ describe("keep-warm eligibility", () => {
             await upsertSessionEntryCore(
               { agentId: original.agentId, sessionKey, storePath: original.storePath },
               {
-                sessionId: "slot-sid",
+                sessionId: scope.sessionId,
                 updatedAt: replyTs,
                 lastInteractionAt: replyTs,
                 modelProvider: "openai",
@@ -1768,7 +1976,9 @@ describe("keep-warm eligibility", () => {
         mockForkPin();
         const maintenanceRequest = vi
           .spyOn(sessionMaintenance, "prepareSessionMaintenanceRequest")
-          .mockImplementation(async (request) => request as never);
+          .mockImplementation(async (request) =>
+            "persists" in row ? undefined : (request as never),
+          );
         const scheduled = vi
           .spyOn(sessionMaintenance, "scheduleSessionMaintenance")
           .mockImplementation(() => {});
@@ -1898,6 +2108,21 @@ describe("keep-warm eligibility", () => {
         expect(sent).toEqual(
           row.slot === "none" ? [] : "retryHit" in row ? ["summary", "summary"] : [row.slot],
         );
+        if ("late" in row) {
+          expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
+        }
+        if ("early" in row) {
+          expect(cancelEarly).toHaveBeenCalledTimes(row.early === "queued" ? 1 : 0);
+        }
+        if ("idleView" in row) {
+          // The summary reads only the view, so it must not quote the request the view left out,
+          // whose outcome it cannot see.
+          const instruction = expectDefined(
+            forkSpy.mock.calls.find(([params]) => params.cachedReply)?.[0].prompt,
+            "summary instruction",
+          );
+          expect(instruction).not.toContain("earlier question 1");
+        }
         if ("switchByLocator" in row) {
           const held = expectDefined(promptCacheKeepWarmState.held.get(key, target), "held");
           const locator = {
@@ -1923,7 +2148,7 @@ describe("keep-warm eligibility", () => {
           // The ping rebuilds the source's switch view, held summary included.
           expect(forkSpy.mock.calls.at(-1)?.[0].sourceTarget).toMatchObject({
             sessionKey,
-            sessionId: "slot-sid",
+            sessionId: scope.sessionId,
           });
         }
         if (row.slot === "ping" && !("pending" in row)) {
@@ -2034,7 +2259,7 @@ describe("keep-warm eligibility", () => {
         ) {
           if ("retryHit" in row) {
             expect(held?.expiresAt).toBe(
-              replyTs + 28 * 60_000 + 1_000 + (row.retryHit ? 20_000 : 10_000) + 30 * 60_000,
+              replyTs + 28 * 60_000 + 1_000 + (row.retryHit ? 10_000 : 0) + 30 * 60_000,
             );
           }
           if ("cacheMiss" in row || "noUsage" in row) {
@@ -2056,14 +2281,14 @@ describe("keep-warm eligibility", () => {
           if ("append" in row) {
             expect(scheduled).not.toHaveBeenCalled();
           } else {
-            expect(scheduled).toHaveBeenCalledTimes(1);
+            expect(scheduled).toHaveBeenCalledTimes("persists" in row ? 0 : 1);
             expect(maintenanceRequest.mock.calls[0]?.[0]).toMatchObject({
               compactionPending: true,
               followupRun: { run: { provider: "openai", model: "gpt-5.6" } },
             });
           }
         } else if (!("pending" in row && row.pending === "alias") && !("heldOther" in row)) {
-          expect(held).toBeUndefined();
+          expect(held?.result.summary).toBe("keepsHeld" in row ? "held" : undefined);
           if (row.slot !== "summary") {
             expect(scheduled).not.toHaveBeenCalled();
           }
@@ -2178,8 +2403,14 @@ describe("keep-warm eligibility", () => {
             expect(promptCacheKeepWarmState.held.get(key, target)).toBeUndefined();
           }
         }
+        // A read without either option loads everything behind the last compaction.
+        expect(
+          reads.mock.calls.filter(([, options]) => !options?.limits && !options?.forkRead),
+        ).toEqual([]);
         if ("persists" in row) {
-          // The held summary is stored on the row, so a Gateway restart holds it again.
+          // Notes that could not be prepared stay due; the summary is stored once they settle.
+          expect((await readSessionEntryReadOnlyInWorker(target))?.idleSummary).toBeUndefined();
+          await settleIdleSummaryNotes(key, target);
           const stillHeld = expectDefined(promptCacheKeepWarmState.held.get(key, target), "held");
           const stored = await readSessionEntryReadOnlyInWorker(target);
           expect(stored?.idleSummary?.source.entryId).toBe(stillHeld.source.entryId);
@@ -2239,7 +2470,7 @@ describe("keep-warm eligibility", () => {
             expect((await readSessionEntryReadOnlyInWorker(target))?.idleSummary).toBeUndefined(),
           );
           // With idle summaries turned off, a request retires a stored one instead of holding it.
-          await persistIdleSummary(stillHeld);
+          await persistIdleSummary(restored);
           expect((await readSessionEntryReadOnlyInWorker(target))?.idleSummary).toBeDefined();
           expect(
             restoreHeldIdleSummary({
@@ -2261,6 +2492,7 @@ describe("keep-warm eligibility", () => {
         }
         promptCacheKeepWarmState.candidates.clear();
         promptCacheKeepWarmState.held.clear();
+        promptCacheKeepWarmState.early.clear();
         promptCacheKeepWarmState.recovered = recovered;
         vi.restoreAllMocks();
       }

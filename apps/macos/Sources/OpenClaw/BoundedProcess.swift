@@ -233,9 +233,9 @@ private final class InputPipe: @unchecked Sendable {
                         continuation.resume(returning: error)
                     }
                     self.channel = channel
-                    channel.write(offset: 0, data: self.data, queue: self.queue) { done, _, error in
+                    channel.write(offset: 0, data: self.data, queue: self.queue) { done, remaining, error in
                         guard done else { return }
-                        self.writeError = error
+                        self.writeError = error == ECANCELED && remaining?.isEmpty == true ? 0 : error
                         channel.close()
                     }
                 }

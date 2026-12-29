@@ -4,6 +4,7 @@ import type {
   SessionReactionsListResult,
   SessionReactionsSetResult,
 } from "../../../../packages/gateway-protocol/src/index.js";
+import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { canReactToSession } from "../../app/operator-access.ts";
 import { formatUiError } from "../../lib/format-error.ts";
@@ -97,7 +98,12 @@ export abstract class ChatPaneReactions extends ChatPaneSharingActions {
         this.publishReactions();
       }
     }
-    if (!available || !scope || this.reactionReadGeneration === scope.generation) {
+    if (
+      !available ||
+      !scope ||
+      this.reactionReadGeneration === scope.generation ||
+      pendingReconnectReply(scope.client)
+    ) {
       return;
     }
     this.reactionReadGeneration = scope.generation;

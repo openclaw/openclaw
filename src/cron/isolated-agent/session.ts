@@ -51,7 +51,6 @@ const FRESH_CRON_CARRIED_PREFERENCE_FIELDS = [
   "color",
   "boardFace",
   "boardPresentation",
-  "communication",
 ] as const satisfies readonly (keyof SessionEntry)[];
 
 const AMBIENT_SESSION_CONTEXT_FIELDS = [
@@ -326,6 +325,7 @@ export function resolveCronSession(
     : undefined;
   const sessionEntry: SessionEntry = {
     ...baseEntry,
+    communication: structuredClone(targetEntry?.communication),
     skillLibrarySelections: structuredClone(
       targetEntry?.skillLibrarySelections ??
         params.skillLibrarySelections ??

@@ -54,6 +54,14 @@ it.each(["fields", "actions"] as const)("rejects malformed UTF-8 in %s files", a
   });
 });
 
+it("ignores a leading UTF-8 BOM but preserves it inside field values", async () => {
+  await withInput('\uFEFF[{"ref":"1","value":"\uFEFFAda"}]', async (fieldsFile) => {
+    expect(await readFields({ fieldsFile })).toEqual([
+      { ref: "1", type: "text", value: "\uFEFFAda" },
+    ]);
+  });
+});
+
 it("preserves valid stdin Unicode split across chunks", async () => {
   const text = '[{"kind":"type","text":"合法 � 😀"}]\r\n';
   const bytes = Buffer.from(text);

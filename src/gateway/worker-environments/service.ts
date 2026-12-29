@@ -18,6 +18,7 @@ import {
   createWorkerEnvironmentAccess,
   createWorkerEnvironmentProcessObservation,
   createWorkerEnvironmentTransportLifecycle,
+  type WorkerEnvironmentNodeTunnel,
 } from "./environment-access.js";
 import {
   createWorkerEnvironmentErrorRecorder,
@@ -28,6 +29,7 @@ import {
   createWorkerProviderCaller,
   createWorkerReconcileTrace,
 } from "./environment-operation.js";
+import { createGuestWorkerQueue } from "./guest-queue.js";
 import {
   joinInferenceOperations,
   registerWorkerInferenceSessionControl,
@@ -91,6 +93,26 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
   let maintenanceInFlight: Promise<void> | undefined;
 
   const trackOperation = createPendingPromiseTracker(activeOperations);
+  const guestQueue: ReturnType<typeof createGuestWorkerQueue> | undefined =
+    options.guestWorkers &&
+    createGuestWorkerQueue({
+      route: options.guestWorkers,
+      providerCallTimeoutMs: options.providerCallTimeoutMs,
+      store,
+      now,
+      signal: scope.signal,
+      isPaused: isReconciliationPaused,
+      wake: () => {
+        if (serviceStarted) {
+          runOutsideAsyncWorkScope(reconcileGuests);
+        }
+      },
+      scheduleLeaseWake: (delayMs, run) => {
+        if (serviceStarted && !scope.signal.aborted && !isReconciliationPaused()) {
+          scope.schedule({ id: "worker-environments:guest-lease", mode: "earliest", delayMs, run });
+        }
+      },
+    });
 
   const withLock = <T>(environmentId: string, task: () => Promise<T>) =>
     trackOperation(operations.enqueue(environmentId, task));
@@ -346,6 +368,17 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     }
   };
 
+  function reconcileGuests() {
+    if (!guestQueue || scope.signal.aborted || isReconciliationPaused()) {
+      return;
+    }
+    trackOperation(guestQueue.reconcile()).catch(() => {
+      if (!scope.signal.aborted) {
+        warn("Guest worker reconciliation failed; outstanding holds remain reserved");
+      }
+    });
+  }
+
   const reconcileOnce = (environmentId?: string) => {
     if (isReconciliationPaused()) {
       return Promise.resolve();
@@ -353,6 +386,7 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     if (environmentId !== undefined) {
       return trackOperation(reconcilePass(environmentId));
     }
+    reconcileGuests();
     schedulePreparedRefill();
     if (options.maintainProviders && !maintenanceInFlight) {
       maintenanceInFlight = trackOperation(
@@ -567,6 +601,7 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
 
   const service = {
     ...sessionAttachments,
+    guestQueue,
     prepare: (request: { profileId: string; projectPath: string }, authorize?: () => void) =>
       trackOperation(prepareBuild(request, authorize)),
     isStopping: () => stopping,
@@ -574,6 +609,7 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     list: environmentAccess.list,
     listForNode: (nodeId: string) =>
       store.list().filter((environment) => environment.nodeDeviceId === nodeId),
+    listSessionAttachmentRecords: store.listSessionAttachmentRecords,
     listForDisplay: environmentAccess.listForDisplay,
     readPreparedPoolSummary: preparedPool.summary,
     readReadyWorkerTarget: preparedPool.target,
@@ -596,6 +632,21 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     supportsExecutionMode: (profileId: string, mode: WorkerExecutionMode) => {
       const profile = options.getConfig().cloudWorkers?.profiles?.[profileId];
       return profile ? providerSupportsExecutionMode(profile.provider, mode) : false;
+    },
+    sandboxExecTargetError: (profileId: string, machineClass?: string, os?: string) => {
+      const profile = options.getConfig().cloudWorkers?.profiles?.[profileId];
+      const target = profile
+        ? options
+            .resolveProvider(profile.provider)
+            ?.resolveNodeRuntimeTarget?.(
+              requireWorkerProfile(profile.settings ?? {}),
+              machineClass,
+              os,
+            )
+        : undefined;
+      return target?.platform === "win32"
+        ? `Worker profile ${profileId} targets native Windows, which can't host OpenClaw sessions yet. Choose a Linux or macOS target, or run the session on the Gateway.`
+        : undefined;
     },
     requiresNodeEnrollment: (profileId: string, providerId?: string) => {
       const id = providerId ?? options.getConfig().cloudWorkers?.profiles?.[profileId]?.provider;
@@ -733,6 +784,15 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     createGatewayTools: options.createGatewayTools,
     prepareComputer: options.prepareComputer,
     resolveSshIdentity: environmentAccess.resolveSshIdentity,
+    openNodeSandboxProcess: async (
+      ...args: Parameters<NonNullable<WorkerEnvironmentNodeTunnel["openSandboxProcess"]>>
+    ) => {
+      const open = options.nodeTunnelManager?.openSandboxProcess;
+      if (!open) {
+        throw new Error("Device worker node sandbox transport is unavailable");
+      }
+      return await open(...args);
+    },
     attachSession: credentialBroker.attachSession,
     takeMintedCredential: credentialBroker.takeMintedCredential,
     acquireTurnCredential: credentialBroker.acquireTurnCredential,

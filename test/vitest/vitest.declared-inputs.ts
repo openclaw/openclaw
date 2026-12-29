@@ -50,6 +50,7 @@ const historicalFixtureInputs = [
       "src/infra/update-candidate-rehearsal.resources.test.ts",
       "src/snapshot/local-repository.test.ts",
       "src/state/openclaw-agent-active-event-facts-migration.test.ts",
+      "src/state/openclaw-agent-cache-projection.test.ts",
       "src/state/openclaw-agent-cold-archive-chunks-migration.test.ts",
       "src/state/openclaw-agent-cold-navigation-migration.test.ts",
       "src/state/openclaw-agent-creation-operations-migration.test.ts",
@@ -82,6 +83,8 @@ const historicalFixtureInputs = [
 ] as const;
 
 export const vitestDeclaredInputs = [
+  ["test/scripts/tmux-helpers.test.ts", "skills/tmux/scripts/find-sessions.sh"],
+  ["test/scripts/tmux-helpers.test.ts", "skills/tmux/scripts/wait-for-text.sh"],
   ["src/hooks/install.test.ts", "test/fixtures/hooks-install/tar-evil-id.tar"],
   ["src/config/defaults.ollama-output-cap.test.ts", "extensions/ollama/openclaw.plugin.json"],
   ["src/agents/cli-output-jsonl.test.ts", "test/fixtures/cli/claude-2.1-thinking-progress.jsonl"],
@@ -98,7 +101,8 @@ export const vitestDeclaredInputs = [
     "test/scripts/ci-published-driver-update-plan.test.ts",
     "scripts/e2e/published-driver-update-docker.sh",
   ],
-  ["test/scripts/ci-check-base.test.ts", ".github/workflows/ci.yml"],
+  ["test/scripts/ci-ratchet-base.test.ts", "scripts/ci-collect-checks.sh"],
+  ["test/scripts/ci-ratchet-base.test.ts", "scripts/lib/shrink-ratchet.mts"],
   ["test/scripts/ci-security-fast-workflow.test.ts", "scripts/detect-private-keys.mts"],
   ["test/scripts/docker-e2e-observability.test.ts", "scripts/e2e/codex-npm-plugin-live-docker.sh"],
   ["test/scripts/docker-stats-resource-ceiling.test.ts", "scripts/e2e/kitchen-sink-rpc-docker.sh"],

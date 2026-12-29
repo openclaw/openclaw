@@ -16,7 +16,7 @@ import {
 import type { EmbeddedRunAttemptResult } from "./types.js";
 
 const CONTINUATION =
-  "Your turn ended without a final reply. Give results, not progress. Note unfinished work. If already answered, answer exactly NO_REPLY. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step.";
+  "Your turn ended without a final reply. Give results, not progress. Note unfinished work. If already answered, answer exactly NO_REPLY. Do not repeat completed tool calls or restart from scratch. Answer from the results already recorded.";
 
 function continuation(
   attemptOverrides: Partial<EmbeddedRunAttemptResult>,
@@ -379,6 +379,63 @@ describe("runEmbeddedAgent incomplete-turn safety", () => {
     });
     expect(continuation(attempt)).toBeNull();
     expect(attempt.lastToolError).toBe(lastToolError);
+  });
+
+  it.each([
+    ["recorded", true],
+    ["rejected", false],
+  ] as const)(
+    "treats a %s structured_output beside a non-terminal read as terminal=%s",
+    (_label, recorded) => {
+      const toolUseAssistant = toolAssistant(["tool_1", "read"], ["tool_2", "structured_output"]);
+      const attempt = makeAttempt({
+        assistantTexts: [],
+        toolMetas: [
+          { toolName: "read", toolCallId: "tool_1", isError: false },
+          {
+            toolName: "structured_output",
+            toolCallId: "tool_2",
+            isError: false,
+            ...(recorded ? { terminate: true } : {}),
+          },
+        ],
+        itemLifecycle: { startedCount: 2, completedCount: 2, activeCount: 0 },
+        messagesSnapshot: [
+          { role: "user", content: "Collect the answer.", timestamp: 0 },
+          toolUseAssistant,
+          makeTextToolResult("tool_1", "read", "file text", false, 1),
+          makeTextToolResult("tool_2", "structured_output", "recorded", false, 2),
+        ],
+        lastAssistant: toolUseAssistant,
+        currentAttemptAssistant: toolUseAssistant,
+      });
+
+      expect(resolveSettledToolBatchEvidence(attempt).intentionalTermination).toBe(recorded);
+    },
+  );
+
+  it("treats a recorded structured_output as terminal when Codex projects read last without call IDs", () => {
+    const outputAssistant = toolAssistant(["tool_2", "structured_output"]);
+    const readAssistant = toolAssistant(["tool_1", "read"]);
+    const attempt = makeAttempt({
+      assistantTexts: [],
+      toolMetas: [
+        { toolName: "structured_output", terminate: true, isError: false },
+        { toolName: "read", isError: false },
+      ],
+      itemLifecycle: { startedCount: 2, completedCount: 2, activeCount: 0 },
+      messagesSnapshot: [
+        { role: "user", content: "Collect the answer.", timestamp: 0 },
+        outputAssistant,
+        makeTextToolResult("tool_2", "structured_output", "recorded", false, 1),
+        readAssistant,
+        makeTextToolResult("tool_1", "read", "file text", false, 2),
+      ],
+      lastAssistant: readAssistant,
+      currentAttemptAssistant: readAssistant,
+    });
+
+    expect(resolveSettledToolBatchEvidence(attempt).intentionalTermination).toBe(true);
   });
 
   it.each<[string, Partial<EmbeddedRunAttemptResult>]>([

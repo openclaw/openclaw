@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { matchesPersistedClientRunId } from "../config/sessions/terminal-status.js";
 import { readNestedToolActivity } from "../sessions/nested-tool-activity.js";
 import {
   readSessionTranscriptFailureRunId,
@@ -10,6 +11,8 @@ import {
   readTerminalSourceReplyDeliveryMirror,
   resolveAssistantMessagePhase,
 } from "../shared/chat-message-content.js";
+import { type ContextHandoffFact, readContextHandoffFact } from "../shared/context-handoff-fact.js";
+import { readModelFallbackNotice } from "../shared/model-fallback-notice.js";
 import { isOpenClawDeliveryMirrorAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import {
   extractAssistantTextForSilentCheck,
@@ -184,11 +187,31 @@ export function markSilentTurnActivity(
     return messages;
   }
   const turns = new ChatTurnVisibility();
+  const handoffs = new Map<string, ContextHandoffFact>();
   for (const message of messages) {
     turns.observeRun(message);
+    const handoff = readContextHandoffFact(message);
+    if (handoff && !handoff.idle && isSilentChatTurnEnd(message)) {
+      const runId = chatTurnRunId(message);
+      if (runId) {
+        handoffs.set(runId, handoff);
+      }
+    }
   }
   return mapChatDisplayMessages(messages, (message) => {
     const runId = chatTurnRunId(message);
+    const handoff = runId && handoffs.get(runId);
+    if (handoff) {
+      const fallback = readModelFallbackNotice(message);
+      if (
+        fallback?.toModel === handoff.route &&
+        matchesPersistedClientRunId(fallback.runId, runId)
+      ) {
+        return attachOpenClawTranscriptMeta(message, {
+          contextHandoff: { omitted: handoff.omitted, previousModel: handoff.previousModel },
+        });
+      }
+    }
     return runId &&
       turns.outcome(runId) === "silent" &&
       !keepActivityFor?.has(runId) &&

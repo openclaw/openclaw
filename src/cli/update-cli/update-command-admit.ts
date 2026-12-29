@@ -50,10 +50,6 @@ import {
   type UpdateAdmissionVerdict,
 } from "../../infra/update-run-schema.js";
 import { redactSupportDiagnosticLine } from "../../logging/diagnostic-support-redaction.js";
-import {
-  isTrustedForDurableStores,
-  resolvePluginDoctorStateMigrationRecords,
-} from "../../plugins/doctor-contract-registry.js";
 import { assertPluginStateRetention } from "../../plugins/doctor-migration-resources.js";
 import { loadInstalledPluginIndexInstallRecordsSync } from "../../plugins/installed-plugin-index-record-reader.js";
 import { resolveLegacyInstalledPluginIndexStorePath } from "../../plugins/installed-plugin-index-store-path.js";
@@ -176,11 +172,6 @@ async function inspectUpdateAdmission(
       >();
       const reasons: UpdateAdmissionVerdict["reasons"] = [];
       const warnings: UpdateAdmissionVerdict["warnings"] = [];
-      const legacyConfigWarning = {
-        code: "config-warning",
-        message:
-          "Configuration contains legacy fields that candidate Doctor can repair after installation.",
-      };
       const refuse = (name: string, code: string, message: string, nextAction?: string) => {
         checks.set(name, { status: "refuse", detail: message });
         reasons.push({ code, message, ...(nextAction ? { nextAction } : {}) });
@@ -234,10 +225,9 @@ async function inspectUpdateAdmission(
           validateConfigForAdmission: (current) =>
             projectLegacyConfigForUpdateAdmission(current, env, false),
         });
-        if (legacyConfigPlan || databaseContext.configProjectedForAdmission) {
-          warnings.push(legacyConfigWarning);
-        }
-        checks.set("config", { status: warnings.length ? "warn" : "ok" });
+        checks.set("config", {
+          status: legacyConfigPlan || databaseContext.configProjectedForAdmission ? "warn" : "ok",
+        });
       } catch (error) {
         if (error instanceof RetiredStateFormatError) {
           refuse("state-format", "retired-state-format", error.message);
@@ -365,18 +355,13 @@ async function inspectUpdateAdmission(
       if (databaseContext && schemasAccepted) {
         try {
           const snapshot = databaseContext.configSnapshot;
-          const retention = {
+          await assertPluginStateRetention({
             candidateRoot,
             config:
               snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig ?? snapshot.config,
             env: databaseContext.env,
             stateDir: resolveStateDir(databaseContext.env),
-          };
-          const records = resolvePluginDoctorStateMigrationRecords({
-            ...retention,
-            artifactPreservingReadOnly: true,
-          }).filter(isTrustedForDurableStores);
-          await assertPluginStateRetention(records, retention);
+          });
         } catch (error) {
           refuse("plugin-state-retention", "plugin-state-retention", String(error));
           schemasAccepted = false;
@@ -395,9 +380,6 @@ async function inspectUpdateAdmission(
                 projectLegacyConfigForUpdateAdmission(current, env, true),
             });
             schemasAccepted = await checkDatabaseSchemas(databaseContext);
-            if (!warnings.includes(legacyConfigWarning)) {
-              warnings.push(legacyConfigWarning);
-            }
           }
           pluginInstallRecords = writeOptions.basePluginMetadataSnapshot?.index.installRecords;
           warnings.push(
