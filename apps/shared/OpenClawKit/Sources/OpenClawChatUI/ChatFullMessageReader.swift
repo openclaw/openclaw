@@ -147,7 +147,7 @@ struct ChatInlineMessageReader<Content: View>: View {
         let ready = self.gateway?.isResolverReady() == true
         VStack(alignment: .leading, spacing: 4) {
             self.content(self.expanded ?? self.preview.inlinePreview())
-            if self.failed, !self.preview.isOversizedPlaceholder {
+            if self.failed {
                 Button(String(localized: "Show more")) {
                     self.attempt += 1
                 }
@@ -157,10 +157,15 @@ struct ChatInlineMessageReader<Content: View>: View {
         .task(id: "\(self.attempt):\(ready)") {
             guard self.expanded == nil else { return }
             self.failed = false
-            let full = try? await self.request.load()
-            guard !Task.isCancelled else { return }
-            self.expanded = full.flatMap { self.preview.expandingPreview(with: $0) }
-            self.failed = self.expanded == nil
+            do {
+                let full = try await self.request.load()
+                guard !Task.isCancelled else { return }
+                self.expanded = full.flatMap { self.preview.expandingPreview(with: $0) }
+                self.failed = self.expanded == nil && !self.preview.isOversizedPlaceholder
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.failed = true
+            }
         }
     }
 }
