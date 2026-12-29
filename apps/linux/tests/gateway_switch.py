@@ -449,9 +449,42 @@ class GatewaySwitchFixture(GatewayFixture):
             raise RuntimeError("Repair replaced the desktop-specific selection")
         os.environ["XDG_CURRENT_DESKTOP"] = "GNOME"
         expect_handler(handler.name)
-        del os.environ["XDG_CURRENT_DESKTOP"], os.environ["XDG_CONFIG_DIRS"]
-        desktop.rename(preferences)
         record("restart repairs the selected desktop handler and preserves another desktop's selection")
+
+        # A cache hit without an explicit choice must not create a generic
+        # override either. The other session still needs its own default.
+        os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
+        desktop.unlink()
+        generated.write_text(old_entry)
+        cache.write_bytes(saved_cache)
+        expect_handler(generated.name)
+        app = restart()
+        wait("Studio Gateway", "heading")
+        wait("Selected: Studio Gateway")
+        expect_current_handler()
+        if preferences.exists():
+            raise RuntimeError("A cached OpenClaw entry became a generic default")
+        os.environ["XDG_CURRENT_DESKTOP"] = "GNOME"
+        expect_handler(handler.name)
+        record("restart keeps a cache-only repair scoped to the existing launcher")
+
+        # The router advertises the scheme but was never selected here.
+        # GIO chooses it automatically while the preferred copy is missing.
+        del os.environ["XDG_CURRENT_DESKTOP"], os.environ["XDG_CONFIG_DIRS"]
+        previous.unlink()
+        generated.write_text(old_entry)
+        preferences.write_bytes(single_default)
+        cache.write_text(f"[MIME Cache]\n{mime}={handler.name};{generated.name};\n")
+        expect_handler(handler.name)
+        app = restart()
+        wait("Studio Gateway", "heading")
+        wait("Selected: Studio Gateway")
+        main = self.chrome.until(lambda: next(iter(self.windows(app)), None), "main after restoring link handler")
+        expect_current_handler()
+        if preferences.read_bytes() != single_default:
+            raise RuntimeError("Repair changed the saved default after an implicit fallback")
+        record("restart restores the preferred handler after an implicit fallback")
+
         self.chrome.command("xdg-mime", "default", handler.name, mime)
         expect_handler(handler.name)
 
@@ -535,7 +568,6 @@ class GatewaySwitchFixture(GatewayFixture):
         # Neither resolver can see the user's chosen app while it is offline.
         saved_defaults = preferences.read_bytes()
         router.unlink()
-        previous.unlink()
         (launcher.parent / "mimeapps.list").unlink()
         stale_registration()
         app = restart()
