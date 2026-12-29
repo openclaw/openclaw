@@ -1,4 +1,5 @@
 import { parseBoolean } from "@openclaw/normalization-core/boolean-coercion";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import {
   asOptionalObjectRecord,
   readStringField,
@@ -49,6 +50,7 @@ import {
   isAgentHarnessSessionKey,
 } from "../../sessions/agent-harness-session-key.js";
 import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
+import { prepareUserChannelIdentityAuthority } from "../../state/user-channel-identity-operations.js";
 import { readGatewayDeviceSourceAuthority } from "../device-revocation.js";
 import { operatorRefusalText } from "../operator-refusal.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
@@ -295,6 +297,19 @@ export function assertNotCronGuest(client: GatewayRequestHandlerOptions["client"
   }
 }
 
+export async function resolveLinkedCronPerson(
+  profileId: string | undefined,
+  callerScope: CronCallerScope | undefined,
+): Promise<string | undefined> {
+  const requester = callerScope?.toolsAllowProvenance?.channelRequester;
+  if (profileId !== GATEWAY_OWNER_PROFILE_ID || !requester) {
+    return profileId;
+  }
+  const { channel: channelId, accountId, senderId } = requester;
+  const sender = await prepareUserChannelIdentityAuthority({ channelId, accountId, senderId });
+  return sender?.linked.profileId ?? profileId;
+}
+
 function resolveCronSaver(
   client: GatewayRequestHandlerOptions["client"],
   authority: AdmittedRunOperatorAuthority | undefined,
@@ -409,13 +424,19 @@ export async function captureCronCreatorSession(
         throw new TypeError(operatorRefusalText("role-denies", "authorize this automation"));
       }
     }
+    const saver = resolveCronSaver(
+      client,
+      operatorAuthority,
+      caller.callerScope ?? creatorScope,
+      caller.currentJob,
+    );
+    if (saver) {
+      saver.profileId =
+        (await resolveLinkedCronPerson(saver.profileId, caller.callerScope ?? creatorScope)) ??
+        saver.profileId;
+    }
     return {
-      saver: resolveCronSaver(
-        client,
-        operatorAuthority,
-        caller.callerScope ?? creatorScope,
-        caller.currentJob,
-      ),
+      saver,
       admin: operatorAuthority?.grant.owner === true,
       operatorAuthority,
       release: captured?.release,

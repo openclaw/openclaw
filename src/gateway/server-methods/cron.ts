@@ -79,6 +79,7 @@ import {
   assertNotCronGuest,
   assertValidCronUpdatePatch,
   captureCronCreatorSession,
+  resolveLinkedCronPerson,
   normalizeCronUpdateRequest,
   prepareCronModelSelectionGuard,
 } from "./cron-input-validation.js";
@@ -241,11 +242,13 @@ export const cronHandlers: GatewayRequestHandlers = {
       );
       return;
     }
-    const editor =
+    const editor = await resolveLinkedCronPerson(
       callerScope?.personalProfileId ??
-      client?.internal?.operatorRunAuthority?.profileId ??
-      client?.authenticatedUserProfile?.profileId ??
-      (callerScope && requesterCreatorProfileId(getGatewayToolCallerIdentity()?.requesterOrigin));
+        client?.internal?.operatorRunAuthority?.profileId ??
+        client?.authenticatedUserProfile?.profileId ??
+        (callerScope && requesterCreatorProfileId(getGatewayToolCallerIdentity()?.requesterOrigin)),
+      callerScope,
+    );
     const ownerChange =
       patch.ownerProfileId !== undefined && patch.ownerProfileId !== currentJob.ownerProfileId;
     const othersJob =
