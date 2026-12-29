@@ -670,6 +670,7 @@ export function resolveFinalDoctorHealthContributions(params: {
           const prefix = labelAgent ? `Agent "${agentId}": ` : "";
           for await (const suggestion of collectWorkspaceSuggestionNotes(workspaceDir, {
             cfg: ctx.cfg,
+            env: ctx.env,
             agentId,
           })) {
             note(`${prefix}${suggestion}`, "Workspace");

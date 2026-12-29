@@ -413,10 +413,11 @@ describe("root memory repair", () => {
     await fs.writeFile(path.join(dir, "index.js"), "module.exports = { register() {} };\n");
   };
 
-  const suggestsMemorySystem = async (cfg: OpenClawConfig) => {
+  const suggestsMemorySystem = async (cfg: OpenClawConfig, env?: NodeJS.ProcessEnv) => {
     const notes: string[] = [];
     for await (const suggestion of collectWorkspaceSuggestionNotes(tmpDir, {
       cfg,
+      env,
       agentId: "helper",
     })) {
       notes.push(suggestion);
@@ -449,6 +450,29 @@ describe("root memory repair", () => {
     } as OpenClawConfig;
     expect(await suggestsMemorySystem(cfg)).toBe(expected);
   });
+
+  it.each(["inspected", "process"] as const)(
+    "uses the inspected profile when only the %s profile has the memory plugin",
+    async (installedIn) => {
+      const inspectedDir = path.join(tmpDir, "inspected");
+      const processDir = path.join(tmpDir, "process");
+      const pluginStateDir = installedIn === "inspected" ? inspectedDir : processDir;
+      await writeMemoryPlugin(path.join(pluginStateDir, "extensions", "basic-memory"));
+      vi.stubEnv("OPENCLAW_STATE_DIR", processDir);
+      try {
+        const cfg: OpenClawConfig = {
+          plugins: {
+            slots: { memory: "Basic-Memory" },
+            entries: { "basic-memory": { enabled: true } },
+          },
+        };
+        const env = { ...process.env, OPENCLAW_STATE_DIR: inspectedDir };
+        expect(await suggestsMemorySystem(cfg, env)).toBe(installedIn === "process");
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 
   it("keeps the suggestion for an agent that cannot see another agent's workspace plugin", async () => {
     const otherWorkspace = path.join(tmpDir, "other");

@@ -604,6 +604,7 @@ const workspaceSuggestionsCheck: CoreHealthCheck = {
         const notes: string[] = [];
         for await (const text of collectWorkspaceSuggestionNotes(workspaceDir, {
           cfg: ctx.cfg,
+          env: ctx.env,
           agentId,
         })) {
           notes.push(text);

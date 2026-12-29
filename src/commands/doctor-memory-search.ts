@@ -5,7 +5,7 @@ import {
 } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { note } from "../../packages/terminal-core/src/note.js";
-import { resolveAgentWorkspaceDir, tryResolveDefaultAgentId } from "../agents/agent-scope.js";
+import { tryResolveDefaultAgentId } from "../agents/agent-scope.js";
 import {
   hasAnyAuthProfileStoreSource,
   hasAuthProfileStoreSourceForProvider,
@@ -125,7 +125,12 @@ function hasActiveAlternateMemoryPluginSlot(cfg: OpenClawConfig): boolean {
   return entry.enabled === true || entry.config !== undefined;
 }
 
-export function usesWorkspaceMemorySystem(cfg: OpenClawConfig, agentId: string): boolean {
+export function usesWorkspaceMemorySystem(
+  cfg: OpenClawConfig,
+  agentId: string,
+  workspaceDir: string,
+  env?: NodeJS.ProcessEnv,
+): boolean {
   const plugins = normalizePluginsConfig(cfg.plugins);
   const memorySlot = plugins.slots.memory;
   if (memorySlot === null || !isMemorySearchEnabled(cfg, agentId)) {
@@ -136,7 +141,8 @@ export function usesWorkspaceMemorySystem(cfg: OpenClawConfig, agentId: string):
   }
   const plugin = loadPluginManifestRegistryForPluginRegistry({
     config: cfg,
-    workspaceDir: resolveAgentWorkspaceDir(cfg, agentId),
+    workspaceDir,
+    env,
     includeDisabled: true,
   }).plugins.find((entry) => entry.id === memorySlot);
   if (!plugin || !hasKind(plugin.kind, "memory")) {
