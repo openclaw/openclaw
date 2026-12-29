@@ -4677,7 +4677,7 @@ SH
     ],
     [
       "success",
-      "npm finished without a usable pnpm; rerun the installer, and if it still fails, share the installer output at https://community.openclaw.ai/",
+      "npm finished without a usable pnpm; rerun the installer, and if it still fails, share the pnpm version and a short description of the failure at https://community.openclaw.ai/",
     ],
   ])("prints the pnpm provisioning remedy when npm install returns %s", (outcome, remedy) => {
     const tmp = tempDirs.make("openclaw-pnpm-remedy-");

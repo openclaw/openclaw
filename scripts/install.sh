@@ -2752,7 +2752,7 @@ ensure_pnpm() {
     set_pnpm_cmd "$pnpm_dir/npm/bin/pnpm"
     if [[ ! -x "${PNPM_CMD[0]}" ]] || ! selected_version="$(run_pnpm -C "$repo_dir" --version 2>/dev/null)" || [[ "$selected_version" != "$version" ]]; then
         ui_error "Could not provision pnpm ${version} for ${repo_dir}"
-        echo "npm finished without a usable pnpm; rerun the installer, and if it still fails, share the installer output at https://community.openclaw.ai/"
+        echo "npm finished without a usable pnpm; rerun the installer, and if it still fails, share the pnpm version and a short description of the failure at https://community.openclaw.ai/"
         return 1
     fi
     ui_success "pnpm ready ($(pnpm_cmd_pretty))"
