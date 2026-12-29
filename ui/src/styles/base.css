@@ -1131,10 +1131,18 @@ textarea,
   .text-shimmer > .shimmer-light {
     position: absolute;
     inset: 0;
-    display: block;
     overflow: hidden;
-    text-overflow: inherit;
     -webkit-text-fill-color: var(--text);
+
+    &,
+    > span,
+    > span > span {
+      display: inherit;
+      gap: inherit;
+      text-overflow: inherit;
+      -webkit-box-orient: inherit;
+      -webkit-line-clamp: inherit;
+    }
 
     > span,
     > span > span {
@@ -1142,7 +1150,6 @@ textarea,
       left: -230%;
       width: 260%;
       height: 100%;
-      text-overflow: inherit;
       animation: text-shimmer var(--text-shimmer-duration) ease-in-out infinite;
     }
 

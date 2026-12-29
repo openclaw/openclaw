@@ -189,10 +189,10 @@ export function ChatDetailsSubagents(props: ChatDetailsSubagentsProps) {
                       <span class="chat-details-subagents__count-label">
                         {countLabel(entry().status)}
                       </span>
-                      <ShimmerLight
-                        active={entry().status === "running"}
-                        text={`${entry().count} ${countLabel(entry().status)}`}
-                      />
+                      <ShimmerLight active={entry().status === "running"}>
+                        <span data-text={`${entry().count} `} />
+                        <span data-text={countLabel(entry().status)} />
+                      </ShimmerLight>
                     </span>
                   )}
                 </For>

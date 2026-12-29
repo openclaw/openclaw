@@ -170,10 +170,10 @@ function ToolRowContent(props: {
             {resolveToolOperationLabel(props.card, props.outcome)}
           </span>{" "}
           <span class="chat-tool-row__subagent-name">{props.addressed?.name}</span>
-          <ShimmerLight
-            active={props.running}
-            text={`${resolveToolOperationLabel(props.card, props.outcome)} ${props.addressed?.name}`}
-          />
+          <ShimmerLight active={props.running}>
+            <span data-text={`${resolveToolOperationLabel(props.card, props.outcome)} `} />
+            <span class="chat-tool-row__subagent-name" data-text={props.addressed?.name} />
+          </ShimmerLight>
         </span>
       </Match>
       <Match when={props.view.kind === "command" && props.view.command}>

@@ -1394,20 +1394,16 @@ openclaw-activity-page {
 }
 
 .activity-feed .activity-feed__recap-text {
+  display: -webkit-box;
   max-width: 680px;
   overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   text-wrap: pretty;
-
-  &,
-  [data-text] {
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: var(--recap-lines, 2);
-  }
 }
 
-.activity-feed__session-row:has(.session-row__spinner) {
-  --recap-lines: 1;
+.activity-feed__session-row:has(.session-row__spinner) .activity-feed__recap-text {
+  -webkit-line-clamp: 1;
 }
 
 .activity-feed .activity-feed__note {

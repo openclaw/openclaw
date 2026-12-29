@@ -31,37 +31,31 @@ function typingSentence(names: readonly string[]) {
     names.length === 1 ? "chat.sessionSuggestions.typing" : "chat.sessionSuggestions.typingMany";
   const marker = "\u0001";
   const template = t(key, { name: marker, names: marker });
-  const sentence = (light: boolean) => {
-    const text = (value: string) => (light ? <span data-text={value} /> : value);
+  const content = () => {
     let nameIndex = 0;
     const nameParts = listParts.map((part) =>
       part.type === "element" && nameIndex++ < visibleNames.length ? (
-        <bdi
-          class="agent-chat__typing-name"
-          title={light ? undefined : part.value}
-          data-text={light ? part.value : undefined}
-        >
-          {light ? undefined : part.value}
+        <bdi class="agent-chat__typing-name" title={part.value}>
+          {part.value}
         </bdi>
       ) : (
-        text(part.value)
+        part.value
       ),
     );
     return template.split(marker).map((part, index) =>
       index ? (
         <>
           {nameParts}
-          {text(part)}
+          {part}
         </>
       ) : (
-        text(part)
+        part
       ),
     );
   };
   return {
     text: t(key, { name: listFormatter.format(items), names: listFormatter.format(items) }),
-    content: sentence(false),
-    light: sentence(true),
+    content,
   };
 }
 
@@ -168,8 +162,7 @@ export function ChatTypingIndicator(props: {
     props.overflow?.several
       ? {
           text: t("chat.sessionSuggestions.typingSeveral"),
-          content: t("chat.sessionSuggestions.typingSeveral"),
-          light: <span data-text={t("chat.sessionSuggestions.typingSeveral")} />,
+          content: () => t("chat.sessionSuggestions.typingSeveral"),
         }
       : peers().length
         ? typingSentence(peers().map((actor) => actor.label))
@@ -239,8 +232,8 @@ export function ChatTypingIndicator(props: {
                     data-typing=""
                     style="display:inline-block"
                   >
-                    {groupLabel()?.content}
-                    <ShimmerLight active>{groupLabel()?.light}</ShimmerLight>
+                    {groupLabel()?.content()}
+                    <ShimmerLight active>{groupLabel()?.content()}</ShimmerLight>
                   </span>
                 </span>
               </div>

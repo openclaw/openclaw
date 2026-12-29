@@ -331,11 +331,13 @@ fixture.describe("Control UI shimmer", () => {
       expect(overflow).toEqual([0, 0, 0, 0, 0]);
     });
   });
-  it.each(["ltr", "rtl"])("truncates the light exactly where its %s label does", async (dir) => {
+  it.each(["ltr", "rtl"])("draws the light exactly over its %s label", async (dir) => {
     await withBrowserPage(fixture.page({ reducedMotion: "no-preference" }), async (page) => {
       const text = "Reviewing every release note and checking each screenshot against main";
       const label = (style: string) =>
         `<div class="text-shimmer" style="overflow:hidden;white-space:nowrap;text-overflow:${style}">${text}${light(text)}</div>`;
+      const pieces = `<span>2</span> <bdi style="display:inline-block;max-width:70px;overflow:hidden;text-overflow:ellipsis">مراجعة كل ملاحظات الإصدار</bdi>`;
+      const split = `<div class="text-shimmer" style="display:inline-flex;gap:9px;white-space:nowrap">${pieces}<span class="shimmer-light" inert><span><span>${pieces}</span></span></span></div>`;
       const recap = (spinner: string) =>
         `<div class="activity-feed__session-row">${spinner}<p class="activity-feed__recap-text text-shimmer">${text}${light(text)}</p></div>`;
       await page.setContent(
@@ -345,7 +347,7 @@ fixture.describe("Control UI shimmer", () => {
           .shimmer-light * { animation: none !important; mask: none !important; }
           .lit > .text-shimmer, .lit .activity-feed__recap-text { -webkit-text-fill-color: transparent; }
           .plain .shimmer-light { display: none; }`,
-          `<div id="labels" dir="${dir}" class="activity-feed plain">${label("clip")}${label("ellipsis")}${recap("")}${recap('<i class="session-row__spinner"></i>')}</div>`,
+          `<div id="labels" dir="${dir}" class="activity-feed plain">${label("clip")}${label("ellipsis")}${split}${recap("")}${recap('<i class="session-row__spinner"></i>')}</div>`,
         ),
       );
       const labels = page.locator("#labels");
