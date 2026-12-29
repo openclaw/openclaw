@@ -185,13 +185,16 @@ it.skipIf(!isLiveTestEnabled() || !model || process.platform === "win32")(
         expect(instance.child?.pid).not.toBe(oldPid);
         console.log("Replacement Gateway started without another import request");
         observer = await connect();
-        let completed: string[] = [];
+        let completed: string[] | undefined;
+        let row: Awaited<ReturnType<typeof findSession>>;
         await vi
           .waitFor(
             async () => {
+              completed = undefined;
               completed = completedFiles();
               expect(completed).toEqual(expected);
-              expect(await findSession()).toMatchObject({
+              row = await findSession();
+              expect(row).toMatchObject({
                 key: session.key,
                 status: "done",
                 hasActiveRun: false,
@@ -199,11 +202,10 @@ it.skipIf(!isLiveTestEnabled() || !model || process.platform === "win32")(
             },
             { timeout: 180_000, interval: 750 },
           )
-          .catch(async (error: unknown) => {
-            const row = await findSession().catch(() => undefined);
+          .catch((error: unknown) => {
             console.error(
-              `Memory import completed ${completed.length}/${expected.length} files: ` +
-                `expected=${JSON.stringify(expected)} completed=${JSON.stringify(completed)} ` +
+              `Memory import completed ${completed?.length ?? "unknown"}/${expected.length} files: ` +
+                `expected=${JSON.stringify(expected)} completed=${JSON.stringify(completed ?? "unavailable")} ` +
                 `hasActiveRun=${row?.hasActiveRun ?? "unknown"} status=${row?.status ?? "unknown"}`,
             );
             throw error;
