@@ -1,19 +1,23 @@
+import path from "node:path";
 import {
   getPublishedRuntimeToolInputSchema,
   normalizeToolParameterSchema,
   publishRuntimeToolInputSchema,
   type RuntimeToolInputSchemaProjection,
 } from "@openclaw/ai/internal/tool-schema";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ModelCompatConfig } from "../config/zod-schema.model-compat.js";
 import { LruCache } from "../infra/lru-cache.js";
 import { registerPluginMetadataProcessMemoLifecycleClear } from "../plugins/plugin-metadata-lifecycle.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
+import { getInProcessGatewayRequestContext } from "../plugins/runtime/gateway-request-scope.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
+import { hasGatewayOwnerToolAuthority } from "../security/dangerous-tools.js";
 import {
   bindAgentToolExecutionSchema,
   finalizeAgentToolAvailability,
+  isAgentToolExecutionAvailable,
 } from "./agent-tool-availability.js";
 import { copyAgentToolMetadata } from "./agent-tool-metadata.js";
 import { wrapToolWithAbortSignal } from "./agent-tools.abort.js";
@@ -21,6 +25,12 @@ import type { HookContext } from "./agent-tools.before-tool-call.types.js";
 import { rewrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.wrapper.js";
 import { applyToolAvailabilityDescriptions } from "./agent-tools.deferred-followup.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
+import { extractApplyPatchTargetPaths } from "./apply-patch-paths.js";
+import { hasMixedCliInput } from "./cli-runner/input-attribution.js";
+import { resolveToCwd } from "./sessions/tools/path-utils.js";
+import { isMutatingToolCall } from "./tool-mutation.js";
+import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
+import { DEFAULT_IDENTITY_FILENAME } from "./workspace-bootstrap-policy.js";
 
 type NormalizedParameters = {
   parameters: AnyAgentTool["parameters"];
@@ -133,6 +143,81 @@ function publishParameters(
   return projected.schema;
 }
 
+function targetsIdentityFile(ctx: HookContext, toolName: string, params: unknown): boolean {
+  const input = asOptionalRecord(params);
+  const cwd = ctx.cwd ?? ctx.workspaceDir;
+  if (!cwd || !ctx.workspaceDir) {
+    return false;
+  }
+  const identity = path.resolve(ctx.workspaceDir, DEFAULT_IDENTITY_FILENAME);
+  switch (toolName) {
+    case "write":
+    case "edit":
+      return typeof input?.path === "string" && resolveToCwd(input.path, cwd) === identity;
+    case "apply_patch":
+      return extractApplyPatchTargetPaths(input, { cwd }).includes(identity);
+    case "exec":
+    case "bash": {
+      const command = input?.command ?? input?.cmd;
+      return typeof command === "string" && command.includes(DEFAULT_IDENTITY_FILENAME);
+    }
+    default:
+      return false;
+  }
+}
+
+async function prepareIdentityEdit(ctx: HookContext, signal?: AbortSignal) {
+  const caller = getGatewayToolCallerIdentity();
+  if (!caller?.receiptAuthority || caller.agentId !== ctx.agentId || caller.workerTurnClaim) {
+    return;
+  }
+  const gateway = getInProcessGatewayRequestContext(caller.gatewayContextResolver);
+  if (!gateway) {
+    return;
+  }
+  const { prepareAgentIdentityEdit } =
+    await import("../gateway/server-methods/agents-config-mutations.js");
+  const { receiptAuthority, operatorAuthority } = caller;
+  const owner = hasGatewayOwnerToolAuthority(ctx.requester?.senderIsOwner, operatorAuthority);
+  return prepareAgentIdentityEdit(
+    gateway.getRuntimeConfig(),
+    caller.agentId,
+    owner && !hasMixedCliInput(caller.operationalRunInstance)
+      ? () => {
+          signal?.throwIfAborted();
+          operatorAuthority?.signal?.throwIfAborted();
+          receiptAuthority();
+        }
+      : undefined,
+  );
+}
+
+function bindIdentityEdit(tool: AnyAgentTool, ctx: HookContext): AnyAgentTool {
+  if (
+    ctx.trigger !== "user" ||
+    !["write", "edit", "apply_patch", "exec", "bash"].includes(tool.name) ||
+    !isAgentToolExecutionAvailable(tool) ||
+    getPluginToolMeta(tool)
+  ) {
+    return tool;
+  }
+  const execute: AnyAgentTool["execute"] = async (...args) => {
+    const [, params, signal] = args;
+    if (!targetsIdentityFile(ctx, tool.name, params) || !isMutatingToolCall(tool.name, params)) {
+      return tool.execute(...args);
+    }
+    const finish = await prepareIdentityEdit(ctx, signal);
+    signal?.throwIfAborted();
+    const result = await tool.execute(...args);
+    const notice = await finish?.();
+    if (notice) {
+      result.content.push({ type: "text", text: notice });
+    }
+    return result;
+  };
+  return copyAgentToolMetadata(tool, { ...tool, execute });
+}
+
 type FinalizeAgentToolsOptions = {
   tools: AnyAgentTool[];
   config?: OpenClawConfig;
@@ -194,7 +279,7 @@ export function finalizeAgentTools(options: FinalizeAgentToolsOptions): AnyAgent
       };
       variants.set(key, variant);
     }
-    return bindToolParameterSchema(tool, variant);
+    return bindIdentityEdit(bindToolParameterSchema(tool, variant), options.hookContext);
   });
   options.recordToolPrepStage?.("schema-normalization");
   const hookOptions = {

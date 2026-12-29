@@ -1,10 +1,10 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, assert, beforeEach, expect, test, vi } from "vitest";
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
 import { closeGatewayTestWebSocket } from "../../test/helpers/gateway-websocket.js";
-import { wrapToolWithBeforeToolCallHook } from "../agents/agent-tools.before-tool-call.js";
+import { finalizeAgentTools } from "../agents/agent-tools.finalize.js";
 import { createHostWorkspaceEditTool } from "../agents/agent-tools.read.js";
 import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
@@ -95,12 +95,17 @@ test("fresh setup waits for the first chat and saves the chosen name from the wo
       ["agent:main:main", "Clawtrice", "Nova"],
     ] as const) {
       gatewayReplyMock.mockImplementationOnce(async (ctx, opts) => {
-        const edit = wrapToolWithBeforeToolCallHook(createHostWorkspaceEditTool(workspace), {
-          agentId: "main",
-          trigger: "user",
-          workspaceDir: workspace,
-          requester: { senderIsOwner: ctx.TurnGrant?.owner },
+        const [edit] = finalizeAgentTools({
+          tools: [createHostWorkspaceEditTool(workspace)],
+          wrapBeforeToolCallHook: chat === sessionKey,
+          hookContext: {
+            agentId: "main",
+            trigger: "user",
+            workspaceDir: workspace,
+            requester: { senderIsOwner: ctx.TurnGrant?.owner },
+          },
         });
+        assert.isDefined(edit);
         await withGatewayToolCallerIdentity(
           {
             agentId: "main",
