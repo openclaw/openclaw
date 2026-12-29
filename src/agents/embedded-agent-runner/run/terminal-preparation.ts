@@ -354,6 +354,7 @@ export function prepareEmbeddedRunTerminal(input: {
             ),
             toolAudioAsVoice: attempt.toolAudioAsVoice,
             toolTrustedLocalMedia: attempt.toolTrustedLocalMedia,
+            toolCreatedMediaUrls: attempt.toolCreatedMediaUrls,
             sourceReplyDeliveryMode: runParams.sourceReplyDeliveryMode,
             finalAnswerOnly: runParams.finalAnswerOnly,
           },
