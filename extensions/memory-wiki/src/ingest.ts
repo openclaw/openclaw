@@ -178,6 +178,7 @@ export type IngestMemoryWikiSourcesResult = {
   indexUpdatedFiles: string[];
   failed?: { inputPath: string; error: unknown; saved?: boolean };
   staleIndexError?: unknown;
+  lockReleaseError?: unknown;
 };
 
 async function countSourceEntriesWithIndex(vaultPath: string): Promise<number> {
@@ -201,7 +202,7 @@ export async function ingestMemoryWikiSources(params: {
   const maxSourceEntries = params.maxSourceEntries ?? MEMORY_WIKI_WALK_MAX_ENTRIES;
   const results: WrittenMemoryWikiSource[] = [];
 
-  const writeUnderLease = async (): Promise<IngestMemoryWikiSourcesResult | undefined> => {
+  const writeItems = async (): Promise<IngestMemoryWikiSourcesResult | undefined> => {
     const leasedAt = Date.now();
     let failed: IngestMemoryWikiSourcesResult["failed"];
     let sourceEntries = await countSourceEntriesWithIndex(config.vault.path);
@@ -256,14 +257,19 @@ export async function ingestMemoryWikiSources(params: {
     }
   };
 
+  const finished: { batch?: IngestMemoryWikiSourcesResult } = {};
+  const writeUnderLease = async () => {
+    finished.batch = await writeItems();
+  };
+
   for (;;) {
     try {
-      const done = await withMemoryWikiVaultMutation(config.vault.path, writeUnderLease);
-      if (done) {
-        return done;
-      }
+      await withMemoryWikiVaultMutation(config.vault.path, writeUnderLease);
     } catch (error) {
       signal?.throwIfAborted();
+      if (finished.batch) {
+        return { ...finished.batch, lockReleaseError: error };
+      }
       const next = items[results.length];
       if (results.length === 0 || !next) {
         throw error;
@@ -274,6 +280,9 @@ export async function ingestMemoryWikiSources(params: {
         failed: { inputPath: next.inputPath, error },
         staleIndexError: error,
       };
+    }
+    if (finished.batch) {
+      return finished.batch;
     }
     await sleep(yieldMs, undefined, signal ? { signal } : {});
   }

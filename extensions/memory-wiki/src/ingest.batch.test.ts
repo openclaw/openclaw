@@ -26,6 +26,19 @@ afterEach(() => {
   process.exitCode = undefined;
 });
 
+function failLockRelease() {
+  const takeLease = mutationModule.withMemoryWikiVaultMutation;
+  vi.spyOn(mutationModule, "withMemoryWikiVaultMutation").mockImplementation(
+    async (vaultPath, mutation) => {
+      const value = await takeLease(vaultPath, mutation);
+      if (mutation.name === "writeUnderLease") {
+        throw new Error("unlock failed");
+      }
+      return value;
+    },
+  );
+}
+
 describe("ingestMemoryWikiSources", () => {
   const nowMs = Date.UTC(2026, 3, 5, 12, 0, 0);
 
@@ -172,6 +185,27 @@ describe("ingestMemoryWikiSources", () => {
     expect(batch.results.map((r) => r.pageId)).toEqual(["source.one"]);
     expect(batch.failed?.inputPath).toBe(items[1]?.inputPath);
     expect(batch.staleIndexError).toEqual(new Error("file lock timeout"));
+  });
+
+  it("keeps the report of a finished batch when the lock cannot be released", async () => {
+    const rootDir = await createTempDir("memory-wiki-ingest-batch-release-");
+    const [good, later] = (await writeInputs(rootDir, ["good", "later"])) as [string, string];
+    const missing = path.join(rootDir, "missing.txt");
+    const { config } = await createVault({ rootDir: path.join(rootDir, "vault") });
+    failLockRelease();
+
+    const batch = await ingestMemoryWikiSources({
+      config,
+      items: [{ inputPath: good }, { inputPath: missing }, { inputPath: later }],
+      nowMs,
+    });
+
+    expect(batch.results.map((r) => r.pageId)).toEqual(["source.good"]);
+    expect(batch.failed?.inputPath).toBe(missing);
+    expect(String(batch.failed?.error)).toContain("ENOENT");
+    expect(batch.indexUpdatedFiles.length).toBeGreaterThan(0);
+    expect(batch.staleIndexError).toBeUndefined();
+    expect(batch.lockReleaseError).toEqual(new Error("unlock failed"));
   });
 
   it("yields longer than a waiting writer's retry interval, well inside its patience", () => {
@@ -435,6 +469,15 @@ describe("wiki ingest --batch", () => {
     );
   });
 
+  it("reports the saved pages and exits non-zero when only the lock release fails", async () => {
+    const { config, list } = await setUp(["good", "also-good"]);
+    failLockRelease();
+
+    await expect(runWikiIngest(config, ["--batch", list])).rejects.toThrow(
+      /^Saved and indexed 2 of 2 listed sources, in list order\.\nThe vault lock could not be released: unlock failed$/,
+    );
+  });
+
   async function expectNoPage(config: ResolvedMemoryWikiConfig, name: string) {
     await expect(fs.access(path.join(config.vault.path, "sources", `${name}.md`))).rejects.toThrow(
       /ENOENT/,
@@ -487,7 +530,7 @@ describe("wiki ingest --batch", () => {
         await fs.writeFile(hostile, content);
       }
       const error = await runWikiIngest(config, ["--batch", hostile]).catch(
-        (cause: Error) => cause,
+        (cause: unknown) => cause,
       );
       expect((error as Error).message).toMatch(reason);
       expect((error as Error).message).not.toContain("\u001b");
@@ -518,7 +561,7 @@ describe("wiki ingest --batch", () => {
     const { config, list } = await setUp(["good"]);
     await fs.writeFile(list, path.join(path.dirname(list), "evil\u001b[31m\u202e.txt"), "utf8");
 
-    const error = await runWikiIngest(config, ["--batch", list]).catch((cause: Error) => cause);
+    const error = await runWikiIngest(config, ["--batch", list]).catch((cause: unknown) => cause);
 
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toContain("evil");
@@ -532,7 +575,7 @@ describe("wiki ingest --batch", () => {
       new Error("EACCES: permission denied, scandir 'sources/locked\u001b[31m\u202e'"),
     );
 
-    const error = await runWikiIngest(config, ["--batch", list]).catch((cause: Error) => cause);
+    const error = await runWikiIngest(config, ["--batch", list]).catch((cause: unknown) => cause);
 
     expect((error as Error).message).toContain("permission denied");
     expect((error as Error).message).not.toContain("\u001b");

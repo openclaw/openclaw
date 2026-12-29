@@ -4,6 +4,7 @@ import {
   type RootWalkEntry,
   type RootWalkOptions,
 } from "openclaw/plugin-sdk/root-walk";
+import { asNullableRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 const MEMORY_WIKI_WALK_MAX_DEPTH = 128;
 export const MEMORY_WIKI_WALK_MAX_ENTRIES = 20_000;
@@ -58,13 +59,12 @@ export async function countMemoryWikiDirectoryEntries(
       entries.push(entry);
     }
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
+    const code = asNullableRecord(error)?.code;
     if (code === "not-file" || code === "not-found") {
       return 0;
     }
-    if (code === "too-large") {
-      const limit = error as Error;
-      limit.message = `${relativeDir}/ is larger or deeper than \`wiki compile\` can walk (${limit.message}). Move entries out of it or flatten its folders, then retry.`;
+    if (code === "too-large" && error instanceof Error) {
+      error.message = `${relativeDir}/ is larger or deeper than \`wiki compile\` can walk (${error.message}). Move entries out of it or flatten its folders, then retry.`;
     }
     throw error;
   }

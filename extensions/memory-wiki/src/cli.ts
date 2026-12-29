@@ -424,7 +424,7 @@ async function readWikiIngestBatch(listPath: string) {
 }
 
 function describeIngestBatchFailure(
-  { results, failed, staleIndexError }: IngestMemoryWikiSourcesResult,
+  { results, failed, staleIndexError, lockReleaseError }: IngestMemoryWikiSourcesResult,
   total: number,
   compileCommand: string,
 ): string {
@@ -448,6 +448,9 @@ function describeIngestBatchFailure(
       `Saved ${saved} of ${total} listed sources, but the vault was not recompiled: ${reason(staleIndexError)}`,
       `The indexes are out of date. After fixing the error, run \`${compileCommand}\`.`,
     );
+  }
+  if (lockReleaseError !== undefined) {
+    lines.push(`The vault lock could not be released: ${reason(lockReleaseError)}`);
   }
   return lines.join("\n");
 }
@@ -678,7 +681,11 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
           results: batch.results,
           indexUpdatedFiles: batch.indexUpdatedFiles,
         };
-        if (!batch.failed && batch.staleIndexError === undefined) {
+        if (
+          !batch.failed &&
+          batch.staleIndexError === undefined &&
+          batch.lockReleaseError === undefined
+        ) {
           writeOutput(
             formatGatewayJsonOrText(
               report,

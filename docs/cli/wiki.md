@@ -84,7 +84,9 @@ to five minutes when the vault is busy.
 Each line of a `--batch` list is a path, optionally followed by a tab and a title. The
 path is used as written, and relative paths resolve against the current directory.
 Blank lines and lines starting with `#` are skipped. The list must be a regular UTF-8
-file.
+file. A page is named after its title, so two listed files that share one, such as
+`a/notes.md` and `b/notes.md` without titles, write the same page: give them
+different titles.
 
 ```bash
 openclaw wiki ingest --batch ./chapters.tsv

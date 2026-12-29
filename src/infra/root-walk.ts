@@ -18,5 +18,6 @@ export async function* walkRootDirectory(
   options: RootWalkOptions | RootWalkOptions<"include">,
 ): AsyncGenerator<RootWalkEntry<"include">> {
   const capability = await root(rootDir);
+  // SAFETY: walk() follows the runtime symlinkPolicy, so only "include" callers get symlink entries.
   yield* capability.walk(relativePath, options as RootWalkOptions<"include">);
 }
