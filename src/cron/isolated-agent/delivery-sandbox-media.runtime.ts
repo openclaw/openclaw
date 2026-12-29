@@ -1,11 +1,15 @@
 import { resolveSandboxRuntimeStatusAsync } from "../../agents/sandbox/runtime-status.js";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
-import { createReplyMediaPathNormalizer } from "../../auto-reply/reply/reply-media-paths.js";
+import {
+  applyPreparedReplyMedia,
+  createReplyMediaSourcePreparer,
+} from "../../auto-reply/reply/reply-media-paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   createOutboundPayloadPlanWithAdmittedReasoning,
   projectOutboundPayloadPlanForDelivery,
 } from "../../infra/outbound/payloads.js";
+import { resolveSendableOutboundReplyParts } from "../../infra/outbound/reply-payload-parts.js";
 
 export async function prepareSandboxAnnouncementMedia(params: {
   cfg: OpenClawConfig;
@@ -14,6 +18,7 @@ export async function prepareSandboxAnnouncementMedia(params: {
   workspaceDir: string;
   channel?: string;
   accountId?: string;
+  bestEffort: boolean;
   payloads: ReplyPayload[];
 }): Promise<ReplyPayload[]> {
   const status = await resolveSandboxRuntimeStatusAsync({
@@ -24,7 +29,7 @@ export async function prepareSandboxAnnouncementMedia(params: {
   if (!status.sandboxed) {
     return params.payloads;
   }
-  const normalizeMediaPaths = createReplyMediaPathNormalizer({
+  const prepare = createReplyMediaSourcePreparer({
     cfg: params.cfg,
     sessionKey: params.sessionKey,
     agentId: params.agentId,
@@ -36,7 +41,16 @@ export async function prepareSandboxAnnouncementMedia(params: {
   for (const payload of projectOutboundPayloadPlanForDelivery(
     createOutboundPayloadPlanWithAdmittedReasoning(params.payloads),
   )) {
-    prepared.push(await normalizeMediaPaths(payload));
+    const media = await prepare(resolveSendableOutboundReplyParts(payload).mediaUrls);
+    const failure = params.bestEffort
+      ? undefined
+      : media.find(({ outcome }) => "failure" in outcome)?.outcome;
+    if (failure && "failure" in failure) {
+      throw new Error(
+        `${failure.failure.label} could not be attached from the sandbox: ${failure.failure.code}`,
+      );
+    }
+    prepared.push(applyPreparedReplyMedia(payload, media));
   }
   return prepared;
 }

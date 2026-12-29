@@ -350,6 +350,7 @@ export async function dispatchCronDelivery(
           workspaceDir: params.workspaceDir,
           channel: params.resolvedDelivery.channel,
           accountId: params.resolvedDelivery.accountId,
+          bestEffort: params.deliveryBestEffort,
           payloads: deliveryPayloads,
         });
       }
