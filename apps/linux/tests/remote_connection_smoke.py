@@ -542,11 +542,12 @@ def drive(binary, source, credential, label, artifacts):
                             captured = None
                         if captured and captured["page"] != launch.page_number:
                             captured = None
-                    if captured is not None and result is not latest:
-                        captured["after_capture"] = latest
-                    observation = captured or latest
-                    if observation is not None:
-                        report["phases"].append(observation)
+                    if captured is not None:
+                        if result is not latest:
+                            captured["after_capture"] = latest
+                        report["phases"].append(captured)
+                    elif latest and not latest["passed"]:
+                        report["phases"].append(latest)
             if captured is None:
                 if latest and "page" not in latest:
                     raise SmokeFailure(latest["code"])
