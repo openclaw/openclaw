@@ -10,7 +10,7 @@ import type { UserTurnTranscriptRecorder } from "./user-turn-transcript.types.js
 
 type SteeredInputState = {
   recordings?: Set<UserTurnTranscriptRecorder>;
-  accepted?: Set<UserTurnTranscriptRecorder>;
+  accepted?: Map<UserTurnTranscriptRecorder, { withdrawn: boolean }>;
   sourceReplies: number;
   steers: number;
   steeredAtSourceReplies?: number;
@@ -75,40 +75,40 @@ export function recordAcceptedSteeredInput(
   operation: object,
   recorder: UserTurnTranscriptRecorder,
 ) {
-  const accepted = (readState(operation).accepted ??= new Set());
-  accepted.add(recorder);
+  const accepted = (readState(operation).accepted ??= new Map());
+  const attempt = { withdrawn: false };
+  accepted.set(recorder, attempt);
   return () => {
-    if (!recorder.getPersistedMessage?.()) {
+    if (!recorder.getPersistedMessage?.() && accepted.get(recorder) === attempt) {
+      attempt.withdrawn = true;
       accepted.delete(recorder);
     }
   };
 }
 
-export function captureAcceptedSteerOrigins(operation: object | undefined) {
+export function* acceptedSteerOrigins(operation: object | undefined) {
   const accepted = operation && steeredInputByOperation.get(operation)?.accepted;
-  const inputs = Array.from(accepted ?? []);
-  return function* () {
-    for (const recorder of inputs) {
-      if (!accepted?.has(recorder) || readWithdrawnUserTurnInputId(recorder)) {
-        continue;
-      }
-      const committed = recorder.getPersistedMessage?.();
-      if (committed) {
-        yield committed["__openclaw"]?.requesterOrigin;
-        continue;
-      }
-      try {
-        yield readUserTurnRequesterOrigin(recorder);
-      } catch {
-        yield undefined;
-      }
+  for (const [recorder, attempt] of accepted ?? []) {
+    if (readWithdrawnUserTurnInputId(recorder)) {
+      continue;
     }
-  };
+    const committed = recorder.getPersistedMessage?.();
+    try {
+      const origin = committed
+        ? committed["__openclaw"]?.requesterOrigin
+        : readUserTurnRequesterOrigin(recorder);
+      yield { origin, attempt };
+    } catch {
+      yield { origin: undefined, attempt };
+    }
+  }
 }
 
 export function readCommittedSteeredInputs(operation: object | undefined) {
   const accepted = operation && steeredInputByOperation.get(operation)?.accepted;
-  return Array.from(accepted ?? []).flatMap((recorder) => recorder.getPersistedMessage?.() ?? []);
+  return Array.from(accepted?.keys() ?? []).flatMap(
+    (recorder) => recorder.getPersistedMessage?.() ?? [],
+  );
 }
 
 export function isSteeredInputForRun(
