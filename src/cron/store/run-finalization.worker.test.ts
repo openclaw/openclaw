@@ -1,16 +1,24 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createDueIsolatedJob } from "../../../test/helpers/cron/service-regression-fixtures.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import * as bundledChannels from "../../channels/plugins/bundled.js";
 import { runWithSqliteWorkerStateContext as withWorkerState } from "../../infra/sqlite-worker-state-context.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { executeOpenClawStateWorker } from "../../state/openclaw-state-worker-store.js";
+import {
+  createOutboundTestPlugin,
+  createDirectOutboundTestAdapter,
+  createTestRegistry,
+} from "../../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { readCronRunHistoryPageForTests } from "../run-history.test-support.js";
+import { decideFailureAlertTargets } from "../service/failure-alerts.js";
 import { claimCronRecoveryReceipt } from "../service/run-recovery.test-support.js";
 import { loadCronStore, saveCronStore } from "../store.js";
 import { mutateCronExternalStateInWorker } from "./external-state.worker.js";
@@ -128,6 +136,92 @@ it("commits execution, delivery, and history once despite an owner edit and a du
     ).toMatchObject([{ runId: `cron:${job.id}:${now}:${receipt.receiptId}` }]);
   });
 });
+
+it.each([
+  { gateway: "bundled plugin", origin: "bundled", workerLooksUp: false },
+  { gateway: "installed plugin", origin: "global", workerLooksUp: true },
+  { gateway: "no decision", origin: undefined, workerLooksUp: true },
+] as const)(
+  "resolves the failure alert in the worker after the Gateway prepared it with $gateway",
+  async ({ origin, workerLooksUp }) => {
+    await withOpenClawTestState({ label: "cron-gateway-alert-match" }, async (fixture) => {
+      const startedAt = Date.now();
+      const storePath = fixture.statePath("cron", "jobs.json");
+      const job = createDueIsolatedJob({
+        id: "alert-match",
+        nowMs: startedAt,
+        nextRunAtMs: startedAt,
+      });
+      job.schedule = { kind: "every", everyMs: 60_000, anchorMs: startedAt };
+      job.delivery = { mode: "announce", channel: "whatsapp", to: "team" };
+      job.failureAlert = { after: 1, channel: "whatsapp", to: "owner" };
+      await saveCronStore(storePath, { version: 1, jobs: [job] });
+      const receipt = claimCronRecoveryReceipt(storePath, job, startedAt, "main");
+      setActivePluginRegistry(
+        createTestRegistry([
+          {
+            pluginId: "whatsapp",
+            source: "test",
+            ...(origin ? { origin } : {}),
+            plugin: createOutboundTestPlugin({
+              id: "whatsapp",
+              outbound: createDirectOutboundTestAdapter({ channel: "whatsapp" }),
+              messaging: { normalizeTarget: (raw) => raw.trim() },
+            }),
+          },
+        ]),
+      );
+      const failureAlertTargetMatches = origin
+        ? decideFailureAlertTargets({ defaultAgentId: "main" }, [job])
+        : undefined;
+      resetPluginRuntimeStateForTest();
+      const lookup = vi
+        .spyOn(bundledChannels, "getBundledChannelPlugin")
+        .mockReturnValue(undefined);
+      try {
+        const { outcome } = withWorkerState(
+          { environment: { OPENCLAW_STATE_DIR: fixture.stateDir } },
+          () =>
+            finalizeCronRunsInWorker(openOpenClawStateDatabase(), {
+              storeKey: cronStoreKey(storePath),
+              snapshot: {
+                nowMs: startedAt + 10,
+                defaultAgentId: "main",
+                failureAlertTargetMatches,
+                outcomes: [
+                  {
+                    job,
+                    jobId: job.id,
+                    runReceipt: receipt,
+                    startedAt,
+                    endedAt: startedAt + 10,
+                    status: "error",
+                    error: "synthetic failure",
+                    errorReason: undefined,
+                    completionStatus: "failed",
+                    deliveryState: {
+                      status: "not-delivered",
+                      failureNotification: { status: "not-requested" },
+                    },
+                  },
+                ],
+              },
+            }),
+        );
+        expect(outcome.notifications).toMatchObject([
+          { kind: "failure-alert", route: { channel: "whatsapp", to: "owner" } },
+        ]);
+        if (workerLooksUp) {
+          expect(lookup).toHaveBeenCalledWith("whatsapp");
+        } else {
+          expect(lookup).not.toHaveBeenCalled();
+        }
+      } finally {
+        lookup.mockRestore();
+      }
+    });
+  },
+);
 
 it.each([undefined, "timeout"] as const)(
   "persists the prepared failure reason %s without provider inference",

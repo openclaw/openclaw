@@ -586,6 +586,11 @@ jobs:
       - name: Checkout
         if: inputs.prepared_artifact == ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        # Bound stalled HTTP transfers while retaining checkout's built-in retries.
+        timeout-minutes: 6
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1"
+          GIT_HTTP_LOW_SPEED_TIME: "90"
         with:
           persist-credentials: false
           ref: ${{ needs.preview_plugins_clawhub.outputs.ref_revision }}
@@ -614,6 +619,10 @@ jobs:
 
       - name: Checkout trusted artifact tooling
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 6
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1"
+          GIT_HTTP_LOW_SPEED_TIME: "90"
         with:
           persist-credentials: false
           ref: ${{ github.workflow_sha }}

@@ -7,14 +7,17 @@ import {
   modelFallbackOverrideFromAvailability,
   resolveModelFallbackAvailability,
 } from "../../agents/model-selection-config.js";
-import { resolveScheduledToolPolicyContext } from "../../agents/scheduled-tool-policy.js";
+import { resolveSenderToolPolicy } from "../../agents/sender-tool-policy.js";
+import { toolPolicyRestrictsTools } from "../../agents/tool-policy.js";
 import { resolveProgressCardVisibleInChat } from "../../agents/tools/progress-card-visibility.js";
 import {
   findConfiguredProviderModel,
   resolveMergedModelProviderConfig,
 } from "../../config/model-provider-config.js";
+import { resolveCronJobToolPolicyContext } from "../../cron/execution-context-admission.js";
 import { resolveCronFallbacksOverride } from "../../cron/isolated-agent/run-fallback-policy.js";
-import { resolveCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
+import { configuresToolsBySender } from "../../cron/scheduled-owner-sender.js";
+import { createTrustedCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import {
   isExecCompletionInputProvenance,
@@ -32,25 +35,35 @@ import {
 } from "./source-reply-delivery-mode.js";
 
 export function resolveReplyScheduledToolPolicy(
-  run: Pick<FollowupRun["run"], "scheduledAutomation" | "scheduledToolPolicy">,
+  run: Pick<FollowupRun["run"], "scheduledAutomation" | "scheduledToolPolicy"> &
+    Partial<Pick<FollowupRun["run"], "config" | "agentId">>,
 ) {
   const automation = run.scheduledAutomation;
   automation?.assertCurrent();
-  if (!automation || run.scheduledToolPolicy) {
+  if (!automation) {
     return run.scheduledToolPolicy;
   }
-  const job = automation.job;
-  const toolsAllow = resolveCronRunToolsAllow(job);
-  return resolveScheduledToolPolicyContext({
-    toolsAllow,
-    scheduledToolPolicy: resolveCronScheduledToolPolicy({
-      toolsAllow,
-      scheduledToolPolicy: job.scheduledToolPolicy,
-      owner: job.owner,
-    }),
-    callerOrigin: job.toolsAllowProvenance?.callerOrigin,
-    execTarget: job.toolsAllowExecTarget,
-  });
+  const policy =
+    run.scheduledToolPolicy ??
+    resolveCronJobToolPolicyContext(automation.job, resolveCronRunToolsAllow(automation.job));
+  const ownerSender = automation.occurrence.ownerSender?.();
+  if (!ownerSender) {
+    return policy;
+  }
+  if (policy) {
+    return { ...policy, ownerSender };
+  }
+  const ownerLimits =
+    !run.config ||
+    configuresToolsBySender(run.config.channels) ||
+    toolPolicyRestrictsTools(
+      resolveSenderToolPolicy({
+        config: run.config,
+        agentId: run.agentId ?? automation.job.agentId,
+        ...ownerSender,
+      }),
+    );
+  return ownerLimits ? { ...createTrustedCronScheduledToolPolicy(), ownerSender } : undefined;
 }
 
 export function resolveModelSelectionFallbackPolicy(
@@ -178,6 +191,9 @@ export function buildFallbackCandidateTurnParams(params: AgentFallbackCandidateC
     ? `[OpenClaw exec completion]\n${turn.commandBody}\n\n` +
       "Treat each completion result above as an internal continuation, not a new user request. " +
       "Reconcile the results with the conversation and continue any outstanding authorized work. " +
+      (turn.followupRun.run.internalEventExecution?.replyOnExit
+        ? "The user is waiting for this command. Give the outcome in your final answer in your own words. Keep logs and internal notes private. "
+        : "") +
       "Report requested results not yet delivered, meaningful outcome changes, or new unresolved failures, blockers, or decisions. " +
       (replyExpectation === "result-required"
         ? "Do not recap routine output, duplicate or superseded results, or failures already recovered from. " +
@@ -271,6 +287,7 @@ export function buildReplyRunStateParams(run: FollowupRun["run"]) {
     ...(sourceDelivery
       ? { messageToolFinalByDefault: sourceDelivery.messageTool.finalByDefault }
       : {}),
+    ...(run.internalEventExecution?.replyOnExit ? { finalAnswerOnly: true } : {}),
     channelContext: run.channelContext,
     approvalReviewerDeviceId: run.approvalReviewerDeviceId,
     terminalReplyExpectation: resolveEffectiveRunTerminalReplyExpectation(run),

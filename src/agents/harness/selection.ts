@@ -856,6 +856,7 @@ function withoutPluginHarnessPrivateState(
     preparedSessionTarget: _preparedSessionTarget,
     bindWatchdogAttempt: _bindWatchdogAttempt,
     onMemoryFlushModelProgress: _onMemoryFlushModelProgress,
+    onReplyUsage: _onReplyUsage,
     onContextAccountingEvent: _onContextAccountingEvent,
     onCompactionRequestBudget: _onCompactionRequestBudget,
     contextEngineLogicalTurnLease: _contextEngineLogicalTurnLease,
@@ -912,6 +913,7 @@ async function withoutInternalHarnessAuthority(
   setToolPolicyScope: (
     scope: "conversation" | "turn" | undefined,
     sessionEventSteerEligible?: boolean,
+    childToolPolicyScope?: "conversation" | "restricted-conversation",
   ) => void;
   runWithHostScope: <T>(run: () => Promise<T>) => Promise<T>;
 }> {

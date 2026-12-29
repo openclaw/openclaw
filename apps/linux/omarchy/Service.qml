@@ -16,7 +16,7 @@ Item {
   property string refreshId: ""
   property bool stopping: false
   readonly property bool refreshing: refreshId !== ""
-  readonly property string bridgePath: Qt.resolvedUrl("bridge.py").toString().replace(/^file:\/\//, "")
+  readonly property string bridgePath: decodeURIComponent(Qt.resolvedUrl("openclaw-panel").toString()).replace(/^file:\/\//, "")
   signal result(var response)
 
   // One service spans every monitor. Yielding an icon keeps its registration so
@@ -97,7 +97,7 @@ Item {
   }
   Process {
     id: worker
-    command: ["python3", "-u", root.bridgePath, "--serve"]
+    command: [root.bridgePath]
     stdinEnabled: true
     stdout: SplitParser {
       onRead: function(line) {

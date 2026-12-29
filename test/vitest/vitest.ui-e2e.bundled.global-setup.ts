@@ -33,7 +33,7 @@ export default async function setup(project: TestProject) {
   const tempDirs = createTempDirTracker();
   const buildRoot = prebuilt?.root ?? tempDirs.make("openclaw-ui-e2e-");
   const startServer = prebuilt
-    ? startBuiltControlUiE2eServer(buildRoot)
+    ? startBuiltControlUiE2eServer(buildRoot, undefined, undefined, "identity")
     : startBundledControlUiE2eServer(buildRoot);
   const server = await startServer.catch(async (error: unknown) => {
     try {

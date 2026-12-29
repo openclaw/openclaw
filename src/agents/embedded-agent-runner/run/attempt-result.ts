@@ -69,6 +69,8 @@ export function createAttemptCarryover() {
 }
 
 export type EmbeddedRunAttemptWithReceiptEvidence = EmbeddedRunAttemptResult & {
+  toolVoiceMediaUrls?: readonly string[];
+  toolCreatedMediaUrls?: readonly string[];
   answerSegments?: EmbeddedAttemptSubscription["answerSegments"];
   lastAssistantMessageStartIndex?: number;
   keptAnswer?: CompletedAssistantAnswer;

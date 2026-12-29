@@ -979,6 +979,9 @@ public protocol OpenClawChatTransport: Sendable {
     /// Captures the current route for a durable outbox flush. Implementations
     /// backed by a mutable gateway must override this with route-checked calls.
     func acquireOutboxRouteLease() async -> OpenClawChatTransportRouteLeaseResult
+    /// Whether the current Gateway refuses a queued message whose last read entry left the chat.
+    /// Nil means the route is not available.
+    func gatewayChecksExpectedLeaf() async -> Bool?
     var outboxRequiresSessionRoutingContract: Bool { get }
 
     func abortRun(sessionKey: String, runId: String) async throws
@@ -1078,6 +1081,8 @@ public protocol OpenClawChatTransport: Sendable {
     func releaseActiveSessionSubscription() async
     func setActiveSessionKey(_ sessionKey: String) async throws
     func subscribeWithOpeningPage(sessionKey: String) async throws -> OpenClawChatOpeningPage?
+    func subscribeWithOpeningPage(sessionKey: String, cursor: String?) async throws -> OpenClawChatOpeningPage?
+    func subscriptionCanReturnHistory(sessionKey: String) async -> Bool
     func hasLiveConnection() async -> Bool?
     func resetSession(sessionKey: String) async throws
     func compactSession(sessionKey: String) async throws
@@ -1233,6 +1238,10 @@ extension OpenClawChatTransport {
         false
     }
 
+    public func gatewayChecksExpectedLeaf() async -> Bool? {
+        false
+    }
+
     public func acquireOutboxRouteLease() async -> OpenClawChatTransportRouteLeaseResult {
         .available(OpenClawChatTransportRouteLease(
             sendTargetedMessage: { sessionKey, target, message, thinking, idempotencyKey, attachments in
@@ -1351,6 +1360,19 @@ extension OpenClawChatTransport {
     public func subscribeWithOpeningPage(sessionKey: String) async throws -> OpenClawChatOpeningPage? {
         try await self.setActiveSessionKey(sessionKey)
         return nil
+    }
+
+    public func subscribeWithOpeningPage(
+        sessionKey: String,
+        cursor: String?) async throws -> OpenClawChatOpeningPage?
+    {
+        guard cursor != nil else { return try await self.subscribeWithOpeningPage(sessionKey: sessionKey) }
+        try await self.setActiveSessionKey(sessionKey)
+        return nil
+    }
+
+    public func subscriptionCanReturnHistory(sessionKey _: String) async -> Bool {
+        false
     }
 
     public func setActiveSessionKey(_: String) async throws {}

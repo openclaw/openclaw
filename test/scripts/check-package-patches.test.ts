@@ -1,8 +1,11 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import ciao from "@homebridge/ciao/package.json" with { type: "json" };
+import { subset } from "semver";
 import { afterEach, expect, it } from "vitest";
 import { parse } from "yaml";
+import packageJson from "../../package.json" with { type: "json" };
 import { collectPackagePatchViolations } from "../../scripts/check-package-patches.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createNestedGitEnv, writeJsonFile } from "../helpers/temp-repo.js";
@@ -36,7 +39,7 @@ function makeRepo() {
 
 it("allows approved pnpm patches together", () => {
   const approvedPatches = [
-    ["@homebridge/ciao@1.3.12", "patches/@homebridge__ciao@1.3.12.patch"],
+    ["@homebridge/ciao@1.4.0", "patches/@homebridge__ciao@1.4.0.patch"],
     ["proper-lockfile@4.1.2", "patches/proper-lockfile@4.1.2.patch"],
     ["@clawdbot/lobster@2026.10.1", "patches/@clawdbot__lobster@2026.10.1.patch"],
     ["@shinyoshiaki/binary-data@0.6.1", "patches/@shinyoshiaki__binary-data@0.6.1.patch"],
@@ -44,7 +47,7 @@ it("allows approved pnpm patches together", () => {
     ["baileys@7.0.1", "patches/baileys@7.0.1.patch"],
     ["vitest@5.1.2", "patches/vitest@5.1.2.patch"],
     ["tinyglobby@0.2.17", "patches/tinyglobby@0.2.17.patch"],
-    ["matrix-js-sdk@44.0.0", "patches/matrix-js-sdk@44.0.0.patch"],
+    ["matrix-js-sdk@45.4.0", "patches/matrix-js-sdk@45.4.0.patch"],
     ["ghostty-web@0.4.0", "patches/ghostty-web@0.4.0.patch"],
   ] as const;
   const dir = makeRepo();
@@ -70,7 +73,8 @@ it.each([
   ["baileys@7.0.0-rc14", "patches/baileys@7.0.0-rc14.patch"],
   ["matrix-js-sdk@42.4.1", "patches/matrix-js-sdk@42.4.1.patch"],
   ["matrix-js-sdk@43.0.0", "patches/matrix-js-sdk@43.0.0.patch"],
-  ["matrix-js-sdk@44.0.0", "patches/matrix-js-sdk@44.0.0-other.patch"],
+  ["matrix-js-sdk@44.0.0", "patches/matrix-js-sdk@44.0.0.patch"],
+  ["matrix-js-sdk@45.4.0", "patches/matrix-js-sdk@45.4.0-other.patch"],
   ["tinyglobby@0.2.16", "patches/tinyglobby@0.2.16.patch"],
   ["tinyglobby@0.2.17", "patches/tinyglobby@0.2.17-other.patch"],
 ])("rejects unapproved workspace patch %s -> %s", (specifier, patchPath) => {
@@ -129,6 +133,11 @@ it.each([
   rmSync(path.join(dir, file));
 
   expect(collectPackagePatchViolations(dir)).toEqual([]);
+});
+
+it("keeps strict source installs compatible with OpenClaw's Node range", () => {
+  // pnpm checks Ciao before it applies the patch, even when both distributions bundle it.
+  expect(subset(packageJson.engines.node, ciao.engines.node)).toBe(true);
 });
 
 it("keeps Dependabot version updates off exactly the patched packages and their exact pins", () => {

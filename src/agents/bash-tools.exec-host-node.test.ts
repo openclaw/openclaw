@@ -8,6 +8,7 @@ import type { ExecAllowlistEntry } from "../infra/exec-approvals.types.js";
 import { executeNodeHostCommand } from "./bash-tools.exec-host-node.js";
 import type { ExecuteNodeHostCommandParams } from "./bash-tools.exec-host-node.types.js";
 import { captureProcessUnhandledRejections } from "./bash-tools.exec-runtime.test-support.js";
+import { SshMachineCredentialError, type ExecMachine } from "./ssh-machine-credentials.js";
 
 const pathWarning =
   "Warning: tools.exec.pathPrepend is ignored for host=node. Configure PATH on the node host/service instead.";
@@ -1032,6 +1033,62 @@ describe("executeNodeHostCommand", () => {
     expect(config).toHaveBeenCalled();
     expect(run).not.toHaveBeenCalled();
   });
+
+  it("says a rejected SSH sign-in did not run the command", async () => {
+    const ssh = await import("./bash-tools.exec-ssh.js");
+    using run = vi.spyOn(ssh, "runSshMachineCommand");
+    run.mockRejectedValue(new SshMachineCredentialError("Lab", "the machine rejected it."));
+    setHostPolicy("full", "off");
+    using config = vi.spyOn(await import("../config/runtime-snapshot.js"), "readRuntimeConfig");
+    config.mockReturnValue(sshConfig());
+    listNodesMock.mockResolvedValueOnce([lab]);
+    const result = await runNode({ requestedNode: lab.nodeId, sshNodes });
+    const text = JSON.stringify(result.content);
+    expect(text).toContain("denied before execution");
+    expect(text).toContain("the machine rejected it.");
+    expect(text).not.toContain("may have executed");
+  });
+
+  it.each(["rotated", "unavailable"])(
+    "uses current SSH credentials when a secret is %s during approval",
+    async (state) => {
+      const ssh = await import("./bash-tools.exec-ssh.js");
+      using run = vi
+        .spyOn(ssh, "runSshMachineCommand")
+        .mockResolvedValue({ success: true, exitCode: 0, stdout: "", stderr: "" });
+      const machine = (password: ExecMachine["settings"]["password"]) =>
+        sshConfig({ ssh: { Lab: { ...sshNodes.Lab, password } } });
+      using config = vi
+        .spyOn(await import("../config/runtime-snapshot.js"), "readRuntimeConfig")
+        .mockReturnValue(machine("old-placeholder"));
+      const decision = createDeferred<string | null>();
+      setHostPolicy("full", "always");
+      approvalDecisionMock.mockReturnValueOnce(decision.promise);
+      listNodesMock.mockResolvedValueOnce([lab]);
+      await runNode({
+        requestedNode: lab.nodeId,
+        sshNodes: {
+          Lab: { ...sshNodes.Lab, password: { source: "env", provider: "default", id: "LAB" } },
+        },
+        approvalFollowupMode: "agent",
+      });
+      config.mockReturnValue(
+        machine(
+          state === "rotated"
+            ? "new-placeholder"
+            : { source: "env", provider: "default", id: "LAB" },
+        ),
+      );
+      decision.resolve("allow-once");
+      await vi.waitFor(() => expect(followupMock).toHaveBeenCalled());
+      if (state === "rotated") {
+        expect(run.mock.calls[0]?.[0].machine.settings.password).toBe("new-placeholder");
+      } else {
+        expect(run).not.toHaveBeenCalled();
+        expect(followupMock.mock.calls[0]?.[1]).toContain("gateway.nodes.ssh.Lab.password");
+      }
+    },
+  );
 
   it.each([
     { success: false, timedOut: true },

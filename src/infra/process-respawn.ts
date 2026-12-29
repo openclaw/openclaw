@@ -3,6 +3,7 @@ import { accessSync, constants } from "node:fs";
 import path from "node:path";
 import { isSupported as isSystemdSupported } from "@openclaw/proc-safe/systemd";
 import { resolveOpenClawCliInvocation } from "../../cli-invocation.mjs";
+import { withoutGatewayRunReset } from "../cli/gateway-run-argv.js";
 import { scheduleDetachedLaunchdRestartHandoff } from "../daemon/launchd-restart-handoff.js";
 import { isNodeRuntime } from "../daemon/runtime-binary.js";
 import { mergeGatewayServiceEnv } from "../daemon/service-env-merge.js";
@@ -344,7 +345,10 @@ export function respawnGatewayProcessForUpdate(
     const env = opts.env ? { ...process.env, ...opts.env } : process.env;
     const [entryArg, ...entryArgs] = process.argv.slice(1);
     const entryPath = entryArg ? rewritePnpmVersionedOpenClawEntryPath(entryArg) : undefined;
-    const invocation = resolveOpenClawCliInvocation({ entryPath, args: entryArgs });
+    const invocation = resolveOpenClawCliInvocation({
+      entryPath,
+      args: withoutGatewayRunReset(entryArgs),
+    });
     assertGatewayRespawnOutsideMaintenance(env);
     if (decision.mode === "supervised" && decision.supervisor === "launcher") {
       return { mode: "supervised", exitCode: 0 };

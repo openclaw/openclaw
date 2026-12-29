@@ -86,9 +86,6 @@ function createSecretValueRedactor(values: readonly string[]): SecretValueRedact
   let compiledMatcher: { prefixes: RegExp; buckets: Map<string, string[]> } | undefined;
   let firstChars: Set<string> | undefined;
   return (text, mask) => {
-    if (!text || values.length === 0) {
-      return text;
-    }
     let couldMatch = false;
     firstChars ??= new Set(values.map((value) => value.charAt(0)));
     for (const firstChar of firstChars) {

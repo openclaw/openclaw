@@ -273,6 +273,7 @@ export default defineSingleProviderPluginEntry({
           defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
           fetchFn,
           provider: "together",
+          taskId: videoId,
           label: "Together generated video download",
           requestFailedMessage: "Together generated video download failed",
           maxBytes: resolveGeneratedMediaMaxBytes(req.cfg, "video"),

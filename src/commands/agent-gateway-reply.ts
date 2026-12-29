@@ -24,6 +24,7 @@ export type GatewayAgentResponse = {
   runId?: string;
   status?: string;
   summary?: string;
+  error?: string;
   reason?: string;
   pendingInputId?: string;
   result?: {
@@ -82,7 +83,7 @@ export async function printGatewayAgentReply(
   if (payloads.length === 0) {
     const acknowledgment = reply.result?.meta?.yieldAcknowledgment?.trim();
     if (reply.status !== "ok") {
-      runtime.log(reply.summary ? reply.summary : "No reply from agent.");
+      runtime.log(reply.error || reply.summary || "No reply from agent.");
     } else if (acknowledgment) {
       runtime.log(acknowledgment);
     }
