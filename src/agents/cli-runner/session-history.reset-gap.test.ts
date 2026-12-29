@@ -561,7 +561,6 @@ it("quotes the turns a resumed Claude session missed when its last reply is olde
   await manager.appendMessageAsync(assistant("openai", "gpt", "MISSED answer"));
   const admission = prepareSystemAgentRunAdmission({}, "edge", "main", "history-test");
   onTestFinished(() => admission.close());
-  // The long read stays after a compaction: the place where Claude last stood is before it.
   const context = await loadCliSessionPromptContext({
     ...target,
     admittedRunContext: await admission.admit("embedded"),

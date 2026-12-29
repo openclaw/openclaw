@@ -354,7 +354,6 @@ function loadCliMemoryEntries(sessionManager: SessionManager, hooks = false): Se
 
 async function loadCliSessionBranch(
   { sessionManager, sessionTarget, abortSignal }: CliSessionHistoryParams,
-  /** False when a resumed CLI session last stood before the newest reset. */
   resumesInResetWindow?: (branch: SessionEntry[]) => boolean,
 ): Promise<{ entries: SessionEntry[]; manager?: SessionManager }> {
   abortSignal?.throwIfAborted();
@@ -396,15 +395,12 @@ async function loadCliSessionBranch(
         SessionManager.openBoundedAsync(sessionTarget, options),
       );
     };
-    // A chat too long for the limits, whose newest boundary is a reset, is read without the
-    // messages before it. A compaction leaves them in: a resumed CLI session can stand before it.
     const manager = await open("reset");
     const branch = manager.getBranch();
     const boundary = branch.findLast(
       (entry) => entry.type === "reset" || entry.type === "compaction",
     );
     if (truncated && boundary?.type === "reset" && resumesInResetWindow?.(branch) === false) {
-      // The session outlived the reset, so its position is in the part left out: read as before.
       const full = await open();
       return { entries: full.getBranch(), manager: full };
     }
