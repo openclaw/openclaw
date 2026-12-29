@@ -8,9 +8,11 @@ import { resolveEnvApiKey } from "../agents/model-auth-env.js";
 import { isNonSecretApiKeyMarker } from "../agents/model-auth-markers.js";
 import { isAuthModeAllowedForModel } from "../agents/model-auth-policy.js";
 import {
+  assertInlineProviderApiKeyUsable,
   profileTypeToAuthMode,
   resolveProviderEntryApiKeyProfileReference,
   resolveUsableCustomProviderApiKey,
+  shouldPreferExplicitConfigApiKeyAuth,
 } from "../agents/model-auth-provider-config.js";
 import { resolveManagedSecretRefRuntimeProviderAuth } from "../agents/model-auth-runtime-config.js";
 import { resolveDirectProviderCredentialMode } from "../agents/model-auth-runtime-shared.js";
@@ -366,8 +368,39 @@ export function createProviderAuthAvailability(
       ...params,
       includePendingOAuthRefresh: true,
     });
-    if (!agentDir || profileIds.length === 0) {
+    if (!agentDir) {
       return undefined;
+    }
+    const providerParams = { cfg: params.cfg, provider: params.provider };
+    const reference = resolveProviderEntryApiKeyProfileReference({ ...providerParams, store });
+    if (reference.kind === "profile" || reference.kind === "profile-incompatible") {
+      if (reference.kind === "profile" && !acceptsCredential(reference.credential, params)) {
+        return undefined;
+      }
+      const { resolveProviderEntryApiKeyAuth } = await import("../agents/model-auth-provider.js");
+      return (
+        await resolveProviderEntryApiKeyAuth({
+          ...providerParams,
+          store,
+          agentDir,
+          capability: params.capability,
+        })
+      )?.apiKey;
+    }
+    if (shouldPreferExplicitConfigApiKeyAuth(params.cfg, params.provider)) {
+      if (!acceptsCredential({ type: "api_key", provider: params.provider }, params)) {
+        return undefined;
+      }
+      const { assertProviderAuthReady } =
+        await import("../agents/model-auth-provider-admission.js");
+      await assertProviderAuthReady({ ...providerParams, agentDir });
+      const configured =
+        resolveManagedSecretRefRuntimeProviderAuth(providerParams) ??
+        resolveUsableCustomProviderApiKey(providerParams);
+      if (configured?.apiKey) {
+        assertInlineProviderApiKeyUsable({ store, provider: params.provider });
+        return configured.apiKey;
+      }
     }
     for (const profileId of filterAuthProfileIds(store, profileIds, params)) {
       const resolved = await resolveApiKeyForProfile({

@@ -160,11 +160,13 @@ it("uses saved keys for voice listing and fallback speech while preserving expli
       let expectedKey = "synthetic-profile-key";
       const audio = Buffer.concat([Buffer.from("ID3"), Buffer.alloc(128)]);
       let synthesisRequests = 0;
+      const synthesisKeys: unknown[] = [];
       await withServer(
         (request, response) => {
           const authorized = request.headers["xi-api-key"] === expectedKey;
           if (request.method === "POST") {
             synthesisRequests++;
+            synthesisKeys.push(request.headers["xi-api-key"]);
             response.writeHead(authorized ? 200 : 401, { "content-type": "audio/mpeg" });
             response.end(authorized ? audio : "Unauthorized");
             return;
@@ -213,6 +215,51 @@ it("uses saved keys for voice listing and fallback speech while preserving expli
             ).rejects.toThrow("openai: not configured");
           }
           expect(synthesisRequests).toBe(2);
+          await state.writeAuthProfiles({
+            version: 1,
+            profiles: {
+              "elevenlabs:first": {
+                type: "api_key",
+                provider: "elevenlabs",
+                key: "synthetic-first-profile-key",
+              },
+              "elevenlabs:bound": {
+                type: "api_key",
+                provider: "elevenlabs",
+                key: "synthetic-bound-profile-key",
+              },
+            },
+          });
+          const bindingConfig: OpenClawConfig = {
+            auth: { order: { elevenlabs: ["elevenlabs:first", "elevenlabs:bound"] } },
+            models: {
+              providers: {
+                elevenlabs: { baseUrl, apiKey: "elevenlabs:bound", models: [] },
+              },
+            },
+            agents: {
+              defaults: { voiceModel: { fallbacks: ["elevenlabs/eleven_multilingual_v2"] } },
+            },
+            tts: { provider: "openai", providers: { elevenlabs: { baseUrl } } },
+          };
+          await state.writeConfig(bindingConfig);
+          setRuntimeConfigSnapshot(bindingConfig, bindingConfig);
+          await expect(
+            ttsRuntime.isTtsProviderConfiguredAsync(
+              ttsRuntime.resolveTtsConfig(bindingConfig),
+              "elevenlabs",
+              bindingConfig,
+            ),
+          ).resolves.toBe(false);
+          const previousExpectedKey = expectedKey;
+          expectedKey = "synthetic-bound-profile-key";
+          const boundResult = await runTtsConvert({
+            text: "Use my bound fallback account",
+            transport: "local",
+          }).catch((error: unknown) => error);
+          expect(synthesisKeys.at(-1)).toBe("synthetic-bound-profile-key");
+          expect(boundResult).toMatchObject({ provider: "elevenlabs" });
+          expectedKey = previousExpectedKey;
           await state.writeAuthProfiles({
             version: 1,
             profiles: {
