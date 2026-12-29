@@ -225,7 +225,6 @@ describe("Code Mode MCP namespace", () => {
     const refreshedMcp = prepare("Second plugin description", "id");
     expect(same.prompt).toBe(first.prompt);
     expect(same.tools).toBe(first.tools);
-    expect(differentPlugin.namespace.apiFiles).toEqual(first.namespace.apiFiles);
     expect(differentPlugin.namespace).toBe(first.namespace);
     expect(same.directNamespace).toBe(first.namespace);
     const header = (run: typeof first) =>
