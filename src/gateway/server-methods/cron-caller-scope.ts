@@ -564,11 +564,7 @@ export function cronJobMatchesDeclarationScope(params: {
         cronTrustedJobOwnedByCaller(params.job, params.callerScope, { requireAccount: true })
       );
     }
-    return (
-      (Boolean(params.callerScope.manageAll) ||
-        params.job.scheduledToolPolicy?.mode !== "trusted") &&
-      cronJobMatchesCallerScope(params)
-    );
+    return cronJobMatchesCallerScope(params);
   }
 
   if (

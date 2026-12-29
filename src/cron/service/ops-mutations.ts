@@ -209,13 +209,24 @@ export async function add(
     const normalizedInput = normalizedId ? { ...input, id: normalizedId } : input;
     const configuredChannels = await resolveConfiguredChannelsForValidation(state);
     source.assertCurrent();
+    const matchingJobIds = opts?.matchesExisting
+      ? (state.store?.jobs.filter(opts.matchesExisting).map((job) => job.id) ?? [])
+      : undefined;
+    if (declarationKey && opts?.checkDeclarationMatch && !opts.keepDeclarationFor) {
+      for (const job of state.store?.jobs ?? []) {
+        if (
+          job.declarationKey === declarationKey &&
+          (!matchingJobIds || matchingJobIds.includes(job.id))
+        ) {
+          opts.checkDeclarationMatch(job);
+        }
+      }
+    }
     const mutation: CronJobMutation = {
       kind: "add",
       createdAtMs: opts?.streamExecApproval?.createdAtMs,
       input: { ...normalizedInput, id: normalizedId ?? crypto.randomUUID() },
-      matchingJobIds: opts?.matchesExisting
-        ? (state.store?.jobs.filter(opts.matchesExisting).map((job) => job.id) ?? [])
-        : undefined,
+      matchingJobIds,
       options: {
         pluginCommand: opts?.pluginCommand,
         pluginCommandSourceDigest: opts?.pluginCommandSourceDigest,

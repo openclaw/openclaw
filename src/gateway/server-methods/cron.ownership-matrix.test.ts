@@ -627,7 +627,7 @@ describe("cron ownership access matrix", () => {
     }
     expect(violations).toEqual([]);
   }, 300_000);
-  it("converges declarations only onto caller-owned, non-trusted jobs", () => {
+  it("matches declarations only on caller-owned jobs", () => {
     const callerScope = readCronCallerScope(createCronCallerClient("ops", "default", S_A));
     const owner = { agentId: "ops", sessionKey: S_A, accountId: "default" };
     const input: CronJobCreate = {
@@ -649,7 +649,10 @@ describe("cron ownership access matrix", () => {
         scheduledToolPolicy: { version: 1, mode: "trusted" },
         payload: { kind: "agentTurn", message: "m", toolsAllow: ["read"] },
       });
-      expect(matches(trustedJob)).toBe(false);
+      expect(matches(trustedJob)).toBe(true);
+      expect(matches({ ...trustedJob, owner: { ...legacyOwner, sessionKey: "other" } })).toBe(
+        false,
+      );
     }
     const accountJob = createCronJob({
       agentId: "ops",

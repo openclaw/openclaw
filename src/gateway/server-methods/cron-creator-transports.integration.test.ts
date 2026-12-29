@@ -467,6 +467,36 @@ it("edits the requester’s personal automations from any conversation without b
   expect((await fixture.read()).filter((job) => job.declarationKey === "alice-page")).toEqual([
     alicePageDeclared,
   ]);
+  const aliceAdmin = createOperatorClient({ profileId: alice, scopes: ["operator.admin"] });
+  aliceAdmin.internal = { authenticatedOperator: true, authenticatedControlUi: true };
+  await dispatchGatewayRequestInProcess(
+    "cron.add",
+    {
+      name: "Alice Control UI declaration",
+      declarationKey: "alice-control-ui",
+      agentId: "main",
+      sessionKey: byAlice.sessionKey,
+      owner: { agentId: "main", sessionKey: byAlice.sessionKey },
+      schedule: { kind: "every", everyMs: 60_000 },
+      sessionTarget: `session:${byAlice.sessionKey}`,
+      payload: timedPayload,
+      delivery: { mode: "none" },
+    },
+    { client: aliceAdmin, context: fixture.context },
+  );
+  const controlUiJobs = async () =>
+    (await fixture.read()).filter((job) => job.declarationKey === "alice-control-ui");
+  const [controlUiJob] = await controlUiJobs();
+  expect(controlUiJob?.scheduledToolPolicy?.mode).toBe("trusted");
+  await expect(
+    turn(alice, byAlice, async (tools) => {
+      await addJob(tools, "Chat declaration", {
+        declarationKey: "alice-control-ui",
+        payload: { ...timedPayload, toolsAllow: [] },
+      });
+    }),
+  ).rejects.toThrow("This automation was set up in Control UI. Change it there.");
+  expect(await controlUiJobs()).toEqual([controlUiJob]);
   await dispatchGatewayRequestInProcess(
     "cron.update",
     { id: original.id, patch: { schedule: { kind: "every", everyMs: 180_000 } } },
@@ -978,6 +1008,31 @@ it.each(["operator.cron", "operator.write"])(
             ).rejects.toThrow(`Automation not found: ${foreign.id}.`);
             expect(await fixture.read()).toEqual(before);
           }
+          const alice = ensureProfileForEmail("declaration-alice@example.test").id;
+          const declared = { ...job, name: "Alice declared", declarationKey: "shared-declaration" };
+          const aliceJob = await cronService.add(
+            { ...declared, enabled: true, agentId: "main", owner: ownedJob.owner },
+            {
+              createdActor: { type: "human", source: "profile", id: alice },
+              scheduledToolPolicy: {
+                version: 1,
+                mode: "account",
+                ownerSessionKey: SESSION,
+                ownerAccountId: "default",
+              },
+            },
+          );
+          const beforeDeclaration = await fixture.read();
+          expect(beforeDeclaration.find((entry) => entry.id === aliceJob.id)?.ownerProfileId).toBe(
+            alice,
+          );
+          await expect(
+            request("cron.add", {
+              ...declared,
+              payload: { ...job.payload, message: "Replacement instructions" },
+            }),
+          ).rejects.toThrow("Only this automation’s owner or an administrator can change it.");
+          expect(await fixture.read()).toEqual(beforeDeclaration);
           invalidateGatewayDeviceRevocation(fixture.context, "scoped-creator-device", "operator");
           await request("cron.add", { ...job, name: "After device revocation" });
           expect((await fixture.read()).map((entry) => entry.name)).toContain(
