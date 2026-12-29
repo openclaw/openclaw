@@ -39,8 +39,12 @@ import { getPluginRuntimeGenerationRegistry } from "../plugins/runtime/generatio
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import { AsyncWorkScope, isAsyncWorkScopeActiveHere } from "../shared/async-work-scope.js";
 import { forceFullGc } from "../test-utils/retention.js";
+import {
+  createFailedOAuthRefreshFence,
+  createOAuthRefreshFence,
+} from "./auth-profiles/oauth-refresh-marker.js";
 import { prepareSharedAuthStoreOwnershipForNative } from "./auth-profiles/path-resolve.native.js";
-import type { RuntimeAuthProfileStore } from "./auth-profiles/types.js";
+import type { OAuthCredential, RuntimeAuthProfileStore } from "./auth-profiles/types.js";
 import { isProfileInCooldown } from "./auth-profiles/usage-state.js";
 import { createEnteredGate } from "./entered-gate.test-support.js";
 import { modelDefinition, providerConfig } from "./model-auth.fixtures.test-support.js";
@@ -910,6 +914,70 @@ describe("prepared model auth publication", () => {
     } finally {
       unregisterAuth();
       unregisterEvents();
+      snapshots.clearRuntimeAuthProfileStoreSnapshotCore(agentDir);
+    }
+  });
+
+  it("serves replies while an identified OAuth account renews its token", async ({ signal }) => {
+    const snapshots = await vi.importActual<typeof import("./auth-profiles/runtime-snapshots.js")>(
+      "./auth-profiles/runtime-snapshots.js",
+    );
+    const agentDir = fixture.agentInput("default").agentDir;
+    const oauth = (index: number, accountId = "account-1") => ({
+      type: "oauth" as const,
+      provider: "test",
+      accountId,
+      access: `synthetic-access-${index}`,
+      refresh: `synthetic-refresh-${index}`,
+      expires: Date.now() + 3_600_000 + index,
+    });
+    const publishStore = (credential: OAuthCredential) => {
+      const store: RuntimeAuthProfileStore = {
+        version: 1,
+        profiles: { "test:primary": credential },
+      };
+      mocks.preparedAuthStore = store;
+      snapshots.setRuntimeAuthProfileStoreSnapshot(store, agentDir);
+    };
+    prepareSharedAuthStoreOwnershipForNative(fixture.state.env);
+    publishStore(oauth(0));
+    const { input, snapshot: initial } = await publishOwner();
+    const unregisterAuth = snapshots.registerRuntimeAuthProfileStoreMutationListener((event) => {
+      mocks.mutationListener?.(event);
+    });
+    const build = createDeferred();
+    const profile = (snapshot: PreparedModelRuntimeSnapshot) =>
+      getPreparedModelRuntimeAuthStore(snapshot)?.profiles["test:primary"];
+    try {
+      const builds = mocks.ensureOpenClawModelsJson.mock.calls.length;
+      const fence = createOAuthRefreshFence({ profileId: "test:primary", credential: oauth(0) });
+      publishStore(fence);
+      expect(initial.isCurrent()).toBe(true);
+      expect(mocks.ensureOpenClawModelsJson).toHaveBeenCalledTimes(builds);
+
+      mocks.ensureOpenClawModelsJson.mockImplementationOnce(async () => {
+        await build.promise;
+        return {};
+      });
+      const renewed = oauth(1);
+      publishStore(renewed);
+      await expect(withinTest(loadDispatch(), signal)).resolves.toMatchObject({
+        agentId: "default",
+      });
+      expect(initial.isCurrent()).toBe(true);
+
+      build.resolve();
+      await vi.waitFor(async () => expect(profile(await prepare(input))).toEqual(renewed));
+      const replacement = await prepare(input);
+
+      publishStore(oauth(2, "account-2"));
+      expect(replacement.isCurrent()).toBe(false);
+      const relinked = await prepare(input);
+      publishStore(createFailedOAuthRefreshFence(fence));
+      expect(relinked.isCurrent()).toBe(false);
+    } finally {
+      build.resolve();
+      unregisterAuth();
       snapshots.clearRuntimeAuthProfileStoreSnapshotCore(agentDir);
     }
   });
