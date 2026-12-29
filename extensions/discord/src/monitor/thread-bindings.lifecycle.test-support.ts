@@ -165,22 +165,6 @@ export function installThreadBindingLifecycleTestHooks() {
       );
       return created.id.trim() || null;
     });
-    vi.spyOn(api, "maybeSendBindingMessage").mockImplementation(
-      async ({ record, text, cfg, preferWebhook }) => {
-        const { webhookId, webhookToken, accountId, threadId } = record;
-        if (preferWebhook !== false && webhookId && webhookToken) {
-          await hoisted.sendWebhookMessageDiscord(text, {
-            cfg,
-            webhookId,
-            webhookToken,
-            accountId,
-            threadId,
-          });
-          return;
-        }
-        await hoisted.sendMessageDiscord(`channel:${threadId}`, text, { cfg, accountId });
-      },
-    );
     vi.useRealTimers();
   });
 }

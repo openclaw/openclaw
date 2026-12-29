@@ -19,7 +19,7 @@ export type SandboxFsCommandPlan = {
   allowFailure?: boolean;
 };
 
-const SANDBOX_PINNED_MUTATION_PYTHON_CANDIDATES = [
+export const SANDBOX_PINNED_MUTATION_PYTHON_CANDIDATES = [
   "/usr/bin/python3",
   "/usr/local/bin/python3",
   "/opt/homebrew/bin/python3",
