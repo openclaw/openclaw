@@ -47,14 +47,21 @@ describe.skipIf(navigator.userAgent.includes("jsdom"))("run animation sync", () 
     const mark = start("session-run-spinner");
     await expect.poll(() => animationOf(mark).playState).toBe("paused");
     const title = start("chat-activity-group__label chat-activity-group__label--live text-shimmer");
-    title.textContent = "Running checks";
-    await expect.poll(() => getComputedStyle(title).animationPlayState).toBe("running, paused");
+    title.innerHTML =
+      'Running checks<span class="shimmer-light"><span class="shimmer-light__text" data-text="Running checks"></span></span>';
+    const sweep = () =>
+      title
+        .getAnimations({ subtree: true })
+        .filter((mark) => mark instanceof CSSAnimation && mark.animationName === "text-shimmer")
+        .map((mark) => mark.playState);
+    await expect.poll(sweep).toEqual(["paused", "paused"]);
     await expect.poll(() => getComputedStyle(title).opacity).toBe("1");
     const queued = start("session-glyph__ring");
     await expect.poll(() => animationOf(queued).playState).toBe("paused");
     queued.classList.add("session-glyph__ring--queued");
     root.dataset.nativeWindowActive = "true";
     await expect.poll(() => animationOf(mark).playState).toBe("running");
+    await expect.poll(sweep).toEqual(["running", "running"]);
     const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
     document.dispatchEvent(new Event("visibilitychange"));
     await expect.poll(() => animationOf(mark).playState).toBe("paused");

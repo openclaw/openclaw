@@ -498,10 +498,9 @@ suite.define(() => {
     };
     const shimmering = () =>
       page.evaluate(() =>
-        document
-          .getAnimations()
-          .filter((animation) => (animation as CSSAnimation).animationName === "text-shimmer")
-          .map((animation) => ((animation.effect as KeyframeEffect).target as Element).textContent),
+        [...document.querySelectorAll(".text-shimmer")]
+          .filter((label) => label.getAnimations({ subtree: true }).length > 0)
+          .map((label) => label.textContent),
       );
 
     await progress("first", "Search sessions for release notes", "running");
@@ -565,18 +564,17 @@ suite.define(() => {
     const runningRow = page.locator(".chat-tool-row--running");
     await runningRow.waitFor();
     const wave = await runningRow.locator(".chat-tool-row__cmd").evaluate((node) => {
-      const style = getComputedStyle(node);
+      const text = node.querySelector<HTMLElement>(".shimmer-light__text")!;
       return {
-        animationName: style.animationName,
-        backgroundClip: style.getPropertyValue("-webkit-background-clip") || style.backgroundClip,
-        fill: style.webkitTextFillColor,
-        image: style.backgroundImage,
+        animations: node
+          .getAnimations({ subtree: true })
+          .map((animation) => (animation as CSSAnimation).animationName),
+        light: text.dataset.text,
+        text: node.textContent,
       };
     });
-    expect(wave.animationName).toBe("text-shimmer");
-    expect(wave.backgroundClip).toBe("text");
-    expect(wave.fill).toBe("rgba(0, 0, 0, 0)");
-    expect(wave.image).toContain("linear-gradient");
+    expect(wave.animations).toEqual(["text-shimmer", "text-shimmer"]);
+    expect(wave.light).toBe(wave.text);
     await captureToolActivityProof(page, "tool-row-running-text-wave");
 
     await emit(3, "tool", {
