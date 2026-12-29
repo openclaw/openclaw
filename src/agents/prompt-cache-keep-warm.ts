@@ -1822,7 +1822,12 @@ export async function takeCompactionSummary(params: {
   if (held) {
     return held;
   }
-  const summary = state.summaries.get(key);
+  let summary = state.summaries.get(key);
+  if (summary && !sameRoute(summary.route, route)) {
+    summary.cancel();
+    state.summaries.delete(key);
+    summary = undefined;
+  }
   // A new early summary joins an idle one; without `write` only the idle one can be used.
   const running =
     summary?.early ||
@@ -1831,10 +1836,6 @@ export async function takeCompactionSummary(params: {
       coversCompactionTrigger(summary.sent.tokensBefore, promptTokens))
       ? summary
       : undefined;
-  if (running && !sameRoute(running.route, route)) {
-    running.cancel();
-    return undefined;
-  }
   if (!running && !params.write) {
     return undefined;
   }
