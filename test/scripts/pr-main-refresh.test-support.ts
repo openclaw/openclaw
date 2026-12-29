@@ -23,6 +23,7 @@ type FixtureEvent = {
   kind: string;
   sha?: string;
   shared?: string;
+  cwd?: string;
   args?: string[];
   localObject?: boolean;
 };
@@ -248,6 +249,8 @@ export function createMainRefreshFixture(
     failPrFetch: false,
     unsupportedNoLazy: false,
     prIdentityDriftAfterAcquisition: "" as "" | "oid" | "branch" | "repository",
+    prHeadDriftsAfterCheckout: false,
+    moveReviewWorktreeOnMetadata: false,
     wrongPrAcquisition: false,
     failDetach: false,
     failFetchAt: 0,
@@ -365,6 +368,11 @@ if ((prFetch || reusedPrHead) && result.status === 0) {
   }
   if (control.prIdentityDriftAfterAcquisition) writeFileSync(controlFile, JSON.stringify(control));
 }
+if (control.prHeadDriftsAfterCheckout && result.status === 0 &&
+    args[0] === 'checkout' && args[1] === '--detach' && args.at(-1) === control.metadata.headRefOid) {
+  control.metadata.headRefOid = ${JSON.stringify(sameTreeHead)};
+  writeFileSync(controlFile, JSON.stringify(control));
+}
 if (mainFetch && result.status === 0) {
   const prefix = args.slice(0, args.indexOf('fetch'));
   const destination = args.at(-1).split(':')[1] || 'FETCH_HEAD';
@@ -412,7 +420,7 @@ exec ${shellQuote(realGit)} "$@"
     join(bin, "gh"),
     prelude +
       `
-event({ kind: 'gh', args });
+event({ kind: 'gh', args, cwd: process.cwd() });
 function commitAuthor(oid, linked = false) {
   const [name, email] = runGit(['-C', origin, 'show', '-s', '--format=%an%n%ae', oid + '^{commit}']).split('\\n');
   return { commit: { author: { name, email } }, author: linked ? { ...control.metadata.author, type: 'User' } : null };
@@ -605,6 +613,11 @@ if (args[0] === 'pr' && args[1] === 'view') {
       status: file.changeType === 'DELETED' ? 'removed' : file.changeType.toLowerCase(),
     }))];
   } else if (endpoint === 'repos/fixture/repo/pulls/' + control.metadata.number) {
+    if (control.moveReviewWorktreeOnMetadata) {
+      runGit(['-C', canonical, 'worktree', 'move', ${JSON.stringify(worktree)}, ${JSON.stringify(join(root, "moved-review"))}]);
+      control.moveReviewWorktreeOnMetadata = false;
+      writeFileSync(controlFile, JSON.stringify(control));
+    }
     const baseSha = control.remoteOnlyBase || control.metadata.baseRefOid;
     value = {
       ...pick(control.metadata, ['number', 'title', 'body', 'labels', 'assignees', 'additions', 'deletions']),

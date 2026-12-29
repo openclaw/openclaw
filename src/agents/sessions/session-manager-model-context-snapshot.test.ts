@@ -415,6 +415,140 @@ it("reads history once and keeps its messages while each turn saves a new system
     });
   }));
 
+it.each([
+  ["old messages past the limit", 0],
+  ["a kept reply before the summary", 0],
+  ["a hidden first kept entry", 0],
+  ["kept messages past the limit", 1],
+  ["a waiting background result", 0],
+  ["a placed background result", 0],
+  ["placed background results past the limit", 1],
+  ["more messages than the limit since the summary", 1],
+  ["a hidden message without a summary", 0],
+  ["placed background results past the limit without a summary", 1],
+  ["a retired provider checkpoint", 1],
+  ["a supported provider replay", 0],
+  ["the last model reply before the loaded messages", 1],
+] as const)("loads a chat once with %s", (kind, expectedReads) =>
+  withTranscriptState("load-once", async ({ scope: target }) => {
+    const { source } = await seedUser(target);
+    const summarized = !kind.endsWith("without a summary");
+    const expandsPastLimit = kind.startsWith("placed background results past the limit");
+    const oldIds: (string | undefined)[] = [];
+    for (let index = 0; index < (summarized ? 30 : 3); index++) {
+      oldIds.push(await source.appendMessageAsync(userMessage(`old ${index}`, index + 2)));
+    }
+    const hidden = (text: string, pending = false) =>
+      Object.assign(assistantText(text), {
+        provider: "openclaw",
+        model: "automation-result",
+        excludeFromContext: true,
+        ...(pending ? { openclawModelPlacement: "pending" as const } : {}),
+      });
+    const replayType =
+      kind === "a retired provider checkpoint"
+        ? "openai-responses-compaction"
+        : kind === "a supported provider replay"
+          ? "openai-responses"
+          : undefined;
+    let keptId = await source.appendMessageAsync(assistantText("last old answer"));
+    assert(keptId);
+    let resultId: string | undefined;
+    const resultIds: (string | undefined)[] = [];
+    if (kind === "a hidden first kept entry") {
+      keptId = await source.appendMessageAsync(hidden("hidden kept entry"));
+      await source.appendMessageAsync(assistantText("kept after the hidden entry"));
+    } else if (kind === "kept messages past the limit") {
+      keptId = oldIds[5];
+    } else if (kind === "the last model reply before the loaded messages") {
+      keptId = await source.appendMessageAsync(userMessage("latest question", 39));
+    } else if (kind === "a kept reply before the summary") {
+      await source.appendMessageAsync(userMessage("kept question", 40));
+    } else if (kind.endsWith("background result")) {
+      resultId = await source.appendMessageAsync(hidden("background result", true));
+      keptId = await source.appendMessageAsync(assistantText("answer after the result"));
+    } else if (expandsPastLimit) {
+      for (let index = 0; index < 5; index++) {
+        resultIds.push(await source.appendMessageAsync(hidden(`result ${index}`, true)));
+      }
+      keptId = await source.appendMessageAsync(assistantText("answer after the results"));
+    } else if (!summarized) {
+      await source.appendMessageAsync(hidden("hidden message"));
+    }
+    if (summarized) {
+      assert(keptId);
+      await source.appendCompactionAsync("Earlier work summarized", keptId, 100);
+    }
+    if (kind === "a placed background result") {
+      resultIds.push(resultId);
+    }
+    if (resultIds.length > 0) {
+      await source.appendCustomEntryAsync("openclaw.background-result-placement", {
+        afterEntryId: source.getLeafId(),
+        resultEntryIds: resultIds,
+      });
+    }
+    const since =
+      kind === "more messages than the limit since the summary"
+        ? 25
+        : kind === "the last model reply before the loaded messages"
+          ? 18
+          : expandsPastLimit
+            ? summarized
+              ? 16
+              : 12
+            : 3;
+    for (let index = 0; index < since; index++) {
+      await source.appendMessageAsync(userMessage(`new ${index}`, index + 50));
+    }
+    if (replayType) {
+      const database = openOpenClawAgentDatabase({
+        agentId: target.agentId,
+        path: target.storePath,
+      });
+      const row = readTranscriptEventRows(database, target.sessionId).find(
+        ({ eventJson }) => asOptionalRecord(JSON.parse(eventJson))?.id === keptId,
+      );
+      assert(row);
+      const event = asOptionalRecord(JSON.parse(row.eventJson));
+      const message = {
+        ...asOptionalRecord(event?.message),
+        providerReplay: { v: 1, type: replayType, data: "synthetic" },
+      };
+      database.db.exec("BEGIN IMMEDIATE");
+      rewriteSqliteTranscriptEventRowsInTransaction(database, target, [
+        { seq: row.seq, expectedEventJson: row.eventJson, event: { ...event, message } },
+      ]);
+      database.db.exec("COMMIT");
+    }
+    await withActor(target, async () => {
+      const manager = await openCohort(target);
+      const read = vi.spyOn(contextWorker, "readSessionTranscriptModelContextInWorker");
+      const context = await withRestoredMocks([read], async () => {
+        const loaded = await manager[sessionManagerReadInitialContext]();
+        expect(read).toHaveBeenCalledTimes(expectedReads);
+        return loaded;
+      });
+      const fresh = await SessionManager.openModelContextAsync(target, { limits: contextLimits });
+      expect(context).toEqual(fresh.buildSessionContext());
+      const { messages } = context;
+      expect(JSON.stringify(messages)).not.toContain("openai-responses-compaction");
+      expect(JSON.stringify(messages)).toContain("new 2");
+      if (kind === "a hidden first kept entry") {
+        expect(JSON.stringify(messages)).toContain("kept after the hidden entry");
+      }
+      expect(JSON.stringify(messages).includes("background result")).toBe(
+        kind === "a placed background result",
+      );
+      if (kind === "a waiting background result") {
+        expect(manager[sessionManagerReadTranscriptBranch]().map((entry) => entry.id)).toContain(
+          resultId,
+        );
+      }
+    });
+  }),
+);
+
 it("reloads a durable sibling transcript under the parent writer without borrowing its actor", () =>
   withOpenClawTestState({ label: "sibling-transcript-reload" }, async (state) => {
     const parent = sessionScope(state.statePath("transcript.sqlite"), "parent");

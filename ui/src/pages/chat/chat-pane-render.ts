@@ -519,6 +519,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       toolMessages: catalog ? emptyTranscriptItems : state.chatToolMessages,
       guardianNotices: catalog ? emptyTranscriptItems : state.guardianNotices,
       contextHandoff: catalog ? null : state.chatContextHandoff,
+      continuation: catalog ? null : state.chatRunContinuation,
       streamSegments: catalog ? emptyTranscriptItems : state.chatStreamSegments,
       get stream() {
         return catalog ? null : state.chatStream;

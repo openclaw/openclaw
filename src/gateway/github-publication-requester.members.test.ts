@@ -418,8 +418,8 @@ describe("member publication authority", () => {
     await expect(restarted.resumeSessionRequests()).rejects.toBeInstanceOf(AggregateError);
     expect(await restarted.readAsync(accepted.requestId)).toMatchObject({ status: "requested" });
     expect(f.externalWrites).toEqual([]);
-    const restored = await recover((peerKey) =>
-      peerKey === v2Owner.peerKey ? { ...authority } : undefined,
+    const restored = await recover((recorded) =>
+      recorded.peerKey === v2Owner.peerKey ? { ...authority } : undefined,
     );
     onTestFinished(restored.release);
     expect(restored.requester.snapshot.openclawIdPrincipal).toEqual(v2Owner);

@@ -206,6 +206,8 @@ type SessionsSendDeliveryParams = {
   requestedSessionKey?: string;
   workerMessageOwner?: string;
   workerMessageAuthority?: AdmittedRunOperatorAuthority;
+  /** The sender is the target itself or its own child. */
+  mayCutStep?: boolean;
   targetSessionEntry?: SessionEntry;
   allowActiveRunQueueDelivery?: boolean;
   onSteerPending?: (pending: boolean) => void;
@@ -514,6 +516,8 @@ export async function trySessionsSendActiveRunDelivery(
             debounceMs: 0,
             ...(childReport ? { childReport } : {}),
             ...ownerSteer?.options,
+            // Another session waits for the step. A session's own child doesn't: it may need an answer.
+            ...(childReport || params.mayCutStep ? {} : { steeringTiming: "after-step" as const }),
             withdrawalSignal: access?.signal,
             onInputSubmitted: () => params.onSteerPending?.(true),
             onQueueAccepted: (value) => {
