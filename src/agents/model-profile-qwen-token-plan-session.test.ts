@@ -375,7 +375,10 @@ it.each([
   const clean = captureQwenTemplate("high", { ...clearEffort, ...retained });
   const expected = await clean.completion.send(clean.stream);
   expect(expected).toMatchObject({ ...templateOn, ...clearEffort, ...retained });
-  expect(await completion.sendCopies(stream)).toEqual(expected);
+  const copy = await completion.sendCopies(stream);
+  assert(direct && typeof direct === "object" && "reasoning_effort" in direct);
+  expect(copy).toHaveProperty("reasoning_effort", direct.reasoning_effort);
+  expect(copy).toEqual(expected);
   expect(extraParams.extra_body).toEqual(body);
 });
 
@@ -906,6 +909,67 @@ it.each(["https://api.xiaomimimo.com/v1", "https://proxy.example.invalid/v1"])(
       messages: [{ role: "user" as const, content: "hello", timestamp: 1 }],
       tools: [createStubTool("lookup")],
     };
+    async function checkRestrictedAccount(
+      compat: Model<"openai-completions">["compat"],
+      wireEffort: "high" | "max" | undefined,
+    ) {
+      const model = attachModelProviderRuntimePluginHandle(
+        makeProviderModelFixture<"openai-completions">({
+          id,
+          provider: providerId,
+          api: "openai-completions",
+          baseUrl,
+          reasoning: true,
+          compat,
+        }),
+        { provider: providerId, modelId: id, plugin },
+      );
+      const extraParams = { extra_body: pin };
+      const prepared = prepareModelForSimpleCompletion({
+        apiRegistry: runtime.registry,
+        model,
+        cfg: { agents: { defaults: { params: extraParams } } },
+      });
+      const managed = plugin.wrapStreamFn?.({
+        provider: providerId,
+        modelId: id,
+        model,
+        thinkingLevel: "high",
+        extraParams,
+        streamFn: createOpenAICompletionsTransportStreamFn(),
+      });
+      assert(managed);
+      const completion = captureCompletion(model, "high");
+      const stream = createOpenAICompletionsPayloadPolicyWrapper(managed, [extraParams]);
+      for (const onPayload of [undefined, (payload: unknown) => structuredClone(payload)]) {
+        const directResult = await runtime.completeSimple(prepared, context, {
+          apiKey: "fixture",
+          reasoning: "high",
+          onPayload,
+        });
+        expect(directResult.stopReason, directResult.errorMessage).toBe("stop");
+        const directRequest = requests.shift();
+        assert(directRequest);
+        const direct = await directRequest.json();
+        const managedBody = await completion.send(stream, onPayload);
+        if (wireEffort) {
+          expect(direct).toHaveProperty("reasoning_effort", wireEffort);
+          expect(managedBody).toHaveProperty("reasoning_effort", wireEffort);
+        } else {
+          expect(direct).not.toHaveProperty("reasoning_effort");
+          expect(managedBody).not.toHaveProperty("reasoning_effort");
+        }
+        expect(pin.reasoning_effort).toBe("max");
+      }
+    }
+    await checkRestrictedAccount({}, "max");
+    await checkRestrictedAccount(lowAndHigh, "high");
+    await checkRestrictedAccount(lowOnly, undefined);
+    await checkRestrictedAccount(highOnly, "high");
+    await checkRestrictedAccount(noEfforts, undefined);
+    await checkRestrictedAccount(disabledMax, undefined);
+    await checkRestrictedAccount(highAndMax, "max");
+
     await fc.assert(
       fc.asyncProperty(
         fc.constantFrom<ThinkingLevel | undefined>(undefined, "off", "low", "high", "max"),

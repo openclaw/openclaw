@@ -220,11 +220,10 @@ function wrapMiMoSimpleCompletion({
   }
   return (model, context, options) => {
     const efforts = resolveOpenAIModelReasoningEfforts({ compat: model.compat });
-    const highOnly = efforts?.length === 1 && efforts[0] === "high";
     if (
       model.api !== "openai-completions" ||
       !isMiMoRoute(model.provider, model.id) ||
-      (!highOnly && efforts?.length !== 0)
+      efforts?.includes("max") !== false
     ) {
       return streamFn(model, context, options);
     }
@@ -245,7 +244,8 @@ function wrapMiMoSimpleCompletion({
           return result;
         },
         (payload) => {
-          encodedHigh = highOnly && isRecord(payload) && payload.reasoning_effort === "high";
+          encodedHigh =
+            efforts.includes("high") && isRecord(payload) && payload.reasoning_effort === "high";
         },
         true,
       ),
