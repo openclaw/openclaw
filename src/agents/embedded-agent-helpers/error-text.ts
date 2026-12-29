@@ -36,6 +36,7 @@ import {
 import {
   PROVIDER_SCHEMA_REJECTION_USER_TEXT,
   appendProviderErrorDetail,
+  formatDataPolicyErrorCopy,
   renderAssistantFormatFailureCopy,
   renderAssistantRequestFailureCopy,
   renderModelLoadFailureCopy,
@@ -205,6 +206,10 @@ export function formatAssistantErrorText(
   const diskSpaceCopy = formatDiskSpaceErrorCopy(raw);
   if (diskSpaceCopy) {
     return diskSpaceCopy;
+  }
+  const dataPolicyCopy = formatDataPolicyErrorCopy(raw);
+  if (dataPolicyCopy) {
+    return dataPolicyCopy;
   }
   const runtimeCopy = RUNTIME_FAILURE_COPY[providerRuntimeFailureKind];
   if (runtimeCopy) {

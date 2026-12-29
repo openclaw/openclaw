@@ -143,6 +143,7 @@ export function createAdmittedRunOperatorAuthority(
     openclawIdPrincipal: source.openclawIdPrincipal
       ? snapshotTunnelPrincipal(source.openclawIdPrincipal)
       : undefined,
+    openclawIdDeviceId: source.openclawIdDeviceId,
     device: source.device && Object.freeze({ ...source.device }),
     deviceScopeCeiling: source.deviceScopeCeiling && Object.freeze([...source.deviceScopeCeiling]),
     authPolicy: source.authPolicy && Object.freeze({ ...source.authPolicy }),
@@ -436,7 +437,7 @@ export function getAdmittedRunOperatorProfileId(
   return readAdmittedRunOperatorAuthority(context)?.profileId;
 }
 
-export class InactiveAdmittedRunError extends Error {
+class InactiveAdmittedRunError extends Error {
   constructor(
     options?: ErrorOptions,
     message = "This agent run is no longer active. Start a new turn to retry.",

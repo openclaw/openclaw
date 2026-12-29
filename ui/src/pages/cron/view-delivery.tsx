@@ -107,6 +107,7 @@ function DeliveryRows(
 }
 const ADVANCED_FIELDS = [
   "timeoutSeconds",
+  "tokenBudget",
   "triggerScript",
   "deliveryDirectPolicy",
   "failureAlertAfter",
@@ -219,6 +220,16 @@ export function Advanced(
                 errorKey="timeoutSeconds"
                 placeholder={t("cron.form.timeoutPlaceholder")}
               />
+              <Show when={props.form.sessionTarget === "isolated"}>
+                <CronInput
+                  {...props}
+                  field="tokenBudget"
+                  label={t("cron.form.tokenBudget")}
+                  help={t("cron.form.tokenBudgetHelp")}
+                  errorKey="tokenBudget"
+                  placeholder={t("cron.form.tokenBudgetPlaceholder")}
+                />
+              </Show>
               <ToggleRow
                 {...props}
                 field="payloadLightContext"

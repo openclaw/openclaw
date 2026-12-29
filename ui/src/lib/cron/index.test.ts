@@ -177,10 +177,12 @@ function sent(request: ReturnType<typeof createMethodRequest>, method = "cron.ad
 
 it.each([
   [
-    { model: "openai/gpt-5.5", thinking: "high", timeoutSeconds: 0 },
-    { payloadModel: "", payloadThinking: "", timeoutSeconds: "" },
-    { model: null, thinking: null, timeoutSeconds: null },
+    { model: "openai/gpt-5.5", thinking: "high", timeoutSeconds: 0, tokenBudget: 50_000 },
+    { payloadModel: "", payloadThinking: "", timeoutSeconds: "", tokenBudget: "" },
+    { model: null, thinking: null, timeoutSeconds: null, tokenBudget: null },
   ],
+  [{ tokenBudget: 50_000 }, { tokenBudget: "20,000" }, { tokenBudget: 20_000 }],
+  [{ tokenBudget: 50_000 }, { sessionTarget: "main" }, { tokenBudget: null }],
   [hiddenPolicy, { description: "Metadata changed" }, { lightContext: false }],
 ] as const)(
   "edits payload overrides without copying authority: %j",

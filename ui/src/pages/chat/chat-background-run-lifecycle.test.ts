@@ -5,6 +5,7 @@ import {
   type SubagentCompletion,
 } from "../../../../src/shared/subagent-completion.ts";
 import { chatItemGroups } from "./chat-agent-run-grouping.ts";
+import { resetWorkingProgress, resolveWorkingProgress } from "./chat-progress.ts";
 import { buildChatItems } from "./chat-thread-build.ts";
 import { createProps, makeMessage } from "./chat-thread.test-support.ts";
 import { readProjectedContinuation } from "./chat-turn-boundary.ts";
@@ -425,6 +426,128 @@ describe("self-woken continuation projection", () => {
       "ask",
       "announce",
     ]);
+  });
+
+  it.each(["exec", "restart", "subagent"] as const)(
+    "places a live %s wake's tool row where the saved one goes",
+    (source) => {
+      const messages = [
+        row("ask", 1, "ask", { role: "user", content: "Review the change" }),
+        row("ask-call", 2, "ask", {
+          stopReason: "toolUse",
+          content: [{ type: "toolCall", id: "ask-tool", name: "exec", arguments: {} }],
+        }),
+        result(3, "ask"),
+      ];
+      const shape = (blocks: ReturnType<typeof frames>) =>
+        blocks.map(({ parts }) =>
+          parts
+            .filter((part) => part.kind !== "stream-run")
+            .map((part) => chatItemGroups(part).map((group) => group.runId)),
+        );
+      const sessionKey = `agent:main:dashboard:live-wake-tools-${source}`;
+      const items = buildChatItems(
+        createProps({
+          sessionKey,
+          messages,
+          runId: "late",
+          soleActiveRunId: "late",
+          liveContinuation: { runId: "late", source, startedAt: 4 * 60_000 },
+          toolMessages: [
+            {
+              role: "assistant",
+              toolCallId: "late-tool",
+              runId: "late",
+              content: [{ type: "toolcall", name: "exec", arguments: {} }],
+              timestamp: 4 * 60_000,
+            },
+          ],
+          runWorking: true,
+          showToolCalls: true,
+        }),
+      );
+      const live = frames(
+        projectTranscriptChain(items, {
+          sessionKey,
+          messages,
+          activeRunId: "late",
+          activeRunIds: ["late"],
+          runWorking: true,
+          searchActive: false,
+        }),
+      );
+      const saved = historyFrames(`${sessionKey}-saved`, [...messages, wake(source, 4, "late")]);
+      expect(saved).toHaveLength(1);
+      expect(shape(live)).toEqual(shape(saved));
+    },
+  );
+
+  it("keeps a background wake in the answered block from its first live event", () => {
+    const sessionKey = "agent:main:dashboard:live-wake";
+    const liveFrames = (
+      messages: unknown[],
+      stream: string | null,
+      runId: string | null = "late",
+    ) => {
+      const items = buildChatItems(
+        createProps({
+          sessionKey,
+          messages,
+          runId,
+          soleActiveRunId: "late",
+          liveContinuation: { runId: "late", source: "exec", startedAt: 3 * 60_000 },
+          stream,
+          streamStartedAt: 3 * 60_000,
+          runWorking: true,
+          showToolCalls: true,
+        }),
+      );
+      return frames(
+        projectTranscriptChain(items, {
+          sessionKey,
+          messages,
+          activeRunId: runId,
+          activeRunIds: ["late"],
+          runWorking: true,
+          searchActive: false,
+        }),
+      );
+    };
+    const blocks = (...input: Parameters<typeof liveFrames>) =>
+      liveFrames(...input).map(({ key }) => key);
+    const wakes = (frame: ReturnType<typeof frames>[number] | undefined) => [
+      ...(frame?.wakes?.values() ?? []),
+    ];
+    const opened = [{ source: "exec", timestamp: 3 * 60_000 }];
+    expect(wakes(liveFrames(answeredTurn(), null)[0])).toEqual(opened);
+    expect(wakes(liveFrames(answeredTurn(), "Command finished.")[0])).toEqual(opened);
+    const saved = [...answeredTurn(), wake("exec", 3, "late"), result(4, "late")];
+    const [block] = blocks(saved, null);
+    expect(blocks(answeredTurn(), null)).toEqual([block]);
+    expect(blocks(answeredTurn(), "Command finished.")).toEqual([block]);
+    for (const stream of [null, "Command finished."]) {
+      resetWorkingProgress();
+      resolveWorkingProgress(sessionKey, "ask", 60_000, [], [], []);
+      expect(liveFrames(answeredTurn(), stream, null)).toMatchObject([
+        { key: block, runId: "late", outcome: { kind: "active" } },
+      ]);
+    }
+    expect(blocks(saved, "Command finished.")).toEqual([block]);
+
+    const steered = [
+      ...answeredTurn(),
+      row("next", 3, "next", { role: "user", content: "Also check the docs" }),
+    ];
+    expect(blocks(steered, "Command finished.")).toHaveLength(2);
+
+    const answeredNext = [
+      ...steered,
+      row("reply", 4, "next", { content: "Docs are fine", stopReason: "stop" }),
+    ];
+    const savedLate = [...answeredNext, wake("exec", 5, "late"), result(6, "late")];
+    const settled = blocks(savedLate, null);
+    expect(settled).toHaveLength(2);
+    expect(blocks(answeredNext, "Command finished.")).toEqual(settled);
   });
 
   it("opens an agent turn for a completion that arrives after the answer", () => {
