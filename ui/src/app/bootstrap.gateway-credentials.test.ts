@@ -15,11 +15,10 @@ import {
 } from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { MockWebSocket, wsInstances } from "../api/gateway-socket.test-support.ts";
-import type { GatewayBrowserClientOptions } from "../api/gateway.ts";
+import type { GatewayBrowserClientOptions, GatewayHelloOk } from "../api/gateway.ts";
 import { storeDeviceAuthToken } from "../lib/nodes/index.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
 import { prepareApplicationStartup } from "./bootstrap-connection.ts";
-import * as bootstrapLocation from "./bootstrap-location.ts";
 import { bootstrapApplication, type ApplicationRuntime } from "./bootstrap.ts";
 import { fetchControlUiResource } from "./browser-http.ts";
 import {
@@ -626,12 +625,12 @@ describe("pending Gateway credentials", () => {
   });
 
   it.each([
-    { path: "/", savedSessionKey: "main", expectedRoute: true },
-    { path: "/chat", savedSessionKey: "agent:main:saved", expectedRoute: true },
-    { path: "/chat/main", savedSessionKey: "agent:main:saved", expectedRoute: false },
+    { path: "/", savedSessionKey: "main", expected: "admitted" },
+    { path: "/chat", savedSessionKey: "agent:main:saved", expected: "admitted" },
+    { path: "/chat/main", savedSessionKey: "agent:main:saved", expected: "explicit" },
   ])(
-    "handles native admission startup routing for $path with saved session $savedSessionKey",
-    async ({ path, savedSessionKey, expectedRoute }) => {
+    "resolves native admission landing through the real startup resolver and router for $path",
+    async ({ path, savedSessionKey, expected }) => {
       vi.stubGlobal("navigator", {
         language: "en-US",
         platform: "Linux armv8l",
@@ -661,21 +660,38 @@ describe("pending Gateway credentials", () => {
         },
         { selectGateway: false },
       );
+      const roster = {
+        defaultId: "main",
+        mainKey: "main",
+        scope: "per-sender",
+        agents: [{ id: "main", kind: "agent" }],
+      };
+      const store = createGatewayStoreTestStore({
+        deferConnectionStart: true,
+        configureClient(client) {
+          client.request.mockImplementation(async (method: string, params?: unknown) => {
+            if (method === "agents.list") {
+              return roster;
+            }
+            if (method === "sessions.resolve") {
+              return {
+                ok: true,
+                key: (params as { key?: string } | undefined)?.key,
+                agentId: "main",
+              };
+            }
+            throw new Error(`Unexpected Gateway request: ${method}`);
+          });
+        },
+      });
+      vi.spyOn(gatewayStore, "createApplicationGateway").mockReturnValue(store.gateway);
       window.history.replaceState(
         {},
         "",
         `${path}#nativeControlAuth=${encodeURIComponent(pageGatewayUrl)}`,
       );
-      vi.spyOn(bootstrapLocation, "resolveInitialApplicationLocation").mockImplementation(
-        async (params) => ({
-          ...params.location,
-          pathname: "/chat/main/admitted",
-          search: "",
-          hash: "",
-        }),
-      );
       runtime = bootstrapApplication();
-      const navigate = vi.spyOn(runtime.router, "navigate").mockResolvedValue(undefined);
+      const start = runtime.start();
       const channel = new MessageChannel();
       try {
         window.dispatchEvent(
@@ -688,16 +704,21 @@ describe("pending Gateway credentials", () => {
             ports: [channel.port2 as unknown as MessagePort],
           }),
         );
-        await vi.waitFor(() =>
-          expect(runtime!.context.gateway.isConnectionDeferred?.()).toBe(false),
-        );
-        expect(runtime!.context.gateway.snapshot.sessionKey).toBe("agent:main:admitted");
-        if (expectedRoute) {
-          expect(navigate).toHaveBeenCalled();
-          expect(navigate.mock.calls[0]?.[3]?.pathname).toContain("admitted");
+        await vi.waitFor(() => expect(store.clients).toHaveLength(1));
+        store.current().testOptions.onHello?.({
+          ...GATEWAY_STORE_TEST_HELLO,
+          auth: { role: "operator", scopes: ["operator.read", "operator.write"] },
+          snapshot: {
+            sessionDefaults: { defaultAgentId: "main", mainKey: "main" },
+          },
+        } as unknown as GatewayHelloOk);
+        await start;
+        if (expected === "admitted") {
+          await vi.waitFor(() => expect(window.location.pathname).toContain("admitted"));
         } else {
-          expect(navigate).not.toHaveBeenCalled();
+          expect(window.location.pathname).toBe("/chat/main");
         }
+        expect(runtime!.context.gateway.snapshot.sessionKey).toBe("agent:main:admitted");
       } finally {
         channel.port1.close();
         channel.port2.close();

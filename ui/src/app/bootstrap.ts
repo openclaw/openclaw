@@ -130,6 +130,7 @@ export function bootstrapApplication(
     startsApplicationRouter && isDefaultChatLanding(applicationLocation, basePath);
   const connectionBootstrap = createConnectionBootstrapCoordinator();
   const pendingNativeControlAuth = startup.pendingNativeControlAuth ?? null;
+  const deferredNativeStart = pendingNativeControlAuth?.deferBrowserStart === true;
   const connectionClientOptions: ApplicationGatewayOptions["clientOptions"] =
     startup.nativeClient ?? (pendingNativeControlAuth ? {} : undefined);
   const gateway = createApplicationGateway(
@@ -186,7 +187,9 @@ export function bootstrapApplication(
     : undefined;
   const agents = createAgentCapability(gateway);
   const startupLifecycle = createStartupLifecycle();
-  const parsedInitialSession = parseAgentSessionKey(settings.sessionKey);
+  const parsedInitialSession = deferredNativeStart
+    ? null
+    : parseAgentSessionKey(settings.sessionKey);
   const deferInitialLocationUntilGateway = firstRunDefaultLanding && !parsedInitialSession;
   let resolveInitialFirstRunDecision: (() => void) | null = null;
   const initialFirstRunDecision = firstRunDefaultLanding
@@ -203,11 +206,11 @@ export function bootstrapApplication(
         : resolveInitialApplicationLocation({
             location: applicationLocation,
             basePath,
-            sessionKey: settings.sessionKey,
+            sessionKey: deferredNativeStart ? "" : settings.sessionKey,
             gateway,
             agentsList: () => agents.state.agentsList,
             ensureAgentsList: () => agents.ensureList(),
-            selectedAgentId: settings.selectedAgentId,
+            selectedAgentId: deferredNativeStart ? undefined : settings.selectedAgentId,
             signal: startupLifecycle.signal,
           }),
   });
@@ -679,6 +682,7 @@ export function bootstrapApplication(
         password: "",
       });
       if (
+        !deferredNativeStart &&
         isPersistedSessionLanding(applicationLocation, basePath) &&
         gatewayCredentialScope(admittedGatewayUrl) !== gatewayCredentialScope(previousGatewayUrl) &&
         isPersistedSessionLanding(history.location(), basePath)
