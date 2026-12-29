@@ -10,6 +10,7 @@ import type { SolidRouteProps } from "../../app-route-types.tsx";
 import { createApplicationTheme } from "../../app/bootstrap-theme.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { createNativeDeviceSettingsCapability } from "../../app/native-device-settings.ts";
+import { createNativeNotificationsCapability } from "../../app/native-notifications.ts";
 import { mountRouterOutlet } from "../../app/router-outlet.test-support.tsx";
 import { changedServerUiPrefs } from "../../app/server-prefs-intent.ts";
 import { canSyncAppearancePreference } from "../../app/server-prefs-profile-runtime.ts";
@@ -1023,8 +1024,20 @@ it.each([
     });
     vi.stubGlobal("__OPENCLAW_NATIVE_DEVICE_SETTINGS__", snapshot);
   }
+  const mac = snapshot?.device.platform === "macos";
+  if (mac) {
+    vi.stubGlobal("webkit", {
+      messageHandlers: {
+        openclawDeviceSettings: { postMessage: vi.fn().mockResolvedValue(snapshot) },
+        openclawNotifications: { postMessage: vi.fn() },
+      },
+    });
+    vi.stubGlobal("__OPENCLAW_NATIVE_NOTIFICATIONS__", { permission: "granted", test: null });
+  }
   const nativeDeviceSettings = createNativeDeviceSettingsCapability();
+  const nativeNotifications = createNativeNotificationsCapability();
   onTestFinished(() => {
+    nativeNotifications?.dispose();
     nativeDeviceSettings?.dispose();
     vi.unstubAllGlobals();
   });
@@ -1040,6 +1053,7 @@ it.each([
   };
   Object.assign(context, {
     nativeDeviceSettings,
+    nativeNotifications,
     navigate,
     webPush: { snapshot: webPush, subscribe: () => () => {} },
   });
@@ -1047,12 +1061,16 @@ it.each([
   await waitForSolid(() =>
     expect(container.querySelector("#settings-communications-notifications")).not.toBeNull(),
   );
+  const buttons = () =>
+    Array.from(container.querySelectorAll("button"), (button) => button.textContent?.trim());
+  expect(buttons().includes("Send test")).toBe(mac);
 
   const openDevice = Array.from(container.querySelectorAll("button")).find(
     (button) => button.textContent?.trim() === "Open This iPhone",
   );
-  expect(container.textContent?.includes("Add to Home Screen")).toBe(!native);
-  expect(container.textContent?.includes("Unsupported")).toBe(!native);
+  const browser = !native && !mac;
+  expect(container.textContent?.includes("Add to Home Screen")).toBe(browser);
+  expect(container.textContent?.includes("Unsupported")).toBe(browser);
   expect(openDevice !== undefined).toBe(native);
   openDevice?.click();
   expect(navigate.mock.calls).toEqual(
