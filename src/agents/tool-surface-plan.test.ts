@@ -664,13 +664,22 @@ describe("applyAgentToolSurfaceCatalog", () => {
     expect(config.tools).toBeUndefined();
   });
 
-  it("splits the always-loaded budget fairly across plugins and keeps the rest searchable", () => {
+  const budgeted = ["zeta_second", "zeta_first", "alpha_second", "alpha_first"];
+  it.each([
+    { toolSearch: undefined, direct: budgeted },
+    { toolSearch: { exclude: [] }, direct: budgeted },
+    {
+      toolSearch: { exclude: [{ name: "plugin_default" }] },
+      direct: [...budgeted, "plugin_default"],
+    },
+    { toolSearch: { include: [{ name: "*" }] }, direct: [] },
+  ])("splits the always-loaded budget fairly across plugins with %j", ({ toolSearch, direct }) => {
     const pluginTool = (pluginId: string, name: string, descriptionChars: number, rank = 0) => {
       const tool = { ...createStubTool(name), description: "x".repeat(descriptionChars) };
       setPluginToolMeta(tool, { pluginId, optional: false, alwaysLoadedRank: rank });
       return tool;
     };
-    const config: OpenClawConfig = {};
+    const config: OpenClawConfig = toolSearch ? { tools: { toolSearch } } : {};
     const plan = resolveAgentToolSurfacePlan({
       ...basePlanParams,
       config,
@@ -697,13 +706,10 @@ describe("applyAgentToolSurfaceCatalog", () => {
       "tool_search",
       "tool_describe",
       "dispatch_action",
-      "zeta_second",
-      "zeta_first",
-      "alpha_second",
-      "alpha_first",
+      ...direct,
     ]);
     expect(catalogRef.current?.entries.map((entry) => entry.name)).toEqual(
-      expect.arrayContaining(["alpha_third", "beta_big", "plugin_default"]),
+      expect.arrayContaining(["alpha_third", "beta_big"]),
     );
   });
 

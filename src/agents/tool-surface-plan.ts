@@ -188,8 +188,7 @@ export function applyAgentToolSurfaceCatalog({
   }
   if (
     !catalogParams.catalogRef?.sessionPinnedToolNames &&
-    (codeModeControlsEnabled ||
-      (toolSearchConfig.enabled && !deferOptional && !toolSearchConfig.exclude))
+    (codeModeControlsEnabled || (toolSearchConfig.enabled && !deferOptional))
   ) {
     directToolNames.push(...selectAlwaysLoadedPluginToolNames(catalogParams.tools));
   }
