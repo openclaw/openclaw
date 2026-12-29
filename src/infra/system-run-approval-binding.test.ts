@@ -1257,40 +1257,32 @@ describe("mutable file operand binding", () => {
     },
   );
 
-  it("rechecks the exact redirected script when a trimmed neighbor exists", async () => {
+  it("rechecks the exact redirected script when a similar filename exists", async () => {
     await withTempDir("exec-script-name-", async (root) => {
       const cwd = fs.realpathSync(root);
       const neighbor = path.join(cwd, "daily");
-      const script = path.join(cwd, "daily\u00a0");
-      fs.writeFileSync(neighbor, "echo other");
-      fs.writeFileSync(script, "true");
-      const binding = await bind(
-        { kind: "argv", argv: ["bash", "-lc", "sh >report.log daily\u00a0"] },
-        cwd,
-      );
-      expect(scriptPaths(binding)).toEqual([script]);
-      fs.writeFileSync(neighbor, "echo updated");
-      await expectRevalidation(binding, cwd);
-      fs.writeFileSync(script, "false");
-      await expectRevalidation(binding, cwd, false);
+      for (const [payload, file] of [
+        ["sh >report.log daily\u00a0", "daily\u00a0"],
+        ['sh "daily " >report.log', "daily "],
+        ["sh daily. >report.log", "daily."],
+      ] as const) {
+        const command = { kind: "argv" as const, argv: ["bash", "-lc", payload] };
+        const script = path.join(cwd, file);
+        fs.writeFileSync(neighbor, "echo other");
+        expect(await prepareSystemRunMutableFileBinding({ command, cwd }), payload).toMatchObject({
+          ok: false,
+          message: "SYSTEM_RUN_DENIED: approval requires an existing script operand",
+        });
+        fs.writeFileSync(script, "true");
+        const binding = await bind(command, cwd);
+        expect(scriptPaths(binding), payload).toEqual([script]);
+        fs.writeFileSync(neighbor, "echo updated");
+        await expectRevalidation(binding, cwd);
+        fs.writeFileSync(script, "false");
+        await expectRevalidation(binding, cwd, false);
+      }
     });
   });
-
-  it.runIf(process.platform === "win32")(
-    "rejects Windows aliases of redirected scripts",
-    async () => {
-      await withTempDir("exec-script-alias-", async (cwd) => {
-        fs.writeFileSync(path.join(cwd, "daily"), "true");
-        for (const payload of ['sh "daily " >report.log', "sh daily. >report.log"]) {
-          const command = { kind: "argv" as const, argv: ["bash", "-lc", payload] };
-          expect(await prepareSystemRunMutableFileBinding({ command, cwd })).toMatchObject({
-            ok: false,
-            message: "SYSTEM_RUN_DENIED: approval requires a stable script operand",
-          });
-        }
-      });
-    },
-  );
 
   it.runIf(process.platform !== "win32")(
     "keeps redirected lookups and builtins free of script operands",
