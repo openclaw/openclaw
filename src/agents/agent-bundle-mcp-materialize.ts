@@ -581,6 +581,9 @@ export async function materializeBundleMcpToolsForRun(params: {
             mcpServer: serverName,
             mcpTool: toolName,
           });
+          if (scribe) {
+            return agentResult;
+          }
           const scopedServer = runtime.isRequesterScopedServer?.(serverName) === true;
           const requesterId = appRequester?.profileId;
           if (runtime.mcpAppsEnabled && tool.uiResourceUri && (!scopedServer || requesterId)) {

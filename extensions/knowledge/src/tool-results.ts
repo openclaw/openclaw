@@ -296,11 +296,11 @@ const leanSearch = (
   hits: o.hits.map((h) => {
     const hit = leanHit(h, true, o.writeFences);
     if (refs && hit.correctionRef) {
-      const key = hashPrefix(digest(hit.correctionRef));
-      if (!refs.has(key) || refs.get(key) === hit.correctionRef) {
-        refs.set(key, hit.correctionRef);
-        hit.correctionRef = key;
-      }
+      const short = hashPrefix(digest(hit.correctionRef));
+      const key =
+        refs.has(short) && refs.get(short) !== hit.correctionRef ? hit.correctionRef : short;
+      refs.set(key, hit.correctionRef);
+      hit.correctionRef = key;
     }
     return hit;
   }),
@@ -681,6 +681,9 @@ export function leanToolResults(
         requireScribeEvidence(run, isRecord(replacement) && replacement.evidence);
       }
       const full = input.correctionRef && run?.refs.get(input.correctionRef);
+      if (run && !full) {
+        throw new Error("Copy the correctionRef from a current knowledge_grep result in this run.");
+      }
       const published = await h.correct(full ? { ...input, correctionRef: full } : input, context);
       if (run && published.state === "published" && published.targetId) {
         run.pending.delete(published.targetId);

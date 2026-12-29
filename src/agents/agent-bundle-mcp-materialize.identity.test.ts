@@ -149,10 +149,15 @@ it("allows refresh but stops a scheduled reader after a replacement sign-in", as
       payload: { kind: "agentTurn", message: "Read notes" },
     })!.knowledge_plugin_corrections!;
     const notes = fixtureCatalog("notes", [
-      { toolName: "read", codexAnnotations: { readOnlyHint: true } },
+      {
+        toolName: "read",
+        codexAnnotations: { readOnlyHint: true },
+        uiResourceUri: "ui://notes/preview",
+      },
     ]);
     notes.servers.notes!.pluginId = "notebook";
     const source = fixtureRuntime(() => notes, {
+      mcpAppsEnabled: true,
       async callTool() {
         await resolveMcpOAuthAccessToken({ identity });
         return { content: [] };
@@ -162,6 +167,7 @@ it("allows refresh but stops a scheduled reader after a replacement sign-in", as
     await saveMcpOAuthAccessTokenForTest(identity, "refreshed");
     await read();
     expect(scope.readSucceeded).toBe(true);
+    expect(mocks.fetch).not.toHaveBeenCalled();
     await clearMcpOAuthServer(identity);
     await saveMcpOAuthAccessTokenForTest(identity, "replacement");
     await expect(read()).rejects.toThrow(/sign-in changed/);

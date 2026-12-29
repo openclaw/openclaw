@@ -164,7 +164,10 @@ it("keeps a connected Scribe from citing a changed passage or writing to another
         {
           id: "P-107",
           fields: { description: source.text },
-          related: [{ id: "P-108", text: "Due October 22." }],
+          related: [
+            { id: "P-108", text: "Due October 22." },
+            { metadata: { id: "P-111" }, text: "Due October 24." },
+          ],
         },
         { id: "P-109", text: "Due October 23." },
       ]),
@@ -180,6 +183,8 @@ it("keeps a connected Scribe from citing a changed passage or writing to another
     });
   await expect(save("Due October 22.")).rejects.toThrow(/exact passage/);
   await expect(save("Due October 23.")).rejects.toThrow(/exact passage/);
+  await expect(save("Due October 24.")).rejects.toThrow(/exact passage/);
+  await expect(save("Due October 24.", "P-111")).resolves.toHaveProperty("id");
   await expect(save(source.text, "P-110")).rejects.toThrow(/No item matched source.attribution/);
   await expect(save(source.text)).resolves.toHaveProperty("id");
   run.readings.clear();
@@ -259,9 +264,11 @@ it("keeps a rejected Scribe correction from inserting a second active deadline",
   };
   const original = await note(subject, "Isla Tran will deliver Alder on October 14.", "2027-10-14");
   const { items } = await tool("knowledge_remember", original);
+  const search = () => tool("knowledge_grep", { query: "Alder", kind: "claim" });
+  context.toolBindings = {};
+  const priorRef = (await search()).hits[0].correctionRef;
   readings.clear();
   startRun();
-  const search = () => tool("knowledge_grep", { query: "Alder", kind: "claim" });
   const review = await note("Review", "Leo will review Alder on October 8.", "2027-10-08");
   const other = await tool("knowledge_remember", review);
   const hits = (await search()).hits;
@@ -282,6 +289,9 @@ it("keeps a rejected Scribe correction from inserting a second active deadline",
     },
   };
   await expect.soft(tool("knowledge_remember", original)).rejects.toThrow(/evidence from this run/);
+  await expect(tool("knowledge_correct", { ...change, correctionRef: priorRef })).rejects.toThrow(
+    /correctionRef/,
+  );
   await expect(
     tool("knowledge_correct", { ...change, correctionRef: `${hit.correctionRef}0` }),
   ).rejects.toThrow(/correctionRef/);

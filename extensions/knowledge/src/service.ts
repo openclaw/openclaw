@@ -124,6 +124,15 @@ const operatorOnly = () =>
     "Selecting an agent's store is an operator inspection; it is not available to agent tools.",
   );
 
+function recordIdentifiers(fields: [string, unknown][]) {
+  return fields.flatMap(([name, field]) =>
+    /^(?:id|key|url|uri|webUrl|permalink|attribution)$/iu.test(name) &&
+    (typeof field === "string" || typeof field === "number")
+      ? [String(field)]
+      : [],
+  );
+}
+
 function checkScribeSource(readings: Set<string>, source?: { text: string; attribution: string }) {
   if (!source || !readings.size) {
     throw new Error("Read the app record first, then provide source.text and source.attribution.");
@@ -152,12 +161,15 @@ function checkScribeSource(readings: Set<string>, source?: { text: string; attri
         continue;
       }
       const fields: [string, unknown][] = Object.entries(item);
-      const identifiers = fields.flatMap(([name, field]) =>
-        /^(?:id|key|url|uri|webUrl|permalink|attribution)$/iu.test(name) &&
-        (typeof field === "string" || typeof field === "number")
-          ? [String(field)]
-          : [],
-      );
+      const identifiers = recordIdentifiers(fields);
+      if (
+        !identifiers.length &&
+        "metadata" in item &&
+        item.metadata &&
+        typeof item.metadata === "object"
+      ) {
+        identifiers.push(...recordIdentifiers(Object.entries(item.metadata)));
+      }
       const matches = identifiers.length ? identifiers.includes(source.attribution) : cited;
       found ||= matches;
       for (const [, field] of fields) {
