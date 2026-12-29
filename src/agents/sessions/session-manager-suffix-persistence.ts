@@ -199,8 +199,10 @@ export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
     const candidateSeq =
       target && isIndexedSessionEntry(candidate) ? yield* readSeq(target, candidate.id) : undefined;
     const persistedSuffixStartSeq = candidateSeq ?? this.persistedSuffixStartSeq;
-    if (this.boundedContextIncomplete && scanStart === 0 && target) {
-      const oldest = activeBranch.find((entry) => !isPendingResultEntry(entry));
+    const scanned = activeBranch.slice(scanStart);
+    const mayCrossGap = scanStart === 0 || scanned.some(isPendingResultEntry);
+    if (this.boundedContextIncomplete && mayCrossGap && target) {
+      const oldest = scanned.find((entry) => !isPendingResultEntry(entry));
       for (const start of [candidate, oldest]) {
         let nextSeq = (start && (yield* readSeq(target, start.id))) ?? persistedSuffixStartSeq;
         while (nextSeq !== undefined) {

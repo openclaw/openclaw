@@ -744,6 +744,61 @@ it.each(["sync", "async", "keep results"] as const)(
   },
 );
 
+it.each([
+  { gap: "reply", mode: "sync" },
+  { gap: "reply", mode: "async" },
+  { gap: "reply", mode: "keep results" },
+  { gap: "question", mode: "keep results" },
+] as const)(
+  "checks for an unloaded $gap after the pending result when a model setting is loaded ($mode)",
+  async ({ gap, mode }) => {
+    const { dir, scope, openWindow } = await createSessionScope(
+      `setting-${gap}-${mode.replace(" ", "-")}`,
+    );
+    const seed = SessionManager.open(scope, dir);
+    const ids = [
+      await seed.appendModelChange("openai", "gpt-test"),
+      await seed.appendMessageAsync(makeUserMessage("First", 1)),
+      await seed.appendMessageAsync(
+        Object.assign(buildAssistantMessage("Finding"), {
+          provider: "openclaw",
+          model: "automation-result",
+          excludeFromContext: true as const,
+          openclawModelPlacement: "pending" as const,
+        }),
+      ),
+      await seed.appendMessageAsync(
+        gap === "reply" ? buildAssistantMessage("older") : makeUserMessage("Second", 2),
+      ),
+      await seed.appendMessageAsync(buildAssistantMessage("newer")),
+    ];
+    await reconcile(scope);
+    const manager = openWindow(1);
+    expect(manager.getBranch().map((entry) => entry.id)).toEqual([ids[0], ids[2], ids[4]]);
+    const matches = (entry: SessionEntry) =>
+      entry.type === "message" && entry.message.role === "assistant";
+    const outcome = await (async () =>
+      mode === "sync"
+        ? manager.removeTrailingEntries(matches)
+        : await manager.removeTrailingEntriesAsync(
+            matches,
+            mode === "keep results" ? { [keepPendingResults]: true } : undefined,
+          ))().catch((error: unknown) => String(error));
+    const stored = SessionManager.open(scope, dir)
+      .getBranch()
+      .map((entry) => entry.id);
+    expect({ outcome, stored }).toEqual(
+      gap === "question"
+        ? { outcome: 1, stored: ids.slice(0, 4) }
+        : {
+            outcome:
+              "RangeError: Bounded transcript cleanup cannot cross the hydrated removal window",
+            stored: ids,
+          },
+    );
+  },
+);
+
 it.each(
   (["reply", "result"] as const).flatMap((matched) =>
     (["sync", "async"] as const).map((mode) => ({ matched, mode })),
