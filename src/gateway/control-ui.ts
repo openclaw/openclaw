@@ -470,7 +470,8 @@ export async function handleControlUiHttpRequest(
         publicAssetBuildId,
         opts?.sessionEntryPath,
         () => opts?.isSessionEntryCurrent?.() !== false,
-        opts?.auth?.mode === "trusted-proxy",
+        opts?.auth?.mode === "trusted-proxy" ||
+          bootstrap?.requestAuth.authMethod === "tailscale",
         bootstrap?.config,
       );
       return true;

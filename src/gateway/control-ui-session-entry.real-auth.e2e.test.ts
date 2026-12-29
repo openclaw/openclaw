@@ -319,6 +319,7 @@ describe("real HTTP authentication to canonical thread app delivery", () => {
         expect(response.status).toBe(200);
         expect(response.body).toContain("<openclaw-app");
         expect(response.body).toContain('type="module"');
+        expect(response.body).toContain('data-openclaw-proxy-session-entry="true"');
         const moduleSource = index.match(/<script[^>]*type="module"[^>]*src="([^"]+)"/u)?.[1];
         expect(moduleSource).toBeTruthy();
         expect(response.body).toContain(moduleSource!.replace("./assets/", basePath + "/assets/"));
