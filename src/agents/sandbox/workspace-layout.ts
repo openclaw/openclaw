@@ -10,7 +10,6 @@ import { MATERIALIZED_SANDBOX_SKILLS_WORKSPACE_PARTS } from "../../shared/sandbo
 import { prepareSandboxMountSources } from "../../skills/runtime/refresh.js";
 import { prepareRemoteSkillConnections } from "../../skills/runtime/remote-skills.js";
 import type { SkillEligibilityContext, SkillSnapshot, SkillUsagePath } from "../../skills/types.js";
-import { resolveAgentConfig } from "../agent-scope-config.js";
 import type { ExecPolicyOverrides } from "../exec-defaults.js";
 import { runWorkspaceFilesystemOperation } from "../workspace-filesystem.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
@@ -104,11 +103,9 @@ export async function ensureSandboxWorkspaceLayout(
   const { config, execOverrides, skillsSnapshot } = params;
   const agentId = runtime.agentId;
   const containerSkills = cfg.backend === "docker" || cfg.backend === "podman";
-  const implicitDefault =
-    cfg.docker.image === DEFAULT_SANDBOX_IMAGE &&
-    config?.agents?.defaults?.sandbox?.docker?.image === undefined &&
-    (config ? resolveAgentConfig(config, agentId)?.sandbox?.docker?.image : undefined) ===
-      undefined;
+  // An explicitly saved stock image has the same policy as the default. This
+  // selects eligibility only; admission still verifies the actual guest and mount.
+  const usesDefaultImage = cfg.docker.image === DEFAULT_SANDBOX_IMAGE;
   const contextKey = sha256Hex(
     JSON.stringify([scopeKey, cfg.backend, cfg.workspaceAccess, cfg.docker]),
   );
@@ -167,7 +164,7 @@ export async function ensureSandboxWorkspaceLayout(
               sandboxRuntime: {
                 backend,
                 guestSkillsDir,
-                implicitDefault,
+                usesDefaultImage,
                 contextKey,
                 signal: params.abortSignal,
                 onPending: (reason: string, skillName: string) => {

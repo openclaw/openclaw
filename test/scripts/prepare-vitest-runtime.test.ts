@@ -292,7 +292,7 @@ it.each(["success", "failure", "unverified service"])(
     if (outcome === "unverified service") {
       vi.mocked(gatewayService.readGatewayServiceState).mockRejectedValue(new Error("unavailable"));
     } else {
-      sync.mockImplementation(() => {
+      sync.mockImplementation(async () => {
         if (outcome === "failure") {
           throw new Error("postbuild failed");
         }

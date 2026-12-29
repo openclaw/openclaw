@@ -176,6 +176,46 @@ describe("resolveSandboxContext", () => {
     },
   );
 
+  it.each([
+    ["docker", undefined, undefined, true],
+    ["docker", "openclaw-sandbox:trixie-slim", undefined, true],
+    ["docker", "custom-sandbox:task", "openclaw-sandbox:trixie-slim", true],
+    ["docker", "openclaw-sandbox:trixie-slim", "custom-sandbox:task", false],
+    ["podman", "openclaw-sandbox:trixie-slim", undefined, true],
+    ["podman", undefined, "openclaw-sandbox:trixie-slim", true],
+    ["podman", "custom-sandbox:task", undefined, false],
+  ] as const)(
+    "uses the effective %s image for helper policy (global=%s, agent=%s)",
+    async (backend, globalImage, agentImage, usesDefaultImage) => {
+      syncSkillsToWorkspaceMock.mockClear();
+      const workspaceDir = await createSandboxFixtureDir("image-policy");
+      const config = sandboxConfig(backend, {
+        workspaceRoot: path.join(workspaceDir, "sandboxes"),
+        docker: globalImage ? { image: globalImage } : {},
+      });
+      config.agents!.entries = {
+        main: { sandbox: agentImage ? { docker: { image: agentImage } } : {} },
+      };
+      using _ = backendFixture(backend, async () =>
+        createBackend({ id: backend, runtimeId: "image-policy", runtimeLabel: "Image policy" }),
+      );
+      const context = await resolveSandboxContext({
+        config,
+        sessionKey: "agent:main:image-policy",
+        workspaceDir,
+      });
+      try {
+        expect(context?.backendId).toBe(backend);
+        expect(syncSkillsToWorkspaceMock).toHaveBeenCalled();
+        for (const [options] of syncSkillsToWorkspaceMock.mock.calls) {
+          expect(options.sandboxRuntime).toMatchObject({ usesDefaultImage });
+        }
+      } finally {
+        context?.[Symbol.dispose]?.();
+      }
+    },
+  );
+
   it("bypasses the selected main session in global scope", async () => {
     const cfg: OpenClawConfig = {
       session: { scope: "global" },

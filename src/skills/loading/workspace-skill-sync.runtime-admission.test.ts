@@ -69,7 +69,7 @@ async function createFixture(skillDirectory = "demo") {
   const selection: {
     contextKey: string;
     backend?: SandboxBackendHandle;
-    implicitDefault?: boolean;
+    usesDefaultImage?: boolean;
   } = {
     contextKey: "a".repeat(64),
   };
@@ -88,7 +88,7 @@ async function createFixture(skillDirectory = "demo") {
       eligibility,
       readOnlyTarget: true,
       sandboxRuntime: {
-        implicitDefault: selection.implicitDefault ?? true,
+        usesDefaultImage: selection.usesDefaultImage ?? true,
         guestSkillsDir: "/workspace/skills",
         contextKey: selection.contextKey,
         backend: selection.backend,
@@ -1539,7 +1539,7 @@ it.each(["bundled", "installed"] as const)(
           },
     );
     const [original] = await f.sync();
-    f.selection.implicitDefault = false;
+    f.selection.usesDefaultImage = false;
     f.admission.mockResolvedValue({ kind: "pending", reason: "Guest is stopped." });
     f.pending.mockClear();
     const selected = await f.sync();
