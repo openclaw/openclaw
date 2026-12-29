@@ -28,7 +28,7 @@ import {
   projectConfigOntoRuntimeSourceSnapshot as projectSource,
 } from "./runtime-source-projection.js";
 import { projectSetupConfigChanges } from "./source-value-projection.js";
-import type { ModelDefinitionConfig, OpenClawConfig } from "./types.js";
+import type { ModelDefinitionConfig, ModelProviderConfig, OpenClawConfig } from "./types.js";
 
 afterEach(() => resetConfigRuntimeState());
 
@@ -700,6 +700,52 @@ it("does not move concurrently saved models onto a provider that changed endpoin
     baseUrl: "https://wizard.invalid/v1",
     api: "openai-completions",
     models: [setupAdded, localOnly, ownEndpoint],
+  });
+});
+
+it("does not move concurrently saved models under provider settings that setup changed", () => {
+  const core = modelRow("core");
+  const setupAdded = modelRow("setup-added");
+  const responsesOnly = modelRow("responses-only", { api: "openai-responses" });
+  const route = { baseUrl: "https://fixture.invalid/v1", api: "openai-completions" } as const;
+  const keyed = { ...route, apiKey: "fixture-key" };
+  const withProvider = (provider: ModelProviderConfig): OpenClawConfig => ({
+    models: { providers: { fixture: provider } },
+  });
+  const base = withProvider({ ...keyed, models: [core] });
+  const saved = withProvider({ ...keyed, models: [core, responsesOnly] });
+
+  const switchedToNoAuth = projectSetupConfigChanges(
+    saved,
+    base,
+    withProvider({ ...route, auth: "none", models: [core, setupAdded] }),
+  );
+  expect(switchedToNoAuth.models?.providers?.fixture).toEqual({
+    ...route,
+    auth: "none",
+    models: [core, setupAdded],
+  });
+
+  const headers = { "x-fixture-tenant": "setup" };
+  const changedHeaders = projectSetupConfigChanges(
+    saved,
+    base,
+    withProvider({ ...keyed, headers, models: [core, setupAdded] }),
+  );
+  expect(changedHeaders.models?.providers?.fixture).toEqual({
+    ...keyed,
+    headers,
+    models: [core, setupAdded],
+  });
+
+  const unchangedSettings = projectSetupConfigChanges(
+    saved,
+    base,
+    withProvider({ ...keyed, models: [core, setupAdded] }),
+  );
+  expect(unchangedSettings.models?.providers?.fixture).toEqual({
+    ...keyed,
+    models: [core, setupAdded, responsesOnly],
   });
 });
 

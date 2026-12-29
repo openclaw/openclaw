@@ -13,15 +13,16 @@ import type { OpenClawConfig } from "./types.openclaw.js";
 
 export { projectRuntimeChangesOntoSource } from "./runtime-value-projection.js";
 
-function providerKeepsSavedRoute(
+function providerKeepsSavedSettings(
   savedProvider: ModelProviderConfig,
   writtenProvider: ModelProviderConfig,
 ): boolean {
-  return (
-    normalizeCatalogRouteBaseUrl(savedProvider.baseUrl) ===
-      normalizeCatalogRouteBaseUrl(writtenProvider.baseUrl) &&
-    savedProvider.api === writtenProvider.api
-  );
+  const settings = (provider: ModelProviderConfig) => ({
+    ...provider,
+    baseUrl: normalizeCatalogRouteBaseUrl(provider.baseUrl),
+    models: undefined,
+  });
+  return isDeepStrictEqual(settings(savedProvider), settings(writtenProvider));
 }
 
 export function projectSetupConfigChanges(
@@ -75,7 +76,7 @@ export function projectSetupConfigChanges(
         ? (projectRuntimeChangesOntoSource(source, baseline, row) as ModelDefinitionConfig) // SAFETY: Same model ID and field types in all three rows.
         : row;
     });
-    if (!providerKeepsSavedRoute(savedProvider, provider)) {
+    if (!providerKeepsSavedSettings(savedProvider, provider)) {
       continue;
     }
     for (const [key, model] of savedById) {

@@ -8,6 +8,7 @@ import {
 } from "../agents/auth-profiles/store-runtime.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import { fingerprintResolvedProviderAuth } from "../agents/execution-auth-binding.js";
+import { resolveExplicitProviderNoAuth } from "../agents/model-auth-markers.js";
 import { modelDefinition, providerConfig } from "../agents/model-auth.fixtures.test-support.js";
 import { resolveApiKeyForProviderCore } from "../agents/model-auth.js";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
@@ -376,6 +377,59 @@ it("preserves concurrently saved provider models when the provider did not exist
   expect(
     (await readSetupConfigFileSnapshot()).sourceConfig.models?.providers?.fixture?.models,
   ).toEqual([setupAdded, localOnly]);
+});
+
+it("does not save a concurrently added model under an auth mode setup switched to", async () => {
+  state = await createOpenClawTestState({ label: "wizard-concurrent-auth-switch" });
+  const core = modelDefinition("core", { reasoning: false, maxTokens: 1024 });
+  const setupAdded = modelDefinition("setup-added", { reasoning: false, maxTokens: 1024 });
+  const responsesOnly = modelDefinition("responses-only", {
+    api: "openai-responses",
+    reasoning: false,
+    maxTokens: 1024,
+  });
+  const keyed = {
+    baseUrl: "https://fixture.invalid/v1",
+    api: "openai-completions",
+    apiKey: "fixture-key",
+  } as const;
+  const initial: OpenClawConfig = {
+    gateway: { mode: "local" },
+    ...providerConfig("fixture", { ...keyed, models: [core] }),
+  };
+  await state.writeConfig(initial);
+  const { runtimeConfig: base } = await readSetupConfigFileSnapshot();
+
+  const next = structuredClone(base);
+  const wizardProvider = next.models?.providers?.fixture;
+  assert(wizardProvider);
+  delete wizardProvider.apiKey;
+  wizardProvider.auth = "none";
+  wizardProvider.models.push(structuredClone(setupAdded));
+  await state.writeConfig({
+    ...initial,
+    ...providerConfig("fixture", { ...keyed, models: [core, responsesOnly] }),
+  });
+
+  const committed = await writeWizardConfigFile(next, {
+    mergeBase: base,
+    allowConfigSizeDrop: false,
+  });
+  const persisted = (await readSetupConfigFileSnapshot()).sourceConfig.models?.providers?.fixture;
+  assert(persisted);
+  expect(persisted.auth).toBe("none");
+  expect(persisted.apiKey).toBeUndefined();
+  expect(persisted.models).toEqual([core, setupAdded]);
+  expect(committed.nextConfig.models?.providers?.fixture?.models).toEqual([core, setupAdded]);
+  for (const model of persisted.models) {
+    expect(
+      resolveExplicitProviderNoAuth({
+        provider: "fixture",
+        providerConfig: persisted,
+        modelApi: model.api,
+      }),
+    ).toMatchObject({ mode: "api-key" });
+  }
 });
 
 it("does not mix models from a concurrently created provider on a different endpoint", async () => {
