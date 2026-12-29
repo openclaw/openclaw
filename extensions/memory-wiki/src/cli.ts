@@ -29,6 +29,8 @@ import {
   WIKI_SEARCH_CORPORA,
   type MemoryWikiConfigResolver,
   type ResolvedMemoryWikiConfig,
+  type WikiSearchBackend,
+  type WikiSearchCorpus,
 } from "./config.js";
 import { ingestMemoryWikiSource } from "./ingest.js";
 import { lintMemoryWikiVault } from "./lint.js";
@@ -517,17 +519,19 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
     }
     return commandContext;
   };
-  const requireAgentCommandContext = (
-    usesAgent: (config: ResolvedMemoryWikiConfig) => boolean = () => true,
-  ) => {
+  const requireAgentCommandContext = (usesAgent: (config: ResolvedMemoryWikiConfig) => boolean) => {
     const context = requireCommandContext();
     if (context.agentSelectorError && usesAgent(context.config)) {
       throw context.agentSelectorError;
     }
     return context;
   };
-  const usesOwnerBridgeReads = (config: ResolvedMemoryWikiConfig) =>
-    config.bridge.ownership === "owner";
+  const queryUsesAgent =
+    (opts: { backend?: WikiSearchBackend; corpus?: WikiSearchCorpus }) =>
+    (config: ResolvedMemoryWikiConfig) =>
+      config.bridge.ownership === "owner" ||
+      ((opts.backend ?? config.search.backend) === "shared" &&
+        (opts.corpus ?? config.search.corpus) !== "wiki");
   const wiki = program
     .command("wiki")
     .description("Inspect and initialize the memory wiki vault")
@@ -668,7 +672,7 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
   )
     .option("--json", "Print JSON")
     .action(async (query: string, opts: WikiSearchCommandOptions) => {
-      const { agentId, appConfig, config } = requireAgentCommandContext(usesOwnerBridgeReads);
+      const { agentId, appConfig, config } = requireAgentCommandContext(queryUsesAgent(opts));
       if (opts.mode && !(WIKI_SEARCH_MODES as readonly string[]).includes(opts.mode)) {
         throw new Error(`wiki search --mode must be one of: ${WIKI_SEARCH_MODES.join(", ")}.`);
       }
@@ -702,7 +706,7 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
   )
     .option("--json", "Print JSON")
     .action(async (lookup: string, opts: WikiGetCommandOptions) => {
-      const { agentId, appConfig, config } = requireAgentCommandContext(usesOwnerBridgeReads);
+      const { agentId, appConfig, config } = requireAgentCommandContext(queryUsesAgent(opts));
       await syncMemoryWikiImportedSources({ config, appConfig });
       const result = await getMemoryWikiPage({
         config,
@@ -787,7 +791,7 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
   vaultCommand(bridge, "import", "Sync bridge-backed memory artifacts into wiki source pages")
     .option("--json", "Print JSON")
     .action(async (opts: WikiJsonOptions) => {
-      const { agentId, appConfig, config } = requireAgentCommandContext();
+      const { agentId, appConfig, config } = requireCommandContext();
       await runWikiBridgeImport({ config, appConfig, agentId, json: opts.json });
     });
 

@@ -841,7 +841,7 @@ describe("memory-wiki cli", () => {
       for (const [agent, vault] of [
         [" MARKETING ", "marketing"],
         ["_OPS-", "_ops"],
-      ]) {
+      ] as const) {
         const output = await runWiki(config, ["doctor", "--agent", agent], rosterConfig, true);
         expect(output).toContain(path.join(rootDir, vault));
       }
