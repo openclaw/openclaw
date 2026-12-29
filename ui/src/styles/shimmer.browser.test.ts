@@ -184,7 +184,7 @@ fixture.describe("Control UI shimmer", () => {
     },
   );
   const light = (text: string) =>
-    `<span class="shimmer-light" aria-hidden="true" inert><span><span data-text="${text}"></span></span></span>`;
+    `<span class="shimmer-light" inert><span><span data-text="${text}"></span></span></span>`;
   it("shimmers only running tool narration without moving its layout", async () => {
     const row = (modifier: string, part: string) =>
       `<div><button class="chat-inline-disclosure chat-tool-msg-summary chat-tool-row ${modifier}"><span class="chat-tool-disclosure__content"><span class="${part} ${modifier ? "text-shimmer" : ""}">Search sessions for release notes${modifier ? light("Search sessions for release notes") : ""}</span></span></button></div>`;
