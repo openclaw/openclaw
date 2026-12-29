@@ -106,7 +106,8 @@ const defaultConfigReader = expectDefined(
   "default config reader",
 );
 
-const readOwner = vi.hoisted(() => vi.fn());
+const { readOwner, readLock } = vi.hoisted(() => ({ readOwner: vi.fn(), readLock: vi.fn() }));
+vi.mock("../infra/gateway-lock.js", () => ({ readActiveGatewayLockIdentity: readLock }));
 vi.mock("../infra/gateway-owner-lease.js", () => ({ readGatewayOwnerLease: readOwner }));
 vi.mock("../config/config.js", () => ({
   readBestEffortConfigSnapshot: async () => ({
@@ -469,19 +470,51 @@ describe("gateway-status command", () => {
   });
 
   it.each([
+    ...(
+      [
+        ["missing password", { auth: { mode: "password" } }],
+        ["blank token", { auth: { mode: "token", token: " " } }],
+        ["ambiguous auth mode", { auth: { token: "local-token", password: "local-password" } }],
+        ["funnel without password auth", { tailscale: { mode: "funnel" } }],
+        [
+          "unresolved token",
+          {
+            auth: {
+              mode: "token",
+              token: { source: "env", provider: "default", id: "MISSING_GATEWAY_TOKEN" },
+            },
+          },
+        ],
+        [
+          "unresolved password without an explicit mode",
+          {
+            auth: {
+              password: { source: "env", provider: "default", id: "MISSING_GATEWAY_PASSWORD" },
+            },
+          },
+        ],
+      ] as const
+    ).map(([name, gateway]) => ({
+      name,
+      config: { gateway: { ...localGatewayConfig().gateway, ...gateway } },
+      opts: {},
+      expected: null,
+    })),
     {
-      name: "missing password",
+      name: "automatic token generation",
       config: {
         gateway: {
           mode: "local" as const,
           bind: "loopback" as const,
-          auth: { mode: "password" as const },
+          auth: { mode: "token" as const },
         },
       },
       opts: {},
-      expected: null,
+      expected: "gateway run",
     },
     { name: "live owner", config: localGatewayConfig(), opts: {}, expected: null },
+    { name: "unverified lock", config: localGatewayConfig(), opts: {}, expected: null },
+    { name: "active lock", config: localGatewayConfig(), opts: {}, expected: null },
     { name: "invalid config", config: localGatewayConfig(), opts: {}, expected: null },
     { name: "local", config: localGatewayConfig(), opts: {}, expected: "gateway run" },
     {
@@ -507,6 +540,16 @@ describe("gateway-status command", () => {
     if (name === "live owner") {
       readOwner.mockReturnValueOnce({ state: "live", mode: "foreground" });
     }
+    if (name === "unverified lock") {
+      readLock.mockImplementationOnce(async ({ requireInspection }) => {
+        if (requireInspection) {
+          throw new Error("Gateway lock owner identity could not be verified");
+        }
+      });
+    }
+    if (name === "active lock") {
+      readLock.mockResolvedValueOnce({ pid: 123, port: 19483 });
+    }
     if (name === "invalid config") {
       mocks.configDiagnostics.mockReturnValueOnce({ path: "config.json", issues: [] });
     }
@@ -518,6 +561,9 @@ describe("gateway-status command", () => {
     await withEnvAsync(
       {
         OPENCLAW_GATEWAY_PASSWORD: undefined,
+        OPENCLAW_GATEWAY_TOKEN: undefined,
+        MISSING_GATEWAY_TOKEN: undefined,
+        MISSING_GATEWAY_PASSWORD: undefined,
         OPENCLAW_GATEWAY_URL: opts.port ? "ws://remote.example:18789" : undefined,
       },
       async () => {

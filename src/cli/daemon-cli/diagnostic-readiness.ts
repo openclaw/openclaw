@@ -15,7 +15,7 @@ import { readGatewayOwnerLease } from "../../infra/gateway-owner-lease.js";
 import { LOOPBACK_PORT_PROBE_HOSTS } from "../../infra/ports-probe.js";
 import { parseTcpPortFromArgs } from "../../infra/tcp-port.js";
 import { withCommandProcessScope } from "../../process/exec-spawn.js";
-import { isLoopbackGatewayStartupEligible } from "../gateway-start-hint.js";
+import { isGatewayServiceStartupEligible } from "../gateway-start-hint.js";
 import { createCliProgress } from "../progress.js";
 import { createGatewayRestartDeadline } from "./restart-health-deadline.js";
 import { resolveGatewayRestartProbeContext } from "./restart-health-probe.js";
@@ -187,17 +187,15 @@ export async function waitForGatewayDiagnosticReadiness(opts: {
     // A shared config path can resolve differently under the service's environment.
     const command =
       opts.checkServiceStart && deadline.remainingMs() > 0 ? await nativeCommand : null;
-    if (command && command.foreignServiceAccount === undefined) {
-      const env = mergeGatewayServiceEnv(process.env, command);
+    if (command) {
       const eligible = await deadline
-        .read("diagnostic:service-start", async () => {
-          const { readDaemonStatusConfig } = await import("./status.config.js");
-          const { summary, cfg } = await readDaemonStatusConfig({
-            env,
-            configPath: resolveConfigPath(env),
-          });
-          return summary.valid && isLoopbackGatewayStartupEligible(cfg, command);
-        })
+        .read("diagnostic:service-start", () =>
+          isGatewayServiceStartupEligible({
+            command,
+            configPath: resolveConfigPath(process.env),
+            port,
+          }),
+        )
         .catch(() => false);
       opts.signal?.throwIfAborted();
       if (eligible) {

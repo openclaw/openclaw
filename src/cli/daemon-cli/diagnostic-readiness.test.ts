@@ -140,13 +140,15 @@ it.each<{ envUrl?: string; url?: string; config?: OpenClawConfig }>([
 
 it.each([
   [{ GATEWAY_MODE: "local" }, [], true],
+  [{}, [], false],
   [{ GATEWAY_MODE: "remote" }, [], false],
   [{ GATEWAY_MODE: "local" }, ["--bind=lan"], false],
   [{ GATEWAY_MODE: "local" }, ["--auth=password"], false],
   [{ GATEWAY_MODE: "local", GATEWAY_AUTH_MODE: "password" }, [], false],
 ] as const)(
-  "checks the stopped service's environment %j and arguments %j independently of shell credentials",
+  "checks the stopped service's environment %j and arguments %j independently of shell variables",
   async (environment, args, expected) => {
+    vi.stubEnv("GATEWAY_MODE", "local");
     vi.stubEnv("OPENCLAW_GATEWAY_PASSWORD", "shell-only");
     readCommand.mockResolvedValue({
       programArguments: [...nativeCommand.programArguments, ...args],

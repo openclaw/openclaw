@@ -49,7 +49,10 @@ import {
 import { withLiveStateReads } from "../../state/artifact-preserving-state-reads.js";
 import { VERSION } from "../../version.js";
 import { resolveGatewayLocalPortOverride } from "../gateway-port-option.js";
-import { isLoopbackGatewayStartupEligible } from "../gateway-start-hint.js";
+import {
+  isGatewayServiceStartupEligible,
+  isLoopbackGatewayStartupEligible,
+} from "../gateway-start-hint.js";
 import { parseTimeoutMsWithFallback } from "../parse-timeout.js";
 import { formatGatewayServiceInstallationDrift, type GatewayCrashHistory } from "./shared.js";
 import { readDaemonStatusConfig } from "./status.config.js";
@@ -85,6 +88,7 @@ async function loadDaemonConfigContext(
     mergedDaemonEnv,
     cliCfg: cliConfigRead.cfg,
     daemonCfg: daemonConfigRead.cfg,
+    staticDaemonConfig: daemonConfigRead.mode === "fast" ? daemonConfigRead.cfg : undefined,
     cliConfigSummary: cliConfigRead.summary,
     daemonConfigSummary: daemonConfigRead.summary,
     configMismatch: cliConfigRead.summary.path !== daemonConfigRead.summary.path,
@@ -258,6 +262,7 @@ async function gatherDaemonStatusImpl(
     mergedDaemonEnv,
     cliCfg,
     daemonCfg,
+    staticDaemonConfig,
     cliConfigSummary,
     daemonConfigSummary,
     configMismatch,
@@ -425,19 +430,32 @@ async function gatherDaemonStatusImpl(
   const shouldProbe =
     opts.probe &&
     (!opts.probeForPluginVersionOnly || !doctorRead || canInspectRestartPluginVersions);
+  const localStartupEligible =
+    shouldProbe &&
+    !opts.rpc.json &&
+    !hasUrlOverride &&
+    !configMismatch &&
+    cliConfigSummary.valid &&
+    daemonConfigSummary.valid &&
+    isLoopbackGatewayStartupEligible(cliCfg) &&
+    (!serviceTargetsProbe ||
+      (daemonPort === summary.cliPort &&
+        resolveStateDir(mergedDaemonEnv) === resolveStateDir(process.env) &&
+        (!loaded || Boolean(targetServiceCommand)))) &&
+    (!targetServiceCommand ||
+      (await isGatewayServiceStartupEligible({
+        command: targetServiceCommand,
+        port: daemonPort,
+        configPath: daemonConfigSummary.path,
+        staticConfig: staticDaemonConfig,
+      }).catch(() => false)));
   const rpc = shouldProbe
     ? await import("./probe.js").then(({ probeGatewayStatus }) =>
         probeGatewayStatus({
           url: probeUrl,
           ...(probeUrlOverride ? { urlOverride: probeUrlOverride } : {}),
           localPortOverride,
-          localStartupEligible:
-            isLoopbackGatewayStartupEligible(cliCfg) &&
-            isLoopbackGatewayStartupEligible(daemonCfg, targetServiceCommand) &&
-            (!serviceTargetsProbe ||
-              (daemonPort === summary.cliPort &&
-                resolveStateDir(mergedDaemonEnv) === resolveStateDir(process.env) &&
-                (!loaded || Boolean(targetServiceCommand)))),
+          localStartupEligible,
           token: daemonProbeAuth?.token,
           password: daemonProbeAuth?.password,
           config: {

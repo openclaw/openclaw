@@ -8,6 +8,7 @@ import { afterEach, assert, beforeEach, describe, expect, it, onTestFinished, vi
 import { WebSocketServer } from "ws";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../../test/helpers/tls-fixture.js";
+import { resolveConfigEnvVars } from "../../config/env-substitution.js";
 import { REDACTED_SENTINEL } from "../../config/redact-sentinel.js";
 import type { ExtraGatewayService } from "../../daemon/inspect.js";
 import type { ForeignLaunchdJob } from "../../daemon/launchd-foreign-jobs.js";
@@ -204,16 +205,20 @@ vi.mock("../../config/paths.js", async (importOriginal) => ({
 
 vi.mock("../../config/io.runtime.js", () => ({
   createConfigIO: ({
+    env,
     configPath,
     observe,
     pluginValidation,
   }: {
+    env: NodeJS.ProcessEnv;
     configPath: string;
     observe?: boolean;
     pluginValidation?: "full" | "skip";
   }) => {
     const isDaemon = configPath.includes("/openclaw-daemon/");
-    const runtimeConfig = isDaemon ? daemonLoadedConfig : cliLoadedConfig;
+    const runtimeConfig = isDaemon
+      ? resolveConfigEnvVars(daemonLoadedConfig, env, { onMissing: () => {} })
+      : cliLoadedConfig;
     const warnings = isDaemon ? daemonConfigWarnings : cliConfigWarnings;
     createConfigIOCalls(configPath, pluginValidation, observe);
     return {
@@ -438,6 +443,7 @@ describe("gatherDaemonStatus", () => {
       return await readFile(filePath, options);
     });
     envSnapshot = captureEnv([
+      "GATEWAY_MODE",
       "OPENCLAW_STATE_DIR",
       "OPENCLAW_CONFIG_PATH",
       "OPENCLAW_GATEWAY_PORT",
@@ -594,6 +600,7 @@ describe("gatherDaemonStatus", () => {
     "checks service launch overrides $args",
     async ({ args }) => {
       setTestEnvValue("OPENCLAW_STATE_DIR", daemonEnvironment.OPENCLAW_STATE_DIR);
+      setTestEnvValue("OPENCLAW_CONFIG_PATH", daemonEnvironment.OPENCLAW_CONFIG_PATH);
       daemonLoadedConfig = cliLoadedConfig = { gateway: { mode: "local", bind: "loopback" } };
       serviceReadCommand.mockResolvedValueOnce({
         programArguments: ["/bin/node", "cli", "gateway", "--port", "18789", ...args],
@@ -608,6 +615,12 @@ describe("gatherDaemonStatus", () => {
     ["service environment", undefined, true, true],
     ["saved password", "from-config", false, true],
     [
+      "config environment",
+      { source: "env", provider: "default", id: "SERVICE_TEST_PASSWORD" },
+      false,
+      true,
+    ],
+    [
       "shell-only reference",
       { source: "env", provider: "default", id: "OPENCLAW_GATEWAY_PASSWORD" },
       false,
@@ -620,6 +633,7 @@ describe("gatherDaemonStatus", () => {
       setTestEnvValue("OPENCLAW_CONFIG_PATH", daemonEnvironment.OPENCLAW_CONFIG_PATH);
       setTestEnvValue("OPENCLAW_GATEWAY_PASSWORD", "shell-only");
       daemonLoadedConfig = {
+        env: { vars: { SERVICE_TEST_PASSWORD: "from-config" } },
         gateway: { mode: "local", bind: "loopback", auth: { mode: "password", password } },
       };
       serviceReadCommand.mockResolvedValueOnce({
@@ -631,6 +645,21 @@ describe("gatherDaemonStatus", () => {
       });
       await gatherStatus({ deep: true });
       expect(probeInput().localStartupEligible).toBe(expected);
+    },
+  );
+  it.each([undefined, "local", "remote"])(
+    "resolves the installed mode independently of the shell (unit value: %s)",
+    async (mode) => {
+      setTestEnvValue("OPENCLAW_STATE_DIR", daemonEnvironment.OPENCLAW_STATE_DIR);
+      setTestEnvValue("OPENCLAW_CONFIG_PATH", daemonEnvironment.OPENCLAW_CONFIG_PATH);
+      setTestEnvValue("GATEWAY_MODE", "local");
+      daemonLoadedConfig = { gateway: { mode: "${GATEWAY_MODE}", bind: "loopback" } };
+      serviceReadCommand.mockResolvedValueOnce({
+        programArguments: ["gateway", "--port", "18789"],
+        environment: { ...daemonEnvironment, ...(mode ? { GATEWAY_MODE: mode } : {}) },
+      });
+      await gatherStatus();
+      expect(probeInput().localStartupEligible).toBe(mode === "local");
     },
   );
   it("withholds startup for a different service state directory sharing the config", async () => {
