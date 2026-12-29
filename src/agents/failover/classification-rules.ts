@@ -184,7 +184,7 @@ export function toReasonClassification(reason: FailoverReason): FailoverClassifi
   return { kind: "reason", reason };
 }
 export function toPluginClassification(
-  classification: ProviderFailoverReason,
+  classification: ProviderFailoverReason | FailoverReason,
 ): FailoverClassification {
   const reason = typeof classification === "string" ? classification : classification.reason;
   return reason === "context_overflow"

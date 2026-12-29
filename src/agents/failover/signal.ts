@@ -1,12 +1,21 @@
 import { FAILOVER_REASONS as PROTOCOL_FAILOVER_REASONS } from "../../../packages/gateway-protocol/src/failover-reasons.js";
 
 export const FAILOVER_REASONS = PROTOCOL_FAILOVER_REASONS;
-export type FailoverReason = (typeof FAILOVER_REASONS)[number];
+type ProtocolFailoverReason = (typeof FAILOVER_REASONS)[number];
+export type FailoverReason = ProtocolFailoverReason | "interrupted";
 export type ProviderFailoverReason =
-  | FailoverReason
-  | { reason: FailoverReason; retryDelaysMs?: readonly number[] };
+  | ProtocolFailoverReason
+  | { reason: ProtocolFailoverReason; retryDelaysMs?: readonly number[] };
 
-function isFailoverReason(value: unknown): value is FailoverReason {
+export function toProtocolFailoverReason(reason: FailoverReason): ProtocolFailoverReason {
+  return reason === "interrupted" ? "unclassified" : reason;
+}
+
+export function readFailoverReason(value: unknown): FailoverReason | undefined {
+  return value === "interrupted" || isFailoverReason(value) ? value : undefined;
+}
+
+function isFailoverReason(value: unknown): value is ProtocolFailoverReason {
   return typeof value === "string" && FAILOVER_REASONS.some((reason) => reason === value);
 }
 
@@ -35,7 +44,7 @@ export function normalizeProviderFailoverReason(
     }
   }
   // SAFETY: The reason and every optional retry delay were validated above; preserve the plugin result.
-  return value as { reason: FailoverReason; retryDelaysMs?: readonly number[] };
+  return value as { reason: ProtocolFailoverReason; retryDelaysMs?: readonly number[] };
 }
 export type FailoverSignal = {
   status?: number;

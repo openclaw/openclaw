@@ -32,6 +32,11 @@ it("offers continuation only for the last failed user turn when the session lack
   const cause = { provider: "test", failoverReason: "interrupted" };
   const card = { openclawRunError: { runId, summary: "Interrupted", cause } };
   expect(chatFailureRunId(null, session, [input, card])).toBe(runId);
+  const failed = sessionRow({ status: "failed", lastRunId: runId }).sessions[0];
+  const injected = { role: "assistant", provider: "openclaw", model: "gateway-injected" };
+  expect(chatFailureRunId(null, failed, [input, card, injected])).toBe(runId);
+  const reply = { role: "assistant", __openclaw: { runId }, content: "Done" };
+  expect(chatFailureRunId(null, failed, [input, card, reply])).toBeUndefined();
   expect(chatFailureRunId(null, session, [card])).toBeUndefined();
   const live = { runId: "new", summary: "New failure", failureCause: cause };
   expect(chatFailureRunId(live, session, [input, card])).toBe("new");

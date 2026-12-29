@@ -354,7 +354,7 @@ describe("resolveTransientCronRetryDecision", () => {
   it.each([
     ["at", "HTTP 529", "overloaded"],
     ["every", "HTTP 529", "overloaded"],
-    ["at", "This operation was aborted", "interrupted"],
+    ["at", "This operation was aborted", "unclassified"],
   ] as const)("retries %s jobs after %s", async (scheduleKind, error, reason) => {
     const job = makeJob(scheduleKind);
     await executeAndApply(job, {

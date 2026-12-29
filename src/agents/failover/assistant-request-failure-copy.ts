@@ -4,7 +4,6 @@ import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion"
 import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coercion";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { FAILOVER_REASONS } from "../../../packages/gateway-protocol/src/failover-reasons.js";
 import type { GatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { DEGENERATE_OUTPUT_ERROR_CODE } from "../../llm/types.js";
@@ -59,7 +58,7 @@ import {
 } from "./message-patterns.js";
 import { classifySpecificProviderAccessFailure } from "./provider-access-failure.js";
 import { extractFailoverSignalDetails } from "./signal-details.js";
-import type { FailoverReason } from "./signal.js";
+import { readFailoverReason, type FailoverReason } from "./signal.js";
 
 export const ERROR_PREFIX_RE =
   /^(?:error|(?:[a-z][\w-]*\s+)?api\s*error|openai\s*error|anthropic\s*error|gateway\s*error|codex\s*error|request failed|failed|exception)(?:\s+\d{3})?[:\s-]+/i;
@@ -856,7 +855,7 @@ export function renderRecordedAssistantFailureCopy(
     ? renderAssistantRequestFailureCopy({
         storageFailure,
         code: typeof observed.code === "string" ? observed.code : undefined,
-        reason: FAILOVER_REASONS.find((reason) => reason === observed.reason),
+        reason: readFailoverReason(observed.reason),
       })
     : undefined;
   if (observedCopy) {

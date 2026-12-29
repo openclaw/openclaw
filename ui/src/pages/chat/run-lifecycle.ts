@@ -4,6 +4,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { plainTextProviderRejection } from "../../../../src/shared/provider-rejection-text.js";
 import { readRunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
+import { isExcludedFromModelReplay } from "../../../../src/shared/transcript-only-openclaw-assistant.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionRunStatus, SessionsListResult } from "../../api/types.ts";
 import {
@@ -87,13 +88,20 @@ export function chatFailureRunId(
   if (!messages || (!current && !failed)) {
     return current;
   }
-  const latest = messages.at(-1);
+  let index = messages.length - 1;
+  while (index >= 0 && isExcludedFromModelReplay(messages[index])) {
+    index--;
+  }
+  const latest = messages[index];
   const receipt = readRunFailureNotice(latest);
   if (error?.runId && receipt && receipt.runId !== error.runId) {
     return error.runId;
   }
-  if (!receipt && !error && readChatThreadMessageIdentity(latest)?.role === "assistant") {
-    return undefined;
+  if (!receipt && !error && current) {
+    const identity = readChatThreadMessageIdentity(latest);
+    if (identity?.role === "assistant" && identity.runId === current) {
+      return undefined;
+    }
   }
   const reason = receipt?.cause?.failoverReason ?? error?.failureCause?.failoverReason;
   if (
@@ -109,8 +117,8 @@ export function chatFailureRunId(
   if (!runId || (receipt && receipt.runId !== runId)) {
     return undefined;
   }
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const message = messages[i];
+  for (; index >= 0; index--) {
+    const message = messages[index];
     const identity = readChatThreadMessageIdentity(message);
     if (identity?.runId && identity.runId !== runId) {
       return undefined;

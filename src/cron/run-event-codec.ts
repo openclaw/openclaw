@@ -1,3 +1,4 @@
+import { toProtocolFailoverReason, type FailoverReason } from "../agents/failover/signal.js";
 import type { CronRunLogEntry } from "./run-log-types.js";
 import type { CronEvent } from "./types.js";
 
@@ -18,7 +19,7 @@ function resolveCronRunEndedAt(event: CronFinishedEvent, fallbackTs: number): nu
 export function cronRunLogEntryFromEvent(
   event: CronFinishedEvent,
   fallbackTs: number,
-  errorReason: CronRunLogEntry["errorReason"],
+  errorReason: FailoverReason | undefined,
 ): CronRunLogEntry {
   return {
     ts: resolveCronRunEndedAt(event, fallbackTs),
@@ -27,7 +28,7 @@ export function cronRunLogEntryFromEvent(
     status: event.status,
     completionStatus: event.completionStatus,
     error: event.error,
-    errorReason,
+    errorReason: errorReason && toProtocolFailoverReason(errorReason),
     summary: event.summary,
     result: event.result,
     diagnostics: event.diagnostics,

@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { toProtocolFailoverReason } from "../../agents/failover/signal.js";
 import { keepsLearning } from "../../agents/knowledge-scribe-scope.js";
 import { resolveCronTriggerMinIntervalMs } from "../../config/cron-limits.js";
 import { ACTIVE_WINDOW_LOOKAHEAD_MS, firstCronActiveTimeInRange } from "../active-hours.js";
@@ -159,8 +160,9 @@ export function applyJobResult(
   job.state.lastError = result.interruptedByRestart ? STARTUP_INTERRUPTED_ERROR : result.error;
   job.state.lastDiagnostics = normalizeCronRunDiagnostics(result.diagnostics);
   job.state.lastDiagnosticSummary = summarizeCronRunDiagnostics(job.state.lastDiagnostics);
-  job.state.lastErrorReason =
+  const errorReason =
     result.status === "error" && typeof result.error === "string" ? result.errorReason : undefined;
+  job.state.lastErrorReason = errorReason && toProtocolFailoverReason(errorReason);
   if (result.status === "error") {
     state.deps.log.warn(
       {
@@ -484,7 +486,7 @@ export function applyJobResult(
         const retryDecision = resolveTransientCronRetryDecision({
           error: result.error,
           errorClassification: result.errorClassification,
-          lastErrorReason: job.state.lastErrorReason,
+          lastErrorReason: errorReason,
           executionStarted: result.executionStarted,
           hadPotentialSideEffects: result.hadPotentialSideEffects,
           consecutiveErrors:
@@ -597,7 +599,7 @@ export function applyJobResult(
       const retryDecision = resolveTransientCronRetryDecision({
         error: result.error,
         errorClassification: result.errorClassification,
-        lastErrorReason: job.state.lastErrorReason,
+        lastErrorReason: errorReason,
         executionStarted: result.executionStarted,
         hadPotentialSideEffects: result.hadPotentialSideEffects,
         consecutiveErrors: job.state.consecutiveErrors,

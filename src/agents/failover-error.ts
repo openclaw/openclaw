@@ -468,6 +468,13 @@ function resolveFailoverClassificationFromErrorInternal(
         providerHint,
       );
       if (nestedClassification) {
+        if (
+          nestedClassification.kind === "reason" &&
+          nestedClassification.reason === "interrupted" &&
+          isTimeoutError(err)
+        ) {
+          continue;
+        }
         return nestedClassification;
       }
     }

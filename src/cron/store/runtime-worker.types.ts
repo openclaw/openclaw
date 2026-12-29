@@ -1,3 +1,4 @@
+import type { FailoverReason } from "../../agents/failover/signal.js";
 import type { SessionEntryCurrentSource } from "../../config/sessions/session-entry-current.types.js";
 import type { CronConfig } from "../../config/types.cron.js";
 import type { LegacyOpenClawIdMemberRoleImport } from "../../gateway/openclaw-id/member-source-role-import.js";
@@ -9,7 +10,6 @@ import type { ExecApprovalsFile } from "../../infra/exec-approvals-core.js";
 import type { PluginStateNamespaceReplacement } from "../../plugin-state/plugin-state-store.retention.js";
 import type { AgentDeletionRecoveryHoldPredicate } from "../../state/agent-deletion-journal-recovery.kernel.js";
 import type { CronJobConfigRevisionResult } from "../config-revision.js";
-import type { CronRunLogEntry } from "../run-log-types.js";
 import type { CronJobScratchWriteInput, CronJobScratchWriteOutcome } from "../scratch-contract.js";
 import type {
   CronNotificationIntent,
@@ -169,7 +169,7 @@ export type CronRunEventPlan = {
 export type CronRunFinalizationOutcome = CronJobExecutionResult & {
   ifEnabledRun?: boolean;
   remainingTimeoutMs?: number;
-  errorReason: CronRunLogEntry["errorReason"];
+  errorReason: FailoverReason | undefined;
   jobId: string;
   job: CronJob;
   taskRunId?: string;

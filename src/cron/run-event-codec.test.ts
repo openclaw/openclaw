@@ -18,7 +18,10 @@ describe("cronRunLogEntryFromEvent", () => {
     expect(entry.errorReason).toBeUndefined();
   });
 
-  it("preserves explicit script timeout classification in run history", () => {
+  it.each([
+    ["timeout", "timeout"],
+    ["interrupted", "unclassified"],
+  ] as const)("stores a compatible reason for %s in run history", (reason, expected) => {
     const entry = cronRunLogEntryFromEvent(
       {
         jobId: "script-job",
@@ -28,9 +31,9 @@ describe("cronRunLogEntryFromEvent", () => {
         error: "cron script failed",
       },
       1,
-      "timeout",
+      reason,
     );
 
-    expect(entry).toMatchObject({ errorReason: "timeout", completionStatus: "failed" });
+    expect(entry).toMatchObject({ errorReason: expected, completionStatus: "failed" });
   });
 });

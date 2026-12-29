@@ -280,11 +280,16 @@ describe("failover-error", () => {
       { status: 400, type: "invalid_request_error", message: "Request was aborted" },
       "format",
     );
+    expectReason(
+      Object.assign(createCausedAbortError("timeout"), { cause: { status: 429 } }),
+      "rate_limit",
+    );
     const watchdog = coerceToFailoverError(createCausedAbortError("watchdog"));
     expect(readAgentRunAbortCause(watchdog)).toBe("watchdog");
     expectReason(createCausedAbortError("user-stop"), null);
     expectReasons("timeout", [
       createCausedAbortError("timeout"),
+      Object.assign(createCausedAbortError("timeout"), { cause: abort }),
       { status: 408, message: abort.message },
       "The operation was aborted due to timeout",
     ]);

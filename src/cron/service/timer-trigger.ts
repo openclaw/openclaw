@@ -1,3 +1,4 @@
+import type { FailoverReason } from "../../agents/failover/signal.js";
 import { resolveCronDeliveryPlan } from "../delivery-plan.js";
 import { isCronTimeoutErrorText } from "../execution-error-constants.js";
 import { type CronRetryOn, resolveCronExecutionRetryHint } from "../retry-hint.js";
@@ -141,7 +142,7 @@ export function holdsFailureNotificationForRetry(
 export function resolveTransientCronRetryDecision(params: {
   error: string | undefined;
   errorClassification?: CronRunErrorClassification;
-  lastErrorReason?: CronJob["state"]["lastErrorReason"];
+  lastErrorReason?: FailoverReason;
   executionStarted?: boolean;
   hadPotentialSideEffects?: boolean;
   consecutiveErrors: number | undefined;
