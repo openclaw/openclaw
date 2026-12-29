@@ -4067,12 +4067,18 @@ extension NodeAppModel {
         return !agents.contains(agent)
     }
 
-    func allowsChatSubmission(in chat: OpenClawChatViewModel) -> Bool {
+    func isHomeReroute(from old: OpenClawChatSessionTarget?, to new: OpenClawChatSessionTarget?) -> Bool {
+        guard let old, let new, new.sessionKey == self.mainSessionKey else { return false }
+        let previousAgent = OpenClawChatSessionKey.agentID(from: old.sessionKey) ?? old.agentID
+        return self.isChatHome(old.sessionKey, agentID: previousAgent)
+    }
+
+    func allowsChatSubmission(in chat: OpenClawChatViewModel, forDraft: Bool = false) -> Bool {
         let owner = self.chatPresentation
         guard owner.viewModel === chat, owner.isCurrent(appModel: self), !chat.isQuestionAuthorityRetired
         else { return false }
         let agent = OpenClawChatSessionKey.agentID(from: chat.sessionKey) ?? chat.currentSessionTarget.agentID
-        let needsAgent = chat.isNewChatDraft || self.isChatHome(chat.sessionKey, agentID: agent)
+        let needsAgent = forDraft || chat.isNewChatDraft || self.isChatHome(chat.sessionKey, agentID: agent)
         if !self.operatorConnected {
             guard needsAgent, let agents = self.confirmedAgentIDs else { return true }
             return agent.map(agents.contains) == true

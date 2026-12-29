@@ -167,6 +167,7 @@ private final class SessionActionTransport: @unchecked Sendable, ChatTransportSt
     private let state = SessionActionTransportState()
     private let createGate: SessionActionCompletionGate?
     private let resetGate: SessionActionCompletionGate?
+    private let createFailure: GatewayResponseError?
     private let createIsUnsupported: Bool
     private let directCreateSupported: Bool
     private let forkGate: SessionActionCompletionGate?
@@ -192,6 +193,7 @@ private final class SessionActionTransport: @unchecked Sendable, ChatTransportSt
     init(
         createGate: SessionActionCompletionGate? = nil,
         resetGate: SessionActionCompletionGate? = nil,
+        createFailure: GatewayResponseError? = nil,
         createIsUnsupported: Bool = false,
         directCreateSupported: Bool = false,
         forkGate: SessionActionCompletionGate? = nil,
@@ -216,6 +218,7 @@ private final class SessionActionTransport: @unchecked Sendable, ChatTransportSt
     {
         self.createGate = createGate
         self.resetGate = resetGate
+        self.createFailure = createFailure
         self.createIsUnsupported = createIsUnsupported
         self.directCreateSupported = directCreateSupported
         self.forkGate = forkGate
@@ -385,6 +388,7 @@ private final class SessionActionTransport: @unchecked Sendable, ChatTransportSt
     func acquireNewSessionRouteLease() async -> OpenClawChatNewSessionRouteLease? {
         let state = self.state
         let createGate = self.createGate
+        let createFailure = self.createFailure
         let createIsUnsupported = self.createIsUnsupported
         return OpenClawChatNewSessionRouteLease(
             loadAgents: { onUpdate in
@@ -397,6 +401,7 @@ private final class SessionActionTransport: @unchecked Sendable, ChatTransportSt
                 if index == 0 {
                     await createGate?.suspendCompletion()
                 }
+                if let createFailure { throw createFailure }
                 if createIsUnsupported {
                     throw NSError(
                         domain: "OpenClawChatTransport",
@@ -522,9 +527,16 @@ private struct BatchTestError: LocalizedError {
 
 @MainActor
 struct ChatViewModelSessionActionTests {
-    @Test(arguments: [true, false])
-    func `a private draft never sends before its own incognito session exists`(refused: Bool) async throws {
-        let transport = SessionActionTransport(createIsUnsupported: refused, sendSucceeds: true)
+    @Test(arguments: [nil, "FORBIDDEN", "UNAVAILABLE"] as [String?])
+    func `a private draft never sends before its own incognito session exists`(code: String?) async throws {
+        let failure = code.map {
+            GatewayResponseError(
+                method: "sessions.create",
+                code: $0,
+                message: $0 == "FORBIDDEN" ? "missing scope: operator.admin" : "temporarily unavailable",
+                details: nil)
+        }
+        let transport = SessionActionTransport(createFailure: failure, sendSucceeds: true)
         let chat = OpenClawChatViewModel(sessionKey: "agent:bravo:dashboard:incognito-source", transport: transport)
         defer { chat.detachTransport() }
         chat.usesIncognitoDrafts = true
@@ -534,13 +546,23 @@ struct ChatViewModelSessionActionTests {
         let request = OpenClawChatGatewayRequests.createSession(
             key: key, agentID: "charlie", label: nil, parentSessionKey: nil, worktree: nil)
         #expect(request.params["incognito"]?.value as? Bool == true)
+        await chat.bootstrapTask?.value
+        #expect(await transport.historySessionKeys().isEmpty)
+        #expect(!chat.isLoading)
+        #expect(chat.errorText == nil)
         #expect(await transport.createdKeys().isEmpty)
         chat.input = "Private follow-up"
         await chat.send()?.value
         #expect(await transport.createdKeys() == [key])
-        #expect(await transport.sentSessionKeys() == (refused ? [] : [key]))
+        #expect(await transport.sentSessionKeys() == (code == nil ? [key] : []))
         #expect(await transport.resetSessionKeys().isEmpty)
-        if refused { #expect(chat.input == "Private follow-up") }
+        if let code {
+            #expect(await transport.historySessionKeys().isEmpty)
+            #expect(chat.input == "Private follow-up")
+            let message = try #require(chat.errorText)
+            #expect(message.contains("administrator") == (code == "FORBIDDEN"))
+            #expect(message.contains("Try again") == (code == "UNAVAILABLE"))
+        }
     }
 
     @Test func `batch mutations continue after per-row failure with bounded fan-out`() async {

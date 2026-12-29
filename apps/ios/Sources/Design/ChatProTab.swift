@@ -700,11 +700,18 @@ struct ChatProTab: View {
                       self.viewModel?.gatewayHasMultiplePeople == true else { return }
                 self.showsShare = true
             }
-            .onChange(of: self.viewModel?.currentSessionTarget) { _, _ in
+            .onChange(of: self.appModel.chatViewModelOwnerID) { _, _ in
+                self.sideChat = nil
+            }
+            .onChange(of: self.viewModel?.currentSessionTarget) { previous, target in
                 self.linkedSession = nil
                 self.showsPeople = false
                 self.showsShare = false
-                self.sideChat = nil
+                if self.sideChat?.model.isNewChatDraft != true ||
+                    !self.appModel.isHomeReroute(from: previous, to: target)
+                {
+                    self.sideChat = nil
+                }
                 self.sideChatRequest = nil
             }
     }
@@ -933,7 +940,9 @@ struct ChatProTab: View {
                 .onChange(of: self.followUpMode, initial: true) { _, mode in
                     viewModel.defaultFollowUpMode = OpenClawChatQueueMode(rawValue: mode)
                 }
-                .environment(\.openClawChatSendEnabled, allowsComposer)
+                .environment(
+                    \.openClawChatSendEnabled,
+                    allowsComposer || (needsDraftAgent && self.appModel.canStartNewChat))
                 .openClawChatComposerPanels(viewModel: viewModel)
                 .confirmationDialog("Choose an agent", isPresented: self.$showsDraftAgents) {
                     if needsDraftAgent {

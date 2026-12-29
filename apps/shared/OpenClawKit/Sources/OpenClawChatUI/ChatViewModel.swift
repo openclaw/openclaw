@@ -60,6 +60,10 @@ public final class OpenClawChatViewModel {
     public var allowsDraftSubmission: (@MainActor (_ key: String) -> Bool)?
     @ObservationIgnored var newChatCommandRevision: UInt64?
 
+    var isPendingIncognitoDraft: Bool {
+        self.newChatDraft?.key == self.sessionKey && self.newChatDraft?.requiresIncognitoCreation == true
+    }
+
     public var isDraftSubmissionAllowed: Bool {
         guard self.newChatDraft?.key == self.sessionKey, let allowsDraftSubmission else { return true }
         return allowsDraftSubmission(self.sessionKey)
@@ -1261,6 +1265,10 @@ extension OpenClawChatViewModel {
         self.clearStreamingActivity()
         self.updateActiveSessionRunWithoutChatSnapshot(false)
         if self.historyDeltaCursor == nil { self.sessionId = nil }
+        if self.isPendingIncognitoDraft {
+            self.isLoading = false
+            return
+        }
         // Session, route, and branch owners reset cursors; a same-session refresh retains its accepted tip.
         let historyRequest = self.beginHistoryRequest(captureLatestUserTurn: requestedSessionKey == nil)
         let context = BootstrapContext(

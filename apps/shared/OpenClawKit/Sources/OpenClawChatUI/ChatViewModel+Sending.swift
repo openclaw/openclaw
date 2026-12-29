@@ -23,8 +23,15 @@ extension OpenClawChatViewModel {
             message.content.contains(where: \.isInlineAttachment)
     }
 
+    private var canSubmitComposerInput: Bool {
+        if self.isDraftSubmissionAllowed { return true }
+        return self.openNewChatDraft != nil && !self.usesSuggestionComposer &&
+            self.composerAttachments.isEmpty && self.composerPreparingAttachments.isEmpty &&
+            self.input.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "/new"
+    }
+
     public var canSend: Bool {
-        guard self.isDraftSubmissionAllowed else { return false }
+        guard self.canSubmitComposerInput else { return false }
         if self.usesSuggestionComposer { return self.canSubmitSuggestion }
         return !self.usesWebConversation &&
             !isSubmittingDraft &&
@@ -118,7 +125,7 @@ extension OpenClawChatViewModel {
 
     @discardableResult
     func send(queueMode: OpenClawChatQueueMode?, onLocalAcceptance: (@MainActor () -> Void)?) -> Task<Void, Never>? {
-        guard self.isDraftSubmissionAllowed, !self.usesWebConversation else { return nil }
+        guard self.canSubmitComposerInput, !self.usesWebConversation else { return nil }
         if self.usesSuggestionComposer { return self.submitSuggestion() }
         // Reserve the accepted draft before scheduling work so initial route
         // hydration cannot retire its owner before asynchronous validation starts.

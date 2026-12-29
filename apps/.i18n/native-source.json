@@ -6060,6 +6060,7 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatViewModel+SessionActions.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.74872b9b388a60cc","source":"Couldn’t switch branches."},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatViewModel+SessionActions.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.4a08bfc236c849c4","source":"Couldn’t update this chat."},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatViewModel+SessionActions.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.a87a8210362d2d72","source":"Gateway changed before the thread operation started."},
+    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatViewModel+SessionActions.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.5e3095147cdd2a2c","source":"Private chats need administrator access. Ask your Gateway administrator for help."},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatSwarmSheet.swift","kind":"ui-call","surface":"apple","id":"native.apple.99967943a1d13605","source":"Swarm"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatSwarmSheet.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.1e73fab85fd93826","source":"%lld failed"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatSwarmSheet.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.0386dd1fbc86dfae","source":"%lld queued"},

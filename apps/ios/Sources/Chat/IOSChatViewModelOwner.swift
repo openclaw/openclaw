@@ -231,6 +231,9 @@ final class IOSChatViewModelOwner {
             if controlUIInputs != nil { viewModel.inheritTranscriptPresentation(from: previousPresentation) }
         }
         viewModel.statusStrip.toasts = appModel.toasts
+        viewModel.allowsDraftSubmission = { [weak appModel, weak viewModel] _ in
+            viewModel.flatMap { appModel?.allowsChatSubmission(in: $0, forDraft: true) } ?? false
+        }
         viewModel.openNewChatDraft = { [weak appModel, weak viewModel] focusComposer in
             Self.startNewChat(in: viewModel, appModel: appModel, focusComposer: focusComposer)
         }

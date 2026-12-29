@@ -1,4 +1,5 @@
 import Foundation
+import OpenClawKit
 import OSLog
 
 private let chatSessionActionsLogger = Logger(
@@ -1388,10 +1389,18 @@ extension OpenClawChatViewModel {
             guard self.isCurrentSession(session), self.newChatDraft?.key == session.key else { return false }
             guard created.ok != false, created.key == session.key else { throw CocoaError(.coderInvalidValue) }
             self.newChatDraft?.requiresIncognitoCreation = false
-            return self.isDraftSubmissionAllowed
+            guard self.isDraftSubmissionAllowed else { return false }
+            _ = await self.syncActiveSessionSubscription(startingWith: session.key, requestingOpeningPage: false)
+            return self.isCurrentSession(session) && self.isDraftSubmissionAllowed
         } catch {
             if self.isCurrentSession(session) {
-                self.errorText = String(localized: "Couldn’t start a private chat. Try again.")
+                let response = error as? GatewayResponseError
+                if response?.isAuthorizationFailure == true || response?.code == "FORBIDDEN" {
+                    self.errorText = String(
+                        localized: "Private chats need administrator access. Ask your Gateway administrator for help.")
+                } else {
+                    self.errorText = String(localized: "Couldn’t start a private chat. Try again.")
+                }
             }
             return false
         }

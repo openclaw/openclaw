@@ -501,6 +501,41 @@ struct ChatSessionRoutingRestoreTests {
         #expect(owner.viewModel?.sessionKey == invitation)
     }
 
+    @Test @MainActor func `only local new can leave a removed draft for an allowed agent`() async throws {
+        let fixture = try RoutingRestoreFixture()
+        let app = fixture.model
+        let owner = app.chatPresentation
+        defer {
+            owner.viewModel?.detachTransport()
+            fixture.close()
+        }
+        _ = try await fixture.seed("main")
+        await app.restoreChatSessionRoutingIdentityIfNeeded()
+        app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
+        app.gatewayDefaultAgentId = "alpha"
+        let charlie = AgentSummary(id: "charlie")
+        app.gatewayAgents = [AgentSummary(id: "bravo"), charlie]
+        owner.sync(appModel: app, restoring: [])
+        let home = try #require(owner.viewModel)
+        try #require(app.startNewChatDraft(in: home))
+        owner.sync(appModel: app)
+        let draft = try #require(owner.viewModel)
+        #expect(draft.currentSessionSnapshot().deliveryAgentID == "bravo")
+        app.gatewayAgents = [charlie]
+        #expect(!app.allowsChatSubmission(in: draft))
+        for text in ["Keep", "/new with text", "/reset"] {
+            draft.input = text
+            #expect(!draft.canSend)
+        }
+        draft.input = " /NEW "
+        #expect(draft.canSend)
+        await draft.send()?.value
+        #expect(draft.isNewChatDraft)
+        #expect(draft.input.isEmpty)
+        #expect(draft.currentSessionSnapshot().deliveryAgentID == "charlie")
+        #expect(app.chatSessionKey == draft.sessionKey)
+    }
+
     @Test(arguments: [false, true])
     @MainActor func `a removed draft stays editable but cannot queue offline`(empty: Bool) async throws {
         let fixture = try RoutingRestoreFixture()
