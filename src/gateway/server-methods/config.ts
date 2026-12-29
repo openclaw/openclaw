@@ -361,7 +361,7 @@ async function commitConfigRestartWrite(params: {
       client: params.client,
       respond: writeResult.reply,
       success: { ok: true, path: writeResult.path, ...persistedConfig, changedPaths },
-      persistedConfig,
+      persistedConfig: params.onVerifiedNoop ? undefined : persistedConfig,
     })
   ) {
     writeResult.queueFollowUp();

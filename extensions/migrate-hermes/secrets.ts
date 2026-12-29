@@ -314,9 +314,6 @@ export async function applySecretItem(
   item: MigrationItem,
   targets: PlannedMigrationTargets,
 ): Promise<MigrationItem> {
-  if (item.status !== "planned") {
-    return item;
-  }
   const details = readHermesSecretDetails(item);
   const source = item.source;
   if (!details || !source) {

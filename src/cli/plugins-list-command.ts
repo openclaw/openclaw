@@ -1,5 +1,6 @@
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
+import { isConfiguredPluginPathDiagnosticCode } from "../plugins/discovery-availability.js";
 import { defaultRuntime, writeRuntimeJson, type RuntimeEnv } from "../runtime.js";
 import { quietPluginJsonLogger } from "./plugins-json-logger.js";
 
@@ -19,6 +20,23 @@ export async function runPluginsListCommand(
     config: cfg,
     ...(opts.json ? { logger: quietPluginJsonLogger } : {}),
   });
+  const inventoryDiagnostics = [...report.diagnostics];
+  for (const [index, item] of inventoryDiagnostics.entries()) {
+    if (!isConfiguredPluginPathDiagnosticCode(item.code)) {
+      continue;
+    }
+    const { formatRecoveryCommand } = await import("./command-format.js");
+    const scopeHint = (text: string) =>
+      text.replace(/openclaw doctor --fix(?=`\.$)/, (command) => formatRecoveryCommand(command));
+    inventoryDiagnostics[index] = {
+      ...item,
+      message:
+        item.fixHint && !item.message.endsWith(item.fixHint)
+          ? item.message
+          : scopeHint(item.message),
+      ...(item.fixHint ? { fixHint: scopeHint(item.fixHint) } : {}),
+    };
+  }
   const installed = report.plugins;
   const list = opts.enabled ? installed.filter((p) => p.enabled) : installed;
 
@@ -34,7 +52,7 @@ export async function runPluginsListCommand(
         const { agentHarnessIds: _agentHarnessIds, ...record } = plugin;
         return record;
       }),
-      diagnostics: report.diagnostics,
+      diagnostics: inventoryDiagnostics,
     };
     writeRuntimeJson(runtime, payload);
     return;
@@ -54,7 +72,7 @@ export async function runPluginsListCommand(
     import("./plugins-list-format.js"),
   ]);
 
-  const diagnostics = [...report.diagnostics, ...report.registryDiagnostics].filter(
+  const diagnostics = [...inventoryDiagnostics, ...report.registryDiagnostics].filter(
     (diagnostic) =>
       diagnostic.level !== "info" &&
       (diagnostic.level !== "error" ||

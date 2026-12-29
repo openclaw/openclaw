@@ -1,6 +1,7 @@
 use crate::gateway_ws::{
     routing_target, side_reply, AgentsListResult, ChatHistoryPage, ChatRoutingTarget,
-    ChatSendResult, ConfirmedTerminalReply, GatewayClient, GatewayGeneration, GatewayWsConfig,
+    ChatSendResult, ConfirmedTerminalReply, GatewayClient, GatewayGeneration, GatewayIdentity,
+    GatewayWsConfig,
 };
 use crate::quickchat_widgets::QuickChatWidgetState;
 use crate::DesktopState;
@@ -59,6 +60,11 @@ struct ActiveShortcut {
     registered: bool,
 }
 
+struct AgentSelection {
+    gateway: GatewayIdentity,
+    agent_id: String,
+}
+
 #[derive(Clone)]
 struct QuickChatRetryIdentity {
     message: String,
@@ -98,7 +104,7 @@ pub(crate) struct QuickChatShortcutPreference {
 
 #[derive(Clone)]
 pub struct QuickChatState {
-    selected_agent_id: Arc<Mutex<Option<String>>>,
+    selected_agent: Arc<Mutex<Option<AgentSelection>>>,
     active_shortcut: Arc<Mutex<ActiveShortcut>>,
     shortcuts_supported: bool,
     hide_requested: Arc<AtomicBool>,
@@ -112,7 +118,7 @@ impl QuickChatState {
         let shortcut = parse_shortcut(QUICKCHAT_SHORTCUT)
             .expect("the built-in Quick Chat shortcut must be valid");
         Self {
-            selected_agent_id: Arc::new(Mutex::new(None)),
+            selected_agent: Arc::new(Mutex::new(None)),
             active_shortcut: Arc::new(Mutex::new(ActiveShortcut {
                 accelerator: QUICKCHAT_SHORTCUT.to_string(),
                 shortcut,
@@ -543,22 +549,26 @@ impl QuickChatState {
         refresh: bool,
     ) -> Result<(AgentsListResult, Vec<QuickChatAgent>), String> {
         let generation = gateway.generation();
+        let identity = gateway.configuration(generation)?.identity();
         let catalog = gateway.agents_list(refresh).await?;
         let agents = build_agents(&catalog)?;
         gateway.with_generation(generation, || {
-            let mut selection = self
-                .selected_agent_id
-                .lock()
-                .map_err(|_| "Quick Chat agent selection is unavailable.".to_string())?;
-            if selection
-                .as_ref()
-                .is_some_and(|selected| !agents.iter().any(|agent| agent.id == selected.as_str()))
-            {
+            let mut selection = self.agent_selection()?;
+            if selection.as_ref().is_some_and(|selected| {
+                selected.gateway != identity
+                    || !agents.iter().any(|agent| agent.id == selected.agent_id)
+            }) {
                 *selection = None;
             }
             Ok(())
         })?;
         Ok((catalog, agents))
+    }
+
+    fn agent_selection(&self) -> Result<std::sync::MutexGuard<'_, Option<AgentSelection>>, String> {
+        self.selected_agent
+            .lock()
+            .map_err(|_| "Quick Chat agent selection is unavailable.".to_string())
     }
 
     async fn selected_agent(
@@ -570,13 +580,18 @@ impl QuickChatState {
         // Snapshot the pin before refreshing the catalog: a refresh clears a
         // stale pin, and the send path must see that the pin existed so it can fail
         // instead of silently rerouting the message to the default agent.
+        let generation = gateway.generation();
+        let identity = gateway.configuration(generation)?.identity();
         let pinned = self
-            .selected_agent_id
-            .lock()
-            .map_err(|_| "Quick Chat agent selection is unavailable.".to_string())?
-            .clone();
+            .agent_selection()?
+            .as_ref()
+            .filter(|selected| selected.gateway == identity)
+            .map(|selected| selected.agent_id.clone());
         let (catalog, agents) = self.agent_catalog(gateway, refresh).await?;
-        resolve_selected_agent(pinned.as_deref(), &agents, on_missing).map(|agent| (agent, catalog))
+        gateway.with_generation(generation, || {
+            resolve_selected_agent(pinned.as_deref(), &agents, on_missing)
+                .map(|agent| (agent, catalog))
+        })
     }
 
     async fn select_agent(
@@ -586,6 +601,7 @@ impl QuickChatState {
     ) -> Result<QuickChatAgent, String> {
         let agent_id = agent_id.trim();
         let generation = gateway.generation();
+        let identity = gateway.configuration(generation)?.identity();
         let (_, agents) = self.agent_catalog(gateway, false).await?;
         let selected = agents
             .iter()
@@ -593,10 +609,7 @@ impl QuickChatState {
             .cloned()
             .ok_or_else(|| format!("Unknown Quick Chat agent \"{agent_id}\"."))?;
         gateway.with_generation(generation, || {
-            let mut selection = self
-                .selected_agent_id
-                .lock()
-                .map_err(|_| "Quick Chat agent selection is unavailable.".to_string())?;
+            let mut selection = self.agent_selection()?;
             let mut retry = self
                 .retry_identity
                 .lock()
@@ -609,11 +622,10 @@ impl QuickChatState {
             {
                 *retry = None;
             }
-            *selection = if selected.is_default {
-                None
-            } else {
-                Some(selected.id.clone())
-            };
+            *selection = (!selected.is_default).then(|| AgentSelection {
+                gateway: identity,
+                agent_id: selected.id.clone(),
+            });
             Ok(())
         })?;
         Ok(selected)
@@ -2695,6 +2707,69 @@ mod tests {
             .send(Ok(json!({"runId": next_key, "status": "started"})))
             .unwrap();
         assert!(next.await.unwrap().is_ok());
+    }
+
+    #[tokio::test]
+    async fn agent_choice_stays_with_the_gateway_it_was_made_on() {
+        let catalog = json!({
+            "defaultId": "ops", "selectionRequired": true, "mainKey": "main",
+            "scope": "per-sender", "agents": [{"id": "ops"}, {"id": "research"}],
+        });
+        let mut fixture = RpcFixture::new().await;
+        let state = QuickChatState::new(true);
+        let selecting = {
+            let state = state.clone();
+            let gateway = fixture.client.clone();
+            tokio::spawn(async move { state.select_agent(&gateway, "research").await })
+        };
+        let (_, reply) = fixture.request("agents.list").await;
+        reply.send(Ok(catalog.clone())).unwrap();
+        assert_eq!(selecting.await.unwrap().unwrap().id, "research");
+
+        fixture.restart().await;
+        let sending = start_send_to(&state, &fixture, "same Gateway", "research");
+        let (_, reply) = fixture.request("agents.list").await;
+        reply.send(Ok(catalog.clone())).unwrap();
+        let (request, reply) = fixture.request("chat.send").await;
+        assert_eq!(request["params"]["sessionKey"], "agent:research:main");
+        let key = request["params"]["idempotencyKey"].clone();
+        reply
+            .send(Ok(json!({"runId": key, "status": "started"})))
+            .unwrap();
+        sending.await.unwrap().unwrap();
+
+        fixture.reconfigure("", Some("renewed-token")).await;
+        let sending = start_send_to(&state, &fixture, "renewed token", "research");
+        let (_, reply) = fixture.request("agents.list").await;
+        reply.send(Ok(catalog.clone())).unwrap();
+        let (request, reply) = fixture.request("chat.send").await;
+        assert_eq!(request["params"]["sessionKey"], "agent:research:main");
+        let key = request["params"]["idempotencyKey"].clone();
+        reply
+            .send(Ok(json!({"runId": key, "status": "started"})))
+            .unwrap();
+        sending.await.unwrap().unwrap();
+
+        fixture.reconfigure("/other", None).await;
+        let identity = {
+            let state = state.clone();
+            let gateway = fixture.client.clone();
+            tokio::spawn(async move {
+                state
+                    .selected_agent(&gateway, MissingSelection::FallBackToDefault, false)
+                    .await
+                    .map(|(agent, _)| agent.map(|agent| agent.id))
+            })
+        };
+        let (_, reply) = fixture.request("agents.list").await;
+        reply.send(Ok(catalog)).unwrap();
+        assert_eq!(identity.await.unwrap().unwrap(), None);
+        let sending = start_send_to(&state, &fixture, "draft from the old Gateway", "research");
+        assert_eq!(
+            sending.await.unwrap().err().as_deref(),
+            Some("Choose an agent before sending.")
+        );
+        fixture.no_request().await;
     }
 
     #[tokio::test]

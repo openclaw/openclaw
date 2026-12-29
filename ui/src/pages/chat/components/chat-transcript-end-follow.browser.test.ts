@@ -7,6 +7,7 @@ import { TranscriptTestHost, renderReadyRows } from "../test-helpers/chat-transc
 import { createChatTranscript } from "./chat-transcript-controller.ts";
 import type { TranscriptRow } from "./chat-transcript-layout.ts";
 import { subscribeTranscriptScroll } from "./chat-transcript-scroll-events.ts";
+import { ChatSessionVirtualizerHost } from "./chat-transcript-virtualizer-host.ts";
 
 class EndFollowFixture extends TranscriptTestHost {
   followEnabled = true;
@@ -905,6 +906,48 @@ it("does not expose unmeasured intrinsic overflow as an independent scroll range
   await settleFrames();
   expect(thread.scrollTop).toBe(original);
   expect(distance()).toBe(200);
+});
+
+it("settles a renewed Latest at the grown end and releases the next reader command", async () => {
+  const { host, thread, extent, distance } = await mountEndFollowFixture(0);
+  const session = host.transcript.renderSession("agent:main:end-follow", (current) => current);
+  if (!(session instanceof ChatSessionVirtualizerHost)) {
+    throw new Error("Expected the session virtualizer owner");
+  }
+  await expect.poll(() => host.transcript.isPositionSettled).toBe(true);
+  const issued = thread.scrollHeight - thread.clientHeight;
+  const writes: number[] = [];
+  observeNativeScroll(thread, (options, scroll) => {
+    if (options?.top !== undefined) {
+      writes.push(options.top);
+    }
+    if (options?.behavior === "smooth" && options.top === issued) {
+      // Model the virtualizer expiring its target before the native scroll arrives.
+      // The host still owns Latest while the last row grows.
+      session.virtualizer.cancelScroll();
+      return;
+    }
+    scroll();
+  });
+
+  host.transcript.scrollToEnd({ behavior: "smooth" });
+  await expect.poll(() => writes).toContain(issued);
+  host.lastRowHeight += 28;
+  host.requestRender();
+  await expect.poll(() => extent.offsetHeight).toBe(1328);
+  thread.scrollTop = issued;
+  expect(distance()).toBe(28);
+  await expect.poll(() => writes).toContain(issued + 28);
+  await expect.poll(() => session.initialRange.preparingEnd).toBe(false);
+  await settleFrames();
+  expect(session.offsetState.scrollCommand).toBeNull();
+  expect(distance()).toBe(0);
+
+  await new Promise<void>((resolve) => {
+    host.transcript.scrollToOffset(80, () => resolve());
+  });
+  await settleFrames();
+  expect(thread.scrollTop).toBe(80);
 });
 
 it("keeps a shrinking end target smooth during a native scroll", async () => {

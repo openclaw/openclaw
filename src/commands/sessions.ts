@@ -50,6 +50,7 @@ import {
   formatSessionFlagsCell,
   formatSessionKeyCell,
   formatSessionModelCell,
+  resolveSessionRowAgentId,
   toSessionDisplayRow,
 } from "./sessions-table.js";
 
@@ -136,10 +137,6 @@ const formatKindCell = (kind: SessionKind, rich: boolean) => {
   };
   return colorize(rich, colors[kind], kind);
 };
-
-function resolveSessionAgentId(sessionKey: string, storeAgentId: string): string {
-  return parseAgentSessionKey(sessionKey)?.agentId ?? storeAgentId;
-}
 
 function resolveSessionStoreDisplayPath(target: { agentId: string; storePath: string }): string {
   return resolveSqliteTargetFromSessionStorePath(target.storePath, {
@@ -243,7 +240,7 @@ export async function sessionsCommand(
       writeRuntimeJson(runtime, {
         ...jsonMetadata(),
         sessions: selected.map(({ agentId, sessionKey, entry }) => ({
-          agentId: resolveSessionAgentId(sessionKey, agentId),
+          agentId: resolveSessionRowAgentId(sessionKey, agentId),
           key: sessionKey,
           status: entry.status,
         })),
@@ -264,7 +261,7 @@ export async function sessionsCommand(
   const classifyCliProvider = prepareCliProviderClassifier(cfg);
   const sessionEntries = selected.map(({ agentId: storeAgentId, entry, sessionKey }) => {
     const row = toSessionDisplayRow(sessionKey, entry);
-    const agentId = resolveSessionAgentId(row.key, storeAgentId);
+    const agentId = resolveSessionRowAgentId(row.key, storeAgentId);
     const acpSessionKey = resolveStoredSessionKeyForAgentStore({
       cfg,
       agentId,

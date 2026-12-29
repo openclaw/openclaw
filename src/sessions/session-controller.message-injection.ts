@@ -690,7 +690,8 @@ async function beginPreparedReplyMessageInjectionTarget(
       accepted: queueAccepted,
     }) ?? { status: "rejected", reason: "runtime_rejected", errorMessage: String(error) };
     if (
-      options?.steeringTiming === "after-tool" &&
+      (options?.steeringTiming === "after-tool" ||
+        (options?.steeringTiming === "after-step" && options.isInboundUserMessage)) &&
       !queueAccepted &&
       outcome.status === "failed" &&
       outcome.error instanceof MessageInjectionAuthorityError

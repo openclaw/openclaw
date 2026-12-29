@@ -98,6 +98,12 @@ it.each([
     'web_search provider is not available: Brave (install or enable plugin "brave", then run openclaw doctor --fix)',
     ["brave"],
   ],
+  [
+    "brave",
+    { ...missingPlugins, env: { OPENCLAW_PROFILE: "default" } },
+    'web_search provider is not available: brave (install or enable plugin "brave", then run openclaw --profile default doctor --fix)',
+    ["brave"],
+  ],
   ["brvae", undefined, "unknown web_search provider: brvae", ["acme-search", "brave", "gemini"]],
 ] as const)("rejects unavailable provider %s", (provider, options, message, allowedValues) => {
   const result = validateWebSearchConfig(searchConfig(provider), options);
@@ -119,14 +125,14 @@ it.each([
   ],
   ["missing-third-party", undefined, "unknown web_search provider: missing-third-party"],
 ] as const)("warns for stale plugin config for %s", (provider, options, message) => {
-  const res = validateWebSearchConfig(searchConfig(provider, {}), options);
+  const res = validateWebSearchConfig(searchConfig(provider, {}), {
+    ...options,
+    env: { OPENCLAW_PROFILE: "work" },
+  });
   expect(res.ok).toBe(true);
-  expect(res.warnings).toContainEqual(
-    expect.objectContaining({
-      path: "tools.web.search.provider",
-      message: expect.stringContaining(message),
-    }),
-  );
+  const warning = res.warnings.find((item) => item.path === "tools.web.search.provider");
+  expect(warning?.message).toContain(message);
+  expect(warning?.message).toContain("openclaw --profile work doctor --fix");
 });
 
 it("accepts provider ids that differ from the manifest only in case or padding", () => {

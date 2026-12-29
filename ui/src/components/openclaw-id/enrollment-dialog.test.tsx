@@ -9,6 +9,7 @@ import {
 } from "../../test-helpers/gateway-client.ts";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
+import "../modal-dialog.tsx";
 import { showEnrollmentDialog } from "./enrollment-dialog.tsx";
 
 let finish: () => void;

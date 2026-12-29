@@ -613,6 +613,40 @@ describe("config cli", () => {
     });
 
     it.each([
+      ["default", "", "openclaw --profile default"],
+      ["alt", "", "openclaw --profile alt"],
+      ["dev", "", "openclaw --profile dev"],
+      ["default", "demo", "openclaw --container demo"],
+      ["", "", "openclaw"],
+    ])(
+      "scopes all text and JSON repair commands to profile %s and container %s",
+      async (profile, container, cli) => {
+        vi.stubEnv("OPENCLAW_PROFILE", profile);
+        vi.stubEnv("OPENCLAW_CONTAINER_HINT", container);
+        try {
+          setSnapshot({
+            tools: { exec: { mode: "allowlist", ask: "on-miss" } },
+            mcp: { servers: { docs: { command: "echo", disabled: true } } },
+          });
+          await expect(runConfigCommand(["config", "validate"])).rejects.toThrow(ExitError);
+          const payload = await runValidateJsonAndGetPayload();
+          const repair = `${cli} doctor --fix`;
+          for (const output of [getMockCallOutput(mockError), JSON.stringify(payload)]) {
+            expect(output).toContain("tools.exec.mode");
+            expect(output).toContain("mcp.servers.docs.disabled");
+            expect(output.match(/openclaw [^"`\n]*?doctor --fix/gu)).toEqual([
+              repair,
+              repair,
+              repair,
+            ]);
+          }
+        } finally {
+          vi.unstubAllEnvs();
+        }
+      },
+    );
+
+    it.each([
       ["--profile default", "openclaw --profile default", ".openclaw"],
       ["--profile work", "openclaw --profile work", ".openclaw-work"],
       ["--dev", "openclaw --profile dev", ".openclaw-dev"],

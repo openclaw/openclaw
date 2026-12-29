@@ -71,6 +71,7 @@ export type PendingInputMutation =
   | (PendingInputSettlementIdentity & {
       kind: "finish";
       inputId: string;
+      replayGeneration?: string;
       disposition: "cancelled" | "interrupted";
       endCause: SessionPendingInputEndCause;
       legacyOwedOutput?: { expectedLifecycleRevision: string | null };

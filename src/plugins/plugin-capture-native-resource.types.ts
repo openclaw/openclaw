@@ -2,7 +2,9 @@ import type { NativeWorkerFailure } from "../infra/worker-native-error.js";
 import type { PluginSourceCaptureStorage } from "./plugin-native-root.types.js";
 import type { PluginRecoveryCaptureInput } from "./plugin-recovery-source-copy.js";
 export const PLUGIN_CAPTURE_RESOURCE_PORT = "pluginCaptureResourcePort";
-export type PluginCaptureResourceInput = { owner: string; role: "owner" | "execution" };
+export type PluginCaptureResourceInput =
+  | { owner: string; role: "owner" | "execution" }
+  | { role: "check-retirement"; directory: string };
 export type PluginCaptureResourceCommand =
   | {
       type: "source";

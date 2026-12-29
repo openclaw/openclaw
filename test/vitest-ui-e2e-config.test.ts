@@ -212,7 +212,8 @@ function probeOwnership(
       fs.writeFileSync(outDir + "/bundle.html", "fixture");
       return lease(outDir, true);
     }
-    export async function startBuiltControlUiE2eServer(outDir) {
+    export async function startBuiltControlUiE2eServer(outDir, _bootstrap, _port, assetEncoding) {
+      if (assetEncoding !== "identity") throw new Error("expected uncompressed browser fixture assets");
       if (!fs.existsSync(${JSON.stringify(admissionsFile)})) throw new Error("preview preceded admission");
       if (outDir !== ${JSON.stringify(canonicalRoot)} || fs.readFileSync(outDir + "/bundle.html", "utf8") !== "canonical fixture") {
         throw new Error("preview did not borrow admitted artifacts");

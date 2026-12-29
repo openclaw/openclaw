@@ -105,6 +105,7 @@ import {
   validateSessionCreateIncognitoTarget,
 } from "./session-create-target.js";
 import { resolveSessionCreateVisibility } from "./session-create-visibility.js";
+import { createsIndependentSession } from "./session-creation-provenance.js";
 import {
   prepareGatewaySessionLifecycleTargets,
   projectPreparedSessionWorkspace,
@@ -355,8 +356,9 @@ async function createGatewaySessionInScope(
       return initializingSessionFailure();
     }
   }
+  const independent = createsIndependentSession(params.creation);
   const standaloneRoot = isStandaloneSessionCreate(params, {
-    parentSessionKey,
+    parentSessionKey: independent ? undefined : parentSessionKey,
     incognito,
     targetSessionKey,
     mainSessionKey: resolveAgentMainSessionKey({ cfg: params.cfg, agentId }),
@@ -432,6 +434,16 @@ async function createGatewaySessionInScope(
     params.emitCommandHooks === true ||
     params.fork === true ||
     params.authorizedPluginId !== undefined;
+  const creatorSessionId = independent ? parentSessionEntry?.sessionId : undefined;
+  const creatorSession =
+    canonicalParentSessionKey && creatorSessionId
+      ? {
+          sessionKey: canonicalParentSessionKey,
+          sessionId: creatorSessionId,
+          requesterSenderIsOwner: params.creation?.requesterSenderIsOwner === true,
+          spawnDepth: params.spawnDepth ?? 1,
+        }
+      : undefined;
   const spawnToolPolicy = resolveSpawnPolicy(params, canonicalParentSessionKey, parentSessionEntry);
   const createChildSession = async (): Promise<GatewaySessionCommitResult> => {
     commitGuard?.();
@@ -830,7 +842,12 @@ async function createGatewaySessionInScope(
             ? { delivery: normalizeSessionDeliveryState() }
             : {}),
           ...(creation && createdNewEntry
-            ? buildSessionCreationStamp({ ...creation, sandbox: creationSandbox, incognito })
+            ? buildSessionCreationStamp({
+                ...creation,
+                creatorSession,
+                sandbox: creationSandbox,
+                incognito,
+              })
             : {}),
           ...(createdNewEntry && inheritedSpawnOwner ? { owner: inheritedSpawnOwner } : {}),
           ...(visibility.value && createdNewEntry ? { visibility: visibility.value } : {}),
@@ -890,12 +907,15 @@ async function createGatewaySessionInScope(
                 },
               }
             : {}),
-          ...(existingEntry === undefined ? { spawnDepth: params.spawnDepth ?? 0 } : {}),
+          ...(existingEntry === undefined
+            ? { spawnDepth: creatorSession ? 0 : (params.spawnDepth ?? 0) }
+            : {}),
           ...(existingEntry === undefined ? spawnToolPolicy : {}),
           ...(existingEntry === undefined && incognito ? { incognito: true as const } : {}),
         };
         const explicitParentSessionKey =
-          canonicalParentSessionKey ?? normalizeOptionalString(initializedEntry.parentSessionKey);
+          (creatorSession ? undefined : canonicalParentSessionKey) ??
+          normalizeOptionalString(initializedEntry.parentSessionKey);
         const newStandaloneRoot = createdNewEntry && standaloneRoot && !explicitParentSessionKey;
         const entry: InternalSessionEntry = {
           ...initializedEntry,
@@ -904,12 +924,13 @@ async function createGatewaySessionInScope(
             overrides: params,
             newExplicitChild: createdNewEntry && Boolean(canonicalParentSessionKey),
             newStandaloneRoot,
-            newOperatorRoot: newStandaloneRoot && creation?.via === "operator",
+            newChatRoot:
+              newStandaloneRoot && (creation?.via === "operator" || Boolean(creatorSession)),
             selectedModel: initializedEntry.modelOverride,
           }),
           ...buildSessionParentLink({
             parentSessionKey: explicitParentSessionKey,
-            parent: canonicalParentSessionKey ? currentParentSessionEntry : undefined,
+            parent: explicitParentSessionKey ? currentParentSessionEntry : undefined,
             captureSpawnAuthority:
               createdNewEntry && params.creation?.via === "spawn" && Boolean(spawnToolPolicy),
             requesterSenderIsOwner: params.creation?.requesterSenderIsOwner,

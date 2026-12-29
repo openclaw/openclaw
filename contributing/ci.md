@@ -34,7 +34,10 @@ for runs already deferred by older workflow revisions.
 
 On Boat, [scheduled main validation](ci/scheduled-workflows.md#nightly-full-release-validation)
 runs at 06:07 and 18:07 UTC. Use manual dispatch to validate `main` again
-between those times.
+between those times. Scheduled runs request `ubuntu-24.04` for all nine npm
+build and check jobs. If `OPENCLAW_RELEASE_RUNNER_GROUP` is set, the runner
+must also belong to that group. See the [runner guide](ci/runners.md) for
+manual job sizes and the hosted override.
 
 The protected dependency publisher rebuilds a new hosted Linux pnpm store before
 saving it, preserving authenticated bootstrap archives and the full dependency
@@ -569,6 +572,9 @@ Short hybrid jobs use a [40-row base threshold and 45-row hosted admission limit
 Additional hybrid check offloads require [fresh hosted assignment evidence](ci/runners.md#hybrid-hosted-assignment-guard). Eligible PRs can move dependency, core type and topology checks; main pushes can also move lint and central types within the same hosted row limit. Artifact builds retain Blacksmith because their measured hosted tail leaves no room for the [15-minute routing objective](ci/routing-costs.md).
 
 Windows keeps its complete explicit test inventory in five [measured project-aligned shards](ci/runners.md#runner-backend-modes) for main and release validation. Windows-owner PRs retain the complete family; unrelated PRs omit it.
+
+On Boat, the full Node Gateway build and its four release test shards each use
+[8 vCPUs and 16 GiB](ci/release-validation/install-smoke-and-docker-e2e.md#reusable-livee2e-workflow). Gateway’s Bun jobs stay on XL.
 
 Real-Gateway browser checks use [job budgets matched to their selected runner](ci/runners.md#blacksmith-runner-capacity).
 They restore the protected full-build cache and still run private-QA preparation.

@@ -214,6 +214,7 @@ export function updateStoredChatComposerQueueItems(
   agentId?: string,
   discardRejected?: true,
   beforeNotify?: () => void,
+  retirement: { removed?: () => boolean } = {},
 ): "committed" | "superseded" | "stale" | "failed" | "unverified" {
   if (updates.length === 0) {
     return "committed";
@@ -301,6 +302,7 @@ export function updateStoredChatComposerQueueItems(
     } else {
       notifyStoredChatOutboxChanges();
     }
+    retirement.removed = isPersisted;
     return isPersisted() ? "committed" : "superseded";
   } catch {
     // Accepted Storage writes keep their payload custody even when a later read fails.

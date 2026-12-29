@@ -405,11 +405,7 @@ export async function removeTempDirectoryAsync(
 ): Promise<boolean> {
   let owner = snapshotDirectories.get(tempDir);
   if (owner?.releaseRetained) {
-    const removed = await startRemoveTempDirectory(tempDir, onFailure, owner).result;
-    if (removed) {
-      snapshotDirectories.delete(tempDir);
-    }
-    return removed;
+    return await startRemoveTempDirectory(tempDir, onFailure, owner).result;
   }
   if (owner) {
     owner.cleanupFailure = undefined;
