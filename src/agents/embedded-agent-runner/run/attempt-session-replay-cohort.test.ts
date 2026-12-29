@@ -3,7 +3,10 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../../test/helpers/promise.js";
 import { makeUserMessage } from "../../../../test/helpers/user-message.js";
-import { upsertSessionEntryCore } from "../../../config/sessions/session-accessor.js";
+import {
+  appendSessionTranscriptReport,
+  upsertSessionEntryCore,
+} from "../../../config/sessions/session-accessor.js";
 import {
   loadTranscriptEventsSync,
   readTranscriptEventRows,
@@ -14,6 +17,7 @@ import { SessionTranscriptProjectionUnavailableError } from "../../../config/ses
 import * as transcriptCohort from "../../../config/sessions/session-transcript-read-cohort.js";
 import { waitForSessionTranscriptProjection } from "../../../config/sessions/session-transcript-reconcile.js";
 import * as historyReaders from "../../../config/sessions/session-transcript-worker-readers.js";
+import { runWithoutOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context-store.js";
 import {
   SessionReplayAdmissionConflictError,
   SessionWorkStartChangedError,
@@ -223,33 +227,65 @@ describe("transcript replay cohorts", () => {
     },
   );
 
-  it.each([
-    "foreign",
-    "same-run",
-    "newer-user",
-    "prior-work",
-    "branch",
-    "two-receipts",
-    "same-run-trailing-space",
-    "foreign-trailing-space",
-  ] as const)(
-    "protects the original input when a %s failure receipt lands before admission",
-    async (change) => {
+  const helperReports = [
+    "subagent-completion",
+    "subagent-completion-notice",
+    "sessions-send-child-message",
+  ] as const;
+  const admissionInterruptions = [
+    ...(
+      [
+        "foreign",
+        "same-run",
+        "newer-user",
+        "prior-work",
+        "branch",
+        "two-receipts",
+        "same-run-trailing-space",
+        "foreign-trailing-space",
+      ] as const
+    ).map((change) => ({ change, landed: `a ${change} failure receipt` })),
+    ...helperReports.map((change) => ({ change, landed: `a ${change} report` })),
+  ];
+  it.each(admissionInterruptions)(
+    "protects the original input when $landed lands before admission",
+    async ({ change }) => {
       await withInterruptedTurn(
         false,
         async (fixture) => {
+          const report = helperReports.find((customType) => customType === change);
           const sameRun = change === "same-run" || change === "same-run-trailing-space";
           const failedRunId = sameRun
             ? fixture.attempt.runId
             : change === "foreign-trailing-space"
               ? "run-1 "
               : "foreign-run";
-          const replays = change === "foreign" || change === "foreign-trailing-space";
+          const replays =
+            report !== undefined || change === "foreign" || change === "foreign-trailing-space";
           const image = {
             type: "image" as const,
             mimeType: "image/png",
             data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/X6sAAAAASUVORK5CYII=",
           };
+          const appendHelperReport = async (customType: (typeof helperReports)[number]) => {
+            const notice = customType === "subagent-completion-notice";
+            const appended = await runWithoutOwnedSessionTranscriptWrites(() =>
+              appendSessionTranscriptReport(fixture.target, {
+                kind: "custom",
+                customTypes: [customType],
+                selectReport: () => ({
+                  customType,
+                  content: notice ? "Task update saved." : "Helper report",
+                  display: notice,
+                  ...(notice ? { excludeFromContext: true } : {}),
+                }),
+              }),
+            );
+            expect(appended.ok).toBe(true);
+          };
+          if (report === "subagent-completion-notice") {
+            await appendHelperReport(report);
+          }
           const requests: Context["messages"][] = [];
           streamMocks.streamSimple.mockImplementation((_model, context) => {
             requests.push(structuredClone(context.messages));
@@ -304,6 +340,18 @@ describe("transcript replay cohorts", () => {
               expect(
                 branch.filter((entry) => entry.type === "message" && entry.message.role === "user"),
               ).toHaveLength(1);
+              if (report) {
+                expect(
+                  loadTranscriptEventsSync(fixture.target).filter(
+                    (event) =>
+                      typeof event === "object" &&
+                      event !== null &&
+                      "customType" in event &&
+                      event.customType === report,
+                  ),
+                ).toHaveLength(1);
+                return;
+              }
               expect(
                 branch.filter(
                   (entry) =>
@@ -321,6 +369,12 @@ describe("transcript replay cohorts", () => {
             {
               images: [image],
               afterReplayPreparation: async () => {
+                if (report) {
+                  if (report !== "subagent-completion-notice") {
+                    await appendHelperReport(report);
+                  }
+                  return;
+                }
                 if (change === "newer-user" || change === "prior-work" || change === "branch") {
                   const writer = await SessionManager.openAsync(fixture.target);
                   if (change === "newer-user") {
