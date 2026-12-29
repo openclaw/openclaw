@@ -311,7 +311,7 @@ export async function streamAgentResponse(
     }
     const lastCall = content.findLastIndex((block) => block.type === "toolCall");
     for (let i = 0; i < lastCall; i++) {
-      if (recovering ? content[i]?.type === "text" : isUnphasedText(content[i])) {
+      if (content[i]?.type === "text") {
         return true;
       }
     }

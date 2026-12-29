@@ -297,13 +297,13 @@ it.each(
 
 it.each(
   (["text_end", "message_end"] as const).flatMap((blockReplyBreak) =>
-    (["lead-only", "followup", "terminal", "silent"] as const).map((outcome) => ({
+    (["lead-only", "followup", "terminal", "signed-batch", "silent"] as const).map((outcome) => ({
       blockReplyBreak,
       outcome,
     })),
   ),
 )(
-  "keeps an unmarked lead before a fresh synchronous call out of $blockReplyBreak replies ($outcome)",
+  "keeps the lead before a fresh synchronous call out of $blockReplyBreak replies ($outcome)",
   async ({ blockReplyBreak, outcome }) => {
     const lead = "I’ll check.";
     const sent: string[] = [];
@@ -318,7 +318,8 @@ it.each(
     });
     onTestFinished(() => subscription.unsubscribe());
     const beforeRead: string[][] = [];
-    const terminal = outcome === "terminal";
+    const batch = outcome === "signed-batch";
+    const terminal = outcome === "terminal" || batch;
     const tool = {
       ...makeTool("read"),
       execute: async () => {
@@ -328,7 +329,15 @@ it.each(
     };
     const partial = makeAssistantMessage([{ type: "text", text: lead }]);
     const first = makeAssistantMessage([
-      ...partial.content,
+      ...(batch
+        ? [
+            {
+              type: "text" as const,
+              text: lead,
+              textSignature: JSON.stringify({ v: 1, id: "lead", phase: "final_answer" }),
+            },
+          ]
+        : partial.content),
       { type: "toolCall", id: "fresh", name: "read", arguments: {} },
       ...(outcome === "lead-only"
         ? []
@@ -337,11 +346,16 @@ it.each(
     const { agent, requests } = captureAgent([tool], {
       streamFn: () =>
         requests.length === 1
-          ? completedResponse(first, [
-              { type: "start", partial },
-              { type: "text_delta", contentIndex: 0, delta: lead, partial },
-              { type: "text_end", contentIndex: 0, content: lead, partial },
-            ])
+          ? completedResponse(
+              first,
+              batch
+                ? []
+                : [
+                    { type: "start", partial },
+                    { type: "text_delta", contentIndex: 0, delta: lead, partial },
+                    { type: "text_end", contentIndex: 0, content: lead, partial },
+                  ],
+            )
           : completedResponse(
               makeAssistantMessage([
                 { type: "text", text: outcome === "silent" ? "NO_REPLY" : answer },
