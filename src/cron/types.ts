@@ -172,7 +172,7 @@ type MissingCreatorChannel = {
 export type CronRunErrorClassification =
   | { kind: "reason"; reason: FailoverReason }
   | MissingCreatorChannel
-  | { kind: "permanent"; recovery?: "schedule" | "enable" }
+  | { kind: "permanent"; recovery?: "schedule" | "enable" | "occurrence" }
   | { kind: "session-conflict" }
   | { kind: "transient-preflight" }
   | { kind: "aborted" };
@@ -189,7 +189,8 @@ export type CronFailureNotificationDetail =
       code: CronTriggerFailureCode;
     }
   | { kind: "human-owner-unavailable"; catalogUnavailable: boolean }
-  | { kind: "agent-stall"; classification: string };
+  | { kind: "agent-stall"; classification: string }
+  | { kind: "token-budget"; tokenBudget: number };
 
 export type CronAuthRecovery =
   | { kind: "none" }

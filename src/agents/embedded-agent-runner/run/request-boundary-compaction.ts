@@ -157,6 +157,8 @@ export function createRequestBoundaryCompaction(params: {
    */
   projectedHistory?: boolean;
   shortenedHistory?: boolean;
+  /** No later turn reads this history, so a summary is worth its wait only when the request needs it. */
+  discardsHistory?: boolean;
   timeoutMs: number;
   authProfileId?: string;
   assertActive: () => void;
@@ -684,6 +686,14 @@ export function createRequestBoundaryCompaction(params: {
       : transport.outputClamp
         ? (requiredReplyTokens(window, transport) ?? maxOutputTokens)
         : Math.max(maxOutputTokens, transportOutputTokens ?? 0);
+    if (
+      params.discardsHistory &&
+      !historyGuard.shouldCompact &&
+      retryInputTokens < outgoing.promptBudgetBeforeReserve &&
+      retryInputTokens + unmeasuredInput + summaryOutputTokens <= window
+    ) {
+      return undefined;
+    }
     const resolveSmallerSummaryReply = async (room: number): Promise<number | undefined> => {
       if (mutable || options?.thinkingBudgets) {
         return undefined;
