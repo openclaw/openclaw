@@ -558,7 +558,11 @@ final class ChatTypingFocusTests: XCTestCase {
         } else {
             app.enterScreenshotFixtureMode()
         }
-        let config = try Self.gatewayConfig(token: "synthetic-desktop-session")
+        let gatewayController = GatewayConnectionController(appModel: app, startDiscovery: false)
+        var config = try Self.gatewayConfig(token: "synthetic-desktop-session")
+        config.nodeOptions = await gatewayController.makeConnectOptions(deviceAuthGatewayID: nil)
+        var replacementConfig = try Self.gatewayConfig(token: "synthetic-pending-session")
+        replacementConfig.nodeOptions = config.nodeOptions
         app.activeGatewayConnectConfig = config
         let owner = app.chatPresentation
         owner.sync(appModel: app)
@@ -566,7 +570,6 @@ final class ChatTypingFocusTests: XCTestCase {
         defer { model.detachTransport() }
         await model.bootstrapTask?.value
         let presentationID = owner.presentationID
-        let gatewayController = GatewayConnectionController(appModel: app, startDiscovery: false)
         let rootCover = RootSidebarPresentation(isPresented: false)
         let renderedOwner = ChatTypingRenderedOwner(rootCover: rootCover)
         let controller = UIHostingController(rootView: renderedOwner
@@ -661,7 +664,7 @@ final class ChatTypingFocusTests: XCTestCase {
         if delayOwner {
             // RootTabs can still be reconciling the same route as the cover lifts.
             // The stale owner must neither open nor consume this confirmed request.
-            app.activeGatewayConnectConfig = try Self.gatewayConfig(token: "synthetic-pending-session")
+            app.activeGatewayConnectConfig = replacementConfig
             XCTAssertEqual(owner.ownerID, app.chatViewModelOwnerID)
             XCTAssertFalse(owner.isCurrent(appModel: app))
         }
@@ -710,7 +713,7 @@ final class ChatTypingFocusTests: XCTestCase {
         XCTAssertEqual(model.visibleQuestionCards.first?.status(), .pending)
 
         guard delayOwner else { return }
-        app.activeGatewayConnectConfig = try Self.gatewayConfig(token: "synthetic-pending-session")
+        app.activeGatewayConnectConfig = replacementConfig
         owner.sync(appModel: app)
         let replacement = try XCTUnwrap(owner.viewModel)
         defer { replacement.detachTransport() }
