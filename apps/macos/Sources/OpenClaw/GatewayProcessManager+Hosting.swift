@@ -349,7 +349,11 @@ extension GatewayProcessManager {
                 try await BundledRuntime.seed()
             }
             guard self.isCurrentGatewayStart(startGeneration) else { return }
-            let port = GatewayEnvironment.gatewayPort()
+            let port = try await self.appHostedGatewayPort(
+                runtime: runtime,
+                isLocalPrimary: AppStateStore.shared.connectionMode == .local,
+                startGeneration: startGeneration)
+            guard self.isCurrentGatewayStart(startGeneration) else { return }
             if await PortGuardian.shared.describe(port: port) != nil {
                 _ = await self.attachExistingGatewayIfAvailable(port: port, startGeneration: startGeneration)
                 return
@@ -377,6 +381,24 @@ extension GatewayProcessManager {
             self.appendLog("[gateway] \(error.localizedDescription)\n")
             self.logger.error("gateway child launch failed: \(error.localizedDescription, privacy: .public)")
         }
+    }
+
+    func appHostedGatewayPort(
+        runtime: BundledRuntime,
+        isLocalPrimary: Bool,
+        startGeneration: UInt64) async throws -> Int
+    {
+        let isRestored = try await OpenClawConfigFile.restoreMissingConfigFromBackup { candidate in
+            let mode = try await runtime.gatewayMode(
+                config: candidate,
+                environment: self.bundledGatewayEnvironment(runtime: runtime, hosting: .app))
+            guard self.isCurrentGatewayStart(startGeneration) else { throw CancellationError() }
+            let isUsable = isLocalPrimary ? mode == "local" : mode != nil
+            if !isUsable { self.appendLog("[gateway] openclaw.json.bak is not usable and was not restored\n") }
+            return isUsable
+        }
+        if isRestored { self.appendLog("[gateway] restored openclaw.json from openclaw.json.bak\n") }
+        return GatewayEnvironment.gatewayPort()
     }
 
     func handleChildEvent(_ event: GatewayChildSupervisor.Event, port: Int) {
