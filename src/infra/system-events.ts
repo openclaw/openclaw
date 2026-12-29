@@ -685,7 +685,7 @@ export async function prepareAutomationSystemEvents(
         const reserve = source === "transport" || !automationEndsAfterSuccess(job);
         await first.handoff.prepare(keys, assertOccurrenceCurrent, reserve ? runAtMs : undefined);
         if (reserve) {
-          awaitingSubmission = keys;
+          awaitingSubmission = source === "transport" ? keys : undefined;
           return;
         }
         const exposed = pending.map((notice) => notice.event);
