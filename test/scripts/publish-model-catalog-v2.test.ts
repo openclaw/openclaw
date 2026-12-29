@@ -144,6 +144,16 @@ function fixtureFetch() {
   });
 }
 
+function publishFixture(rootDir: string, args: string[], fetchImpl = fixtureFetch()) {
+  return runPublishModelCatalog({
+    rootDir,
+    args,
+    fetchImpl,
+    now: () => 42,
+    sourceCommit: "fixture",
+  });
+}
+
 function pairFixture(existing = true) {
   const rootDir = fixtureRoot();
   const outputs: [string, string] = [
@@ -156,14 +166,7 @@ function pairFixture(existing = true) {
       fs.writeFileSync(file, `previous v${index + 1}`);
     }
   });
-  const run = () =>
-    runPublishModelCatalog({
-      rootDir,
-      sourceCommit: "fixture",
-      now: () => 42,
-      fetchImpl: fixtureFetch(),
-      args: ["--out", outputs[0], "--out-v2", outputs[1]],
-    });
+  const run = () => publishFixture(rootDir, ["--out", outputs[0], "--out-v2", outputs[1]]);
   const recovery = (index: number) => {
     const output = outputs[index];
     if (!output) {
@@ -446,15 +449,8 @@ describe("publish model catalog v2", () => {
       for (const output of outputs) {
         fs.writeFileSync(path.join(rootDir, output), "previous catalog");
       }
-      await expect(
-        runPublishModelCatalog({
-          rootDir,
-          sourceCommit: "fixture",
-          now: () => 42,
-          fetchImpl: fixtureFetch(),
-          args: ["--out", "v1.json", ...(paired ? ["--out-v2", "v2.json"] : [])],
-        }),
-      ).rejects.toThrow(error);
+      const args = ["--out", "v1.json", ...(paired ? ["--out-v2", "v2.json"] : [])];
+      await expect(publishFixture(rootDir, args)).rejects.toThrow(error);
       for (const output of outputs) {
         expect(fs.readFileSync(path.join(rootDir, output), "utf8")).toBe("previous catalog");
       }
@@ -466,13 +462,8 @@ describe("publish model catalog v2", () => {
     const fetchImpl = fixtureFetch();
     vi.spyOn(process.stdout, "write").mockImplementation(() => true);
     vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-    await runPublishModelCatalog({
-      rootDir,
-      fetchImpl,
-      now: () => 42,
-      sourceCommit: "fixture",
-      args: ["--pricing", "--out", "v1/catalog.json", "--out-v2", "v2/catalog.json"],
-    });
+    const args = ["--pricing", "--out", "v1/catalog.json", "--out-v2", "v2/catalog.json"];
+    await publishFixture(rootDir, args, fetchImpl);
     const v1 = parseRemoteModelCatalogBundle(
       JSON.parse(fs.readFileSync(path.join(rootDir, "v1/catalog.json"), "utf8")),
     );
@@ -493,9 +484,10 @@ describe("publish model catalog v2", () => {
       expect(provider).not.toHaveProperty("defaultModel");
       expect(provider).not.toHaveProperty("defaultUtilityModel");
     }
-    expect(
-      v2.models.find((model) => model.provider === "anthropic" && model.id === "seed-0")?.input,
-    ).toEqual(["text", "image", "document"]);
+    const anthropicSeed = v2.models.find(
+      (model) => model.provider === "anthropic" && model.id === "seed-0",
+    );
+    expect(anthropicSeed?.input).toEqual(["text", "image", "document"]);
     for (const model of [
       ...Object.values(v1.providers).flatMap((provider) => provider.models),
       ...v2.models,
@@ -510,9 +502,7 @@ describe("publish model catalog v2", () => {
     expect(v2.providers.anthropic?.recommendedModels).toEqual(["seed-2"]);
     expect(v2.providers["fixture-native"]?.recommendedModels).toEqual(["paid"]);
     expect(v1.providers.anthropic).not.toHaveProperty("recommendedModels");
-    expect(
-      v2.models.find((model) => model.provider === "anthropic" && model.id === "seed-0")?.pricing,
-    ).toEqual({
+    expect(anthropicSeed?.pricing).toEqual({
       status: "known",
       currency: "USD",
       unit: "million_tokens",
@@ -569,26 +559,13 @@ describe("publish model catalog v2", () => {
       output: 15,
       source: "modelsDev",
     });
-    expect(
-      Object.keys({ ...v2.upstreamPricing, ...v2.providerPricing }).some((key) =>
-        key.startsWith("mygate-md/"),
-      ),
-    ).toBe(false);
-    expect(
-      Object.keys({ ...v2.upstreamPricing, ...v2.providerPricing }).some((key) =>
-        key.startsWith("gateway/"),
-      ),
-    ).toBe(false);
+    const pricingKeys = Object.keys({ ...v2.upstreamPricing, ...v2.providerPricing });
+    expect(pricingKeys.some((key) => key.startsWith("mygate-md/"))).toBe(false);
+    expect(pricingKeys.some((key) => key.startsWith("gateway/"))).toBe(false);
     expect(
       fetchImpl.mock.calls.filter(([url]) => url === "https://models.opencode.ai/api.json"),
     ).toHaveLength(1);
-    await runPublishModelCatalog({
-      rootDir,
-      fetchImpl: fixtureFetch(),
-      now: () => 42,
-      sourceCommit: "fixture",
-      args: ["--pricing", "--out", "v1-only.json"],
-    });
+    await publishFixture(rootDir, ["--pricing", "--out", "v1-only.json"]);
     expect(fs.readFileSync(path.join(rootDir, "v1-only.json"), "utf8")).toBe(
       fs.readFileSync(path.join(rootDir, "v1/catalog.json"), "utf8"),
     );
