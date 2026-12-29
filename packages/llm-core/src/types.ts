@@ -554,6 +554,8 @@ export interface OpenAIResponsesCompat {
   supportsInstructions?: boolean;
   cachesInstructions?: boolean;
   supportsResponsesContinuation?: boolean;
+  /** Send recordings as an `audio_url` data URL instead of the nested `input_audio` object. */
+  requiresAudioUrl?: boolean;
 }
 
 export interface AnthropicMessagesCompat {

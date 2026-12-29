@@ -221,10 +221,15 @@ function isMediaBlock(block: { type: string }) {
 }
 
 function appendResponsesUserContent(
-  content: (ResponseInputContent | ResponseInputAudio)[],
+  content: (
+    | ResponseInputContent
+    | ResponseInputAudio
+    | { type: "input_audio"; audio_url: string }
+  )[],
   blocks: ModelInputContent[],
   images: boolean,
   audio: boolean,
+  audioUrl: boolean,
 ) {
   const hasAudio = audio && blocks.some((part) => part.type === "audio");
   for (const block of blocks) {
@@ -245,6 +250,11 @@ function appendResponsesUserContent(
             : undefined;
       if (!format || !block.data.trim()) {
         content.push({ type: "input_text", text: "(audio omitted: expected WAV or MP3 audio)" });
+      } else if (audioUrl) {
+        content.push({
+          type: "input_audio",
+          audio_url: `data:${block.mimeType};base64,${block.data}`,
+        });
       } else {
         content.push({ type: "input_audio", input_audio: { data: block.data, format } });
       }
@@ -404,6 +414,10 @@ function convertResponsesMessagesWithStyle(
   );
   const nativeOpenAI = supportsNativeOpenAIResponsesEndpoint(model);
   const supportsAudio = supportsResponsesAudioInput(model.api, options?.providerInput);
+  const requiresAudioUrl =
+    model.compat !== undefined &&
+    "requiresAudioUrl" in model.compat &&
+    model.compat.requiresAudioUrl === true;
   const instructionRole = resolveResponsesInstructionRole(model);
   if ((options?.includeSystemPrompt ?? true) && context.systemPrompt) {
     const prompt = prepareSystemPrompt(context.systemPrompt, context.preparedSystemPrompt);
@@ -463,6 +477,7 @@ function convertResponsesMessagesWithStyle(
           msg.content,
           providerStyle || model.input.includes("image"),
           supportsAudio,
+          requiresAudioUrl,
         );
       }
       if (content.length > 0) {
@@ -658,6 +673,7 @@ function convertResponsesMessagesWithStyle(
     nativeOpenAI,
     instructionRole,
     model.input.includes("image"),
+    requiresAudioUrl,
   ]);
   for (const msg of replayMessages) {
     if (
