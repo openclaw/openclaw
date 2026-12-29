@@ -18,6 +18,8 @@ import type {
 
 export class CallNeedsHangupError extends Error {}
 
+export const VOICE_CALL_PROVIDER_API_TIMEOUT_MS = 30_000;
+
 export class ProviderHttpError extends Error {
   readonly status: number;
 

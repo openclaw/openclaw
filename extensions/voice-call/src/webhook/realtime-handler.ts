@@ -116,6 +116,7 @@ type StreamSessionRequest = {
   from?: string;
   to?: string;
   direction?: "inbound" | "outbound";
+  ttlMs?: number;
 };
 
 type PendingStreamToken = StreamSessionRequest & { expiry: number };
@@ -650,7 +651,8 @@ export class RealtimeCallHandler {
   issueStreamSession(request: StreamSessionRequest, hostOverride?: string): StreamSession {
     const token = randomUUID();
     const now = Date.now();
-    const expiry = resolveExpiresAtMsFromDurationMs(STREAM_TOKEN_TTL_MS, { nowMs: now });
+    const ttlMs = request.ttlMs ?? STREAM_TOKEN_TTL_MS;
+    const expiry = resolveExpiresAtMsFromDurationMs(ttlMs, { nowMs: now });
     const host = hostOverride ?? this.publicOrigin ?? DEFAULT_HOST;
     if (expiry !== undefined) {
       this.pendingStreamTokens.set(token, { expiry, ...request });
@@ -672,9 +674,9 @@ export class RealtimeCallHandler {
           .join(" ");
         const participants = endpoints ? ` (${endpoints})` : "";
         console.warn(
-          `[voice-call] Realtime stream WebSocket never connected within ${STREAM_TOKEN_TTL_MS / 1000}s${call}${participants} — the provider could not reach wss://${host}${streamPathPattern}/<token>. Verify the stream path is exposed (tailscale serve/funnel --set-path).`,
+          `[voice-call] Realtime stream WebSocket never connected within ${ttlMs / 1000}s${call}${participants} — the provider could not reach wss://${host}${streamPathPattern}/<token>. Verify the stream path is exposed (tailscale serve/funnel --set-path).`,
         );
-      }, STREAM_TOKEN_TTL_MS).unref();
+      }, ttlMs).unref();
     }
     const streamUrl = `wss://${host}${this.getStreamPathPattern()}/${token}`;
     return { token, streamUrl };

@@ -758,6 +758,107 @@ it("keeps Telnyx call state and stream credential after an inconclusive placemen
   }
 });
 
+it("keeps Telnyx call state and stream credential after the provider-ID write fails", async () => {
+  const { manager, config, provider, holdNextWrite } = await createDelayedStore({
+    provider: new FakeProvider("telnyx"),
+    realtime: true,
+  });
+  const bridgeCreated = createDeferred<void>();
+  const createBridge = vi.fn<RealtimeVoiceProviderPlugin["createBridge"]>(() => {
+    bridgeCreated.resolve();
+    return makeBridge({ submitToolResult: () => {} });
+  });
+  const streamDisconnectLifecycle = new StreamDisconnectGrace(() => {});
+  const handler = new RealtimeCallHandler(
+    config.realtime,
+    manager,
+    () => ({
+      agentId: "main",
+      instructions: "Synthetic realtime fixture.",
+      provider: {
+        id: "test-realtime",
+        label: "Test realtime",
+        isConfigured: () => true,
+        createBridge,
+      },
+      providerConfig: {},
+    }),
+    config.serve.path,
+    streamDisconnectLifecycle,
+  );
+  manager.streamSessionIssuer = (request) => handler.tryIssueStreamSession(request);
+  manager.releaseStreamSessionsForCall = (callId, providerCallId) =>
+    handler.releaseStreamSessionsForCall(callId, providerCallId);
+  const dialed = createDeferred<InitiateCallInput>();
+  let bindingWrite: ReturnType<typeof holdNextWrite> | undefined;
+  const providerCallId = "accepted-provider-id";
+  const initiate = vi.spyOn(provider, "initiateCall").mockImplementation(async (input) => {
+    dialed.resolve(input);
+    bindingWrite = holdNextWrite();
+    return { providerCallId, status: "initiated" };
+  });
+  let server: Awaited<ReturnType<typeof startUpgradeWsServer>> | undefined;
+  let ws: WebSocket | undefined;
+  try {
+    const placement = manager.initiateCall("+15550000001", undefined, { mode: "conversation" });
+    const input = await dialed.promise;
+    const write = expectDefined(bindingWrite, "pending provider-ID write");
+    await write.entered;
+    write.fail();
+    const result = await placement;
+    expect(result.success).toBe(false);
+    expect(result.error).toContain("saving the call failed");
+    expect(result.error).toContain(result.callId);
+    expect(result.error).toContain(providerCallId);
+    const call = expectDefined(manager.getCall(result.callId), "recovered Telnyx call");
+    expect(call.providerCallId).toBe(providerCallId);
+    expect(manager.getActiveCalls()).toHaveLength(1);
+    const streamUrl = expectDefined(input.streamUrl, "issued Telnyx stream URL");
+    await manager.processEvent({
+      id: "evt-writefail-carrier-initiated",
+      type: "call.initiated",
+      callId: call.callId,
+      providerCallId,
+      direction: "outbound",
+      from: call.from,
+      to: call.to,
+      timestamp: Date.now(),
+    });
+    server = await startUpgradeWsServer({
+      urlPath: new URL(streamUrl).pathname,
+      onUpgrade: (request, socket, head) => handler.handleWebSocketUpgrade(request, socket, head),
+    });
+    ws = await connectWs(server.url);
+    ws.send(
+      JSON.stringify({
+        event: "start",
+        stream_id: "write-failed-stream",
+        start: { call_control_id: providerCallId },
+      }),
+    );
+    await bridgeCreated.promise;
+    expect(createBridge).toHaveBeenCalledOnce();
+    await manager.processEvent({
+      id: "evt-writefail-ended",
+      type: "call.ended",
+      callId: call.callId,
+      providerCallId,
+      timestamp: Date.now(),
+      reason: "completed",
+    });
+    expect(manager.getCall(call.callId)).toBeUndefined();
+  } finally {
+    ws?.terminate();
+    try {
+      await handler.close();
+      await server?.close();
+    } finally {
+      streamDisconnectLifecycle.close();
+    }
+    initiate.mockRestore();
+  }
+});
+
 it("keeps a registration-owned reservation when transport cleanup releases it", async () => {
   const { manager, config, holdNextWrite } = await createDelayedStore();
   config.inboundPolicy = "open";
@@ -982,12 +1083,15 @@ it.each(["committed", "failed", "retired"] as const)(
       }
       expect((await placement).success).toBe(outcome !== "failed");
       await retirement;
-      expect(await admitted).toBe(outcome === "committed" ? "bridge" : "closed");
+      expect(await admitted).toBe(outcome === "retired" ? "closed" : "bridge");
       if (outcome === "committed") {
         expect(createBridge).toHaveBeenCalledOnce();
         expect((await findCallInStore(storePath, input.callId))?.providerCallId).toBe(
           providerCallId,
         );
+      } else if (outcome === "failed") {
+        expect(createBridge).toHaveBeenCalledOnce();
+        expect(manager.getCall(input.callId)?.providerCallId).toBe(providerCallId);
       } else {
         expect(createBridge).not.toHaveBeenCalled();
         expect(manager.getCall(input.callId)).toBeUndefined();

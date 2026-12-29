@@ -59,4 +59,5 @@ export type StreamSessionIssuer = (request: {
   from?: string;
   to?: string;
   direction: "inbound" | "outbound";
+  ttlMs?: number;
 }) => { token: string; streamUrl: string } | undefined;

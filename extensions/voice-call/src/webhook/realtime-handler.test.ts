@@ -571,6 +571,38 @@ describe("RealtimeCallHandler path routing", () => {
     }
   });
 
+  it("honors a request-specific stream credential lifetime", () => {
+    vi.useFakeTimers();
+    try {
+      const { handler } = makeCallHarness(
+        {},
+        {
+          deps: {
+            manager: {
+              getMaxConcurrentCalls: () => 1,
+            },
+          },
+        },
+      );
+      const issued = handler.issueStreamSession({
+        providerName: "telnyx",
+        callId: "call-recovery-window",
+        direction: "outbound",
+        ttlMs: 70_000,
+      });
+      const pendingTokens = (handler as unknown as { pendingStreamTokens: Map<string, unknown> })
+        .pendingStreamTokens;
+
+      vi.advanceTimersByTime(30_001);
+      expect(pendingTokens.has(issued.token)).toBe(true);
+
+      vi.advanceTimersByTime(40_000);
+      expect(pendingTokens.has(issued.token)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("releases an unused outbound stream credential and restores pending capacity", () => {
     const { handler } = makeCallHarness(
       {},

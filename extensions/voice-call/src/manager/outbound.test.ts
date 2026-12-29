@@ -87,6 +87,7 @@ function dial<T extends object>(config: T, name = "twilio", providerCallId = "pr
       maxConcurrentCalls: 3,
       outbound: { defaultMode: "conversation" },
       fromNumber: "+14155550100",
+      ringTimeoutMs: 30_000,
       ...config,
     },
     webhookUrl: "https://example.com/webhook",
@@ -577,6 +578,7 @@ it("keeps the issued Telnyx stream credential after an inconclusive gateway time
     token: "token-gateway-timeout",
     streamUrl: "wss://example.test/voice/stream/realtime/token-gateway-timeout",
   };
+  const streamSessionIssuer = vi.fn(() => credentials);
   const releaseStreamSession = vi.fn();
   initiateProviderCall.mockRejectedValueOnce(
     new ProviderHttpError(504, "Telnyx API error: 504 gateway timeout"),
@@ -584,19 +586,44 @@ it("keeps the issued Telnyx stream credential after an inconclusive gateway time
   const result = await initiateCall(
     {
       ...ctx,
-      streamSessionIssuer: vi.fn(() => credentials),
+      streamSessionIssuer,
       releaseStreamSession,
     } as never,
     "+14155550123",
   );
   expect(result.success).toBe(false);
   expect(result.error).toContain("504 gateway timeout");
+  expect(result.error).toContain(result.callId);
+  expect(result.error).toContain("unconfirmed");
   expect(ctx.activeCalls.get(result.callId)?.state).toBe("initiated");
   expect(ctx.activeCalls.size).toBe(1);
   expect(releaseStreamSession).not.toHaveBeenCalled();
+  expect(streamSessionIssuer).toHaveBeenCalledWith(
+    expect.objectContaining({ direction: "outbound", ttlMs: 70_000 }),
+  );
   expect(timers.startMaxDurationTimer).toHaveBeenCalledWith(
     expect.objectContaining({ callId: result.callId, timeoutMs: 35_000 }),
   );
+  const timerOptions = timers.startMaxDurationTimer.mock.calls.find(
+    ([options]) => options.callId === result.callId,
+  )?.[0] as { onTimeout: (callId: string) => Promise<{ success: boolean }> } | undefined;
+  const activeCall = ctx.activeCalls.get(result.callId);
+  expect(timerOptions).toBeDefined();
+  expect(activeCall).toBeDefined();
+  if (!timerOptions || !activeCall) {
+    throw new Error("Missing placement timer or active call");
+  }
+  const blocker = createDeferred<void>();
+  const blockerTask = ctx.mutationQueue.enqueue("state", async () => {
+    await blocker.promise;
+  });
+  const expiryTask = timerOptions.onTimeout(result.callId);
+  activeCall.answeredAt = Date.now();
+  activeCall.state = "answered";
+  blocker.resolve();
+  await blockerTask;
+  await expiryTask;
+  expect(ctx.activeCalls.get(result.callId)).toBe(activeCall);
 });
 
 it("keeps the issued Telnyx stream credential when placement outcome is unresolved", async () => {
@@ -605,7 +632,9 @@ it("keeps the issued Telnyx stream credential when placement outcome is unresolv
     token: "token-unresolved-placement",
     streamUrl: "wss://example.test/voice/stream/realtime/token-unresolved-placement",
   };
+  const streamSessionIssuer = vi.fn(() => credentials);
   const releaseStreamSession = vi.fn();
+  const releaseStreamSessionsForCall = vi.fn();
   persist
     .mockResolvedValueOnce(undefined)
     .mockRejectedValueOnce(new Error("call record write failed"))
@@ -613,16 +642,25 @@ it("keeps the issued Telnyx stream credential when placement outcome is unresolv
   const result = await initiateCall(
     {
       ...ctx,
-      streamSessionIssuer: vi.fn(() => credentials),
+      streamSessionIssuer,
       releaseStreamSession,
+      releaseStreamSessionsForCall,
     } as never,
     "+14155550123",
   );
   expect(initiateProviderCall).toHaveBeenCalledOnce();
   expect(result.success).toBe(false);
   expect(result.error).toContain("call record write failed");
+  expect(result.error).toContain("saving the call failed");
+  expect(result.error).toContain(result.callId);
+  expect(result.error).toContain("provider-1");
   expect(releaseStreamSession).not.toHaveBeenCalled();
-  expect(ctx.activeCalls.size).toBe(0);
+  expect(releaseStreamSessionsForCall).not.toHaveBeenCalled();
+  expect(ctx.activeCalls.get(result.callId)?.providerCallId).toBe("provider-1");
+  expect(ctx.providerCallIdMap.get("provider-1")).toBe(result.callId);
+  expect(timers.startMaxDurationTimer).toHaveBeenCalledWith(
+    expect.objectContaining({ callId: result.callId, timeoutMs: 35_000 }),
+  );
 });
 
 it("keeps Telnyx carrier-played notify calls when stream issuance is unavailable", async () => {

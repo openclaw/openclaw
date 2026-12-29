@@ -4,8 +4,7 @@ import {
 } from "openclaw/plugin-sdk/response-limit-runtime";
 import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
 import { fetchWithSsrFGuard } from "../../../api.js";
-import { ProviderHttpError } from "../base.js";
-const VOICE_CALL_PROVIDER_API_TIMEOUT_MS = 30_000;
+import { ProviderHttpError, VOICE_CALL_PROVIDER_API_TIMEOUT_MS } from "../base.js";
 const PROVIDER_JSON_RESPONSE_MAX_BYTES = 1 * 1024 * 1024;
 const PROVIDER_ERROR_RESPONSE_MAX_BYTES = 8 * 1024;
 

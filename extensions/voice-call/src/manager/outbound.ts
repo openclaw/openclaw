@@ -11,6 +11,7 @@ import {
   resolveVoiceCallSessionKey,
   type CallMode,
 } from "../config.js";
+import { VOICE_CALL_PROVIDER_API_TIMEOUT_MS } from "../providers/base.js";
 import { resolvePreferredTtsVoice } from "../tts-provider-voice.js";
 import {
   type EndReason,
@@ -74,6 +75,44 @@ function validateDtmfDigits(digits: string): string | null {
   return /^[0-9*#wWpP,]+$/.test(digits)
     ? null
     : "digits may only contain digits, *, #, comma, w, p";
+}
+
+const PLACEMENT_RECOVERY_GRACE_MS = 5_000;
+const STREAM_RECOVERY_TTL_MARGIN_MS = 5_000;
+
+function armPlacementRecoveryExpiry(ctx: CallManagerContext, callRecord: CallRecord): void {
+  const currentCall = ctx.activeCalls.get(callRecord.callId);
+  if (
+    currentCall !== callRecord ||
+    currentCall.answeredAt ||
+    TerminalStates.has(currentCall.state)
+  ) {
+    return;
+  }
+  startMaxDurationTimer({
+    ctx,
+    callId: callRecord.callId,
+    timeoutMs: ctx.config.ringTimeoutMs + PLACEMENT_RECOVERY_GRACE_MS,
+    onTimeout: async (timedOutCallId): Promise<CallEndResult> => {
+      const current = ctx.activeCalls.get(timedOutCallId);
+      if (!current || current.answeredAt || TerminalStates.has(current.state)) {
+        return { success: true };
+      }
+      await ctx.mutationQueue.enqueue("state", async () => {
+        const latest = ctx.activeCalls.get(timedOutCallId);
+        if (
+          !latest ||
+          latest !== current ||
+          latest.answeredAt ||
+          TerminalStates.has(latest.state)
+        ) {
+          return;
+        }
+        await finalizeCall({ ctx, call: latest, endReason: "failed" });
+      });
+      return { success: true };
+    },
+  });
 }
 
 export async function initiateCall(
@@ -197,6 +236,8 @@ export async function initiateCall(
   let issuedStreamSession: { token: string; streamUrl: string } | undefined;
   let placementFailed = false;
   let placementOutcomeUnresolved = false;
+  let providerIdWriteFailed = false;
+  let acceptedProviderCallId: string | undefined;
   try {
     if (ctx.isStopping()) {
       throw new Error("Voice Call manager is stopping");
@@ -224,6 +265,11 @@ export async function initiateCall(
             from,
             to,
             direction: "outbound",
+            ttlMs:
+              VOICE_CALL_PROVIDER_API_TIMEOUT_MS +
+              ctx.config.ringTimeoutMs +
+              PLACEMENT_RECOVERY_GRACE_MS +
+              STREAM_RECOVERY_TTL_MARGIN_MS,
           })
         : undefined;
     issuedStreamSession = streamSession;
@@ -262,16 +308,22 @@ export async function initiateCall(
       throw error;
     }
 
-    await ctx.mutationQueue.enqueue("state", async () => {
-      if (!isCurrentCall(ctx, callRecord) || callRecord.providerCallId) {
-        return;
-      }
-      const next = copyCallRecord(callRecord);
-      next.providerCallId = result.providerCallId;
-      await persistCallRecord(ctx.storePath, next, ctx.stateRuntime);
-      Object.assign(callRecord, next);
-      ctx.providerCallIdMap.set(result.providerCallId, callId);
-    });
+    acceptedProviderCallId = result.providerCallId;
+    try {
+      await ctx.mutationQueue.enqueue("state", async () => {
+        if (!isCurrentCall(ctx, callRecord) || callRecord.providerCallId) {
+          return;
+        }
+        const next = copyCallRecord(callRecord);
+        next.providerCallId = result.providerCallId;
+        await persistCallRecord(ctx.storePath, next, ctx.stateRuntime);
+        Object.assign(callRecord, next);
+        ctx.providerCallIdMap.set(result.providerCallId, callId);
+      });
+    } catch (error) {
+      providerIdWriteFailed = true;
+      throw error;
+    }
     console.log(
       `[voice-call] Outbound call initiated: callId=${callId} providerCallId=${callRecord.providerCallId ?? result.providerCallId} mode=${mode} preConnectDtmf=${preConnectTwiml ? "yes" : "no"} initialMessage=${initialMessage ? "yes" : "no"}`,
     );
@@ -281,32 +333,22 @@ export async function initiateCall(
     if (placementFailed && issuedStreamSession) {
       ctx.releaseStreamSession?.(issuedStreamSession.token);
     }
-    if (placementOutcomeUnresolved) {
-      const currentCall = ctx.activeCalls.get(callRecord.callId);
+    let errorMessage = formatErrorMessage(err);
+    if (placementOutcomeUnresolved || providerIdWriteFailed) {
       if (
-        currentCall === callRecord &&
-        !currentCall.answeredAt &&
-        !TerminalStates.has(currentCall.state)
+        providerIdWriteFailed &&
+        acceptedProviderCallId &&
+        ctx.activeCalls.get(callId) === callRecord &&
+        !callRecord.providerCallId
       ) {
-        startMaxDurationTimer({
-          ctx,
-          callId: callRecord.callId,
-          timeoutMs: ctx.config.ringTimeoutMs + 5_000,
-          onTimeout: async (timedOutCallId): Promise<CallEndResult> => {
-            const current = ctx.activeCalls.get(timedOutCallId);
-            if (!current || TerminalStates.has(current.state)) {
-              return { success: true };
-            }
-            await ctx.mutationQueue.enqueue("state", async () => {
-              const latest = ctx.activeCalls.get(timedOutCallId);
-              if (!latest || latest !== current || TerminalStates.has(latest.state)) {
-                return;
-              }
-              await finalizeCall({ ctx, call: latest, endReason: "failed" });
-            });
-            return { success: true };
-          },
-        });
+        callRecord.providerCallId = acceptedProviderCallId;
+        ctx.providerCallIdMap.set(acceptedProviderCallId, callId);
+      }
+      armPlacementRecoveryExpiry(ctx, callRecord);
+      if (placementOutcomeUnresolved) {
+        errorMessage = `Telnyx placement outcome is unconfirmed: ${errorMessage}. The carrier may have placed call ${callId}; check or end that call before dialing again.`;
+      } else {
+        errorMessage = `Telnyx accepted call ${callId}${acceptedProviderCallId ? ` (provider call ${acceptedProviderCallId})` : ""}, but saving the call failed: ${errorMessage}. The call may remain active for carrier callback recovery; check or end it before dialing again.`;
       }
     } else {
       await ctx.mutationQueue.enqueue("state", () =>
@@ -321,7 +363,7 @@ export async function initiateCall(
     return {
       callId,
       success: false,
-      error: formatErrorMessage(err),
+      error: errorMessage,
     };
   }
 }
