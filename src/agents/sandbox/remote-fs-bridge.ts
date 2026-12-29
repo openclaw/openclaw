@@ -6,6 +6,12 @@ import {
 import { parseDirectoryEntries, type DirectoryEntry } from "../../infra/directory-entries.js";
 import { FsSafeError } from "../../infra/fs-safe.js";
 import { assertNotOpenClawIdKey, omitOpenClawIdKeys } from "../openclaw-id-key-path.js";
+import {
+  ADMITTED_DIRECTORY_PYTHON,
+  admittedDirectoryListingErrorMessage,
+  buildAdmittedDirectoryShellScript,
+  parseAdmittedDirectoryOutput,
+} from "./admitted-directory-listing.js";
 import type {
   SandboxBackendCommandParams,
   SandboxBackendCommandResult,
@@ -26,7 +32,13 @@ import {
   parseSandboxStatMtimeMs,
   parseSandboxStatSize,
 } from "./fs-bridge-stat-parse.js";
-import type { SandboxFsBridge, SandboxFsStat, SandboxResolvedPath } from "./fs-bridge.types.js";
+import type {
+  AdmittedDirectoryEntry,
+  CopySourceAdmission,
+  SandboxFsBridge,
+  SandboxFsStat,
+  SandboxResolvedPath,
+} from "./fs-bridge.types.js";
 import { isPathInsideContainerRoot, relativePathEscapesContainerRoot } from "./path-utils.js";
 import {
   resolveRemoteCanonicalPath,
@@ -52,17 +64,32 @@ type ResolvedRemotePath = SandboxResolvedPath & {
   mountRootPath: string;
 };
 
+function decodeRemoteUtf8Strict(buffer: Buffer, errorMessage: string): string {
+  const decoded = buffer.toString("utf8");
+  if (!Buffer.from(decoded, "utf8").equals(buffer)) {
+    throw new Error(errorMessage);
+  }
+  return decoded;
+}
+
 export type RemoteShellSandboxHandle = {
   remoteWorkspaceDir: string;
   remoteAgentWorkspaceDir: string;
   runRemoteShellScript(params: SandboxBackendCommandParams): Promise<SandboxBackendCommandResult>;
 };
 
+type MirrorListingRules = {
+  excludedNames: readonly string[];
+  trimNames: boolean;
+  preserveNames: readonly string[];
+};
+
 export function createRemoteShellSandboxFsBridge(params: {
   sandbox: SandboxFsBridgeContext;
   runtime: RemoteShellSandboxHandle;
+  mirrorListing?: boolean | MirrorListingRules;
 }): SandboxFsBridge {
-  return new RemoteShellSandboxFsBridge(params.sandbox, params.runtime);
+  return new RemoteShellSandboxFsBridge(params.sandbox, params.runtime, params.mirrorListing);
 }
 
 class RemoteShellSandboxFsBridge implements SandboxFsBridge {
@@ -71,9 +98,15 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     (target, action) => this.ensureWritable(target, action),
   );
 
+  readonly copySourceAdmission: CopySourceAdmission = {
+    resolvePolicyPaths: async (params) => await this.resolveCopySourcePolicyPaths(params),
+    readDirectory: async (params) => await this.readAdmittedDirectoryEntries(params),
+  };
+
   constructor(
     private readonly sandbox: SandboxFsBridgeContext,
     private readonly runtime: RemoteShellSandboxHandle,
+    private readonly mirrorListing: boolean | MirrorListingRules = false,
   ) {}
 
   resolvePath(params: { filePath: string; cwd?: string }): SandboxResolvedPath {
@@ -107,6 +140,286 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     return canonicalPath;
   }
 
+  private async resolveCopySourcePolicyPaths(params: {
+    filePath: string;
+    cwd?: string;
+    signal?: AbortSignal;
+  }): Promise<[string, ...string[]]> {
+    const target = this.resolveTarget(params);
+    const mounts = this.getMounts();
+    const sourcePath = target.containerPath;
+    const selectedRoot = normalizeContainerPath(target.mountRootPath);
+    const sourceMount = resolveRemoteMountByContainerPath(mounts, target.containerPath);
+    const sourceLocalPath = sourceMount
+      ? path.resolve(
+          sourceMount.localRoot,
+          ...path.posix
+            .relative(sourceMount.containerRoot, target.containerPath)
+            .split("/")
+            .filter(Boolean),
+        )
+      : undefined;
+    const mountMayAlias = (mount: RemoteMountInfo): boolean => {
+      if (mount.source === "workspace" || mount.source === "agent") {
+        return true;
+      }
+      if (isPathInsideContainerRoot(mount.containerRoot, target.containerPath)) {
+        return true;
+      }
+      if (!sourceLocalPath) {
+        return false;
+      }
+      const relative = path.relative(mount.localRoot, sourceLocalPath);
+      return !(
+        relative === ".." ||
+        relative.startsWith(`..${path.sep}`) ||
+        path.isAbsolute(relative)
+      );
+    };
+    const script = [
+      "set -eu",
+      "# openclaw-remote-copy-admission",
+      'source_path="$1"',
+      'selected_root="$2"',
+      "shift 2",
+      'fatal() { printf "fatal\\0%s\\0" "$1"; exit; }',
+      'identity_fatal() { fatal "Sandbox copy stopped because the sandbox could not verify source access. Select a readable source or ask the operator to check mount permissions: $source_path"; }',
+      "path_status() {",
+      '  path="$1"',
+      '  if out=$(LC_ALL=C stat -Lc "%d:%i" -- "$path" 2>&1); then printf "ok:%s" "$out";',
+      '  else case "$out" in *": No such file or directory"|*": Not a directory") printf "missing";; *) printf "error";; esac; fi',
+      "}",
+      "canon_with_suffix() {",
+      '  target="$1"',
+      '  suffix=""',
+      '  cursor="$target"',
+      '  while [ ! -e "$cursor" ] && [ ! -L "$cursor" ]; do',
+      "    cursor=${cursor%/}",
+      "    parent=${cursor%/*}; parent=${parent:-/}",
+      '    if [ "$parent" = "$cursor" ]; then break; fi',
+      "    base=${cursor##*/}",
+      '    suffix="/$base$suffix"',
+      '    cursor="$parent"',
+      "  done",
+      '  raw=$(readlink -n -f -- "$cursor" && printf .) || return 1',
+      "  raw=${raw%.}",
+      '  printf "%s%s." "$raw" "$suffix"',
+      "}",
+      "join_s() {",
+      '  root="$1"',
+      '  rel="$2"',
+      '  if [ -z "$rel" ] || [ "$rel" = "." ]; then printf "%s." "$root";',
+      '  elif [ "$root" = "/" ]; then printf "/%s." "$rel";',
+      '  else printf "%s/%s." "$root" "$rel"; fi',
+      "}",
+      "append_rel_s() {",
+      '  base="$1"',
+      '  rel="$2"',
+      '  if [ -z "$rel" ] || [ "$rel" = "." ]; then printf "%s." "$base";',
+      '  elif [ "$base" = "/" ]; then printf "/%s." "$rel";',
+      '  else printf "%s/%s." "$base" "$rel"; fi',
+      "}",
+      "relative_path_s() {",
+      '  root="$1"',
+      '  path="$2"',
+      '  if [ "$root" = "/" ]; then',
+      '    case "$path" in',
+      '      /*) rel=${path#/}; printf "%s." "$rel"; return 0 ;;',
+      "      *) return 1 ;;",
+      "    esac",
+      "  fi",
+      '  if [ "$path" = "$root" ]; then printf "."; return 0; fi',
+      '  case "$path" in',
+      '    "$root/"*) rel=${path#"$root/"}; printf "%s." "$rel"; return 0 ;;',
+      "    *) return 1 ;;",
+      "  esac",
+      "}",
+      "basename_s() {",
+      '  p="$1"',
+      '  while [ "$p" != "/" ] && [ "${p%/}" != "$p" ]; do p=${p%/}; done',
+      '  printf "%s." "${p##*/}"',
+      "}",
+      'if [ -d "$source_path" ]; then',
+      "  kind=dir",
+      '  probe_path="$source_path"',
+      "else",
+      "  kind=file",
+      '  trimmed_path="$source_path"',
+      '  while [ "$trimmed_path" != "/" ] && [ "${trimmed_path%/}" != "$trimmed_path" ]; do trimmed_path=${trimmed_path%/}; done',
+      '  case "$trimmed_path" in',
+      '    */*) probe_path=${trimmed_path%/*}; if [ -z "$probe_path" ]; then probe_path=/; fi ;;',
+      "    *) probe_path=. ;;",
+      "  esac",
+      "fi",
+      'probe_raw=$(canon_with_suffix "$probe_path") || fatal "Sandbox path canonicalization failed; cannot authorize file reads: $source_path"',
+      "probe_canon=${probe_raw%.}",
+      'selected_raw=$(readlink -n -f -- "$selected_root" && printf .) || fatal "Sandbox path canonicalization failed; cannot authorize file reads: $source_path"',
+      "selected_canon=${selected_raw%.}",
+      'endpoint=$(path_status "$source_path")',
+      'if [ "$endpoint" = "error" ]; then identity_fatal; fi',
+      'cursor="$probe_canon"',
+      "while true; do",
+      '  status=$(path_status "$cursor")',
+      '  case "$status" in',
+      '    ok:*) anchor="$cursor"; break ;;',
+      "    missing)",
+      '      if [ "$cursor" = "/" ]; then identity_fatal; fi',
+      "      parent=${cursor%/*}; parent=${parent:-/}",
+      '      if [ "$parent" = "$cursor" ]; then identity_fatal; fi',
+      '      cursor="$parent"',
+      "      ;;",
+      "    *) identity_fatal ;;",
+      "  esac",
+      "done",
+      'anchor_status=$(path_status "$anchor")',
+      'rel_missing_raw=$(relative_path_s "$anchor" "$probe_canon") || identity_fatal',
+      "rel_missing=${rel_missing_raw%.}",
+      'rel_selected_raw=$(relative_path_s "$selected_canon" "$probe_canon") || fatal "Sandbox path escapes allowed mounts; cannot authorize file reads: $source_path"',
+      "rel_selected=${rel_selected_raw%.}",
+      'selected_dir_raw=$(join_s "$selected_root" "$rel_selected")',
+      "selected_dir=${selected_dir_raw%.}",
+      'if [ "$kind" = "file" ]; then',
+      '  leaf_raw=$(basename_s "$source_path")',
+      "  leaf=${leaf_raw%.}",
+      '  if [ -z "$leaf" ] || [ "$leaf" = "." ] || [ "$leaf" = "/" ]; then fatal "Invalid sandbox entry target: $source_path"; fi',
+      '  selected_policy_raw=$(append_rel_s "$selected_dir" "$leaf")',
+      "  selected_policy=${selected_policy_raw%.}",
+      "else",
+      '  selected_policy="$selected_dir"',
+      "fi",
+      'printf "%s\\0" "$selected_policy"',
+      "while [ $# -gt 0 ]; do",
+      '  root="$1"',
+      '  may_alias="$2"',
+      "  shift 2",
+      '  root_status=$(path_status "$root")',
+      '  case "$root_status" in',
+      "    missing) continue ;;",
+      "    error)",
+      '      if [ "$may_alias" = "1" ]; then identity_fatal; fi',
+      "      continue ;;",
+      "    ok:*)",
+      "      root_id=${root_status#ok:}",
+      '      canon_raw=$(readlink -n -f -- "$root" && printf .) || canon_raw=""',
+      '      if [ -z "$canon_raw" ]; then',
+      '        if [ "$may_alias" = "1" ]; then identity_fatal; fi',
+      "        continue",
+      "      fi",
+      "      canon=${canon_raw%.}",
+      '      base=""',
+      '      rel_canon_raw=$(relative_path_s "$canon" "$anchor") || rel_canon_raw=""',
+      '      if [ -n "$rel_canon_raw" ]; then',
+      "        rel_canon=${rel_canon_raw%.}",
+      '        base_raw=$(join_s "$root" "$rel_canon")',
+      "        base=${base_raw%.}",
+      "      else",
+      '        matched=""',
+      '        cursor="$anchor"',
+      "        while true; do",
+      '          ancestor_status=$(path_status "$cursor")',
+      '          case "$ancestor_status" in',
+      "            ok:*)",
+      "              ancestor_id=${ancestor_status#ok:}",
+      '              if [ "$ancestor_id" = "$root_id" ]; then matched="$cursor"; break; fi',
+      "              ;;",
+      "            *) identity_fatal ;;",
+      "          esac",
+      '          if [ "$cursor" = "/" ]; then break; fi',
+      '          cursor=${cursor%/*}; if [ -z "$cursor" ]; then cursor=/; fi',
+      "        done",
+      '        if [ -z "$matched" ]; then continue; fi',
+      '        rel_match_raw=$(relative_path_s "$matched" "$anchor") || rel_match_raw="."',
+      "        rel_match=${rel_match_raw%.}",
+      '        base_raw=$(join_s "$root" "$rel_match")',
+      "        base=${base_raw%.}",
+      "      fi",
+      '      if [ "$kind" = "file" ]; then',
+      '        if [ -n "$rel_missing" ] && [ "$rel_missing" != "." ]; then',
+      '          prefix_raw=$(append_rel_s "$base" "$rel_missing")',
+      "          prefix=${prefix_raw%.}",
+      '          candidate_raw=$(append_rel_s "$prefix" "$leaf")',
+      "          candidate=${candidate_raw%.}",
+      "        else",
+      '          prefix="$base"',
+      '          candidate_raw=$(append_rel_s "$base" "$leaf")',
+      "          candidate=${candidate_raw%.}",
+      "        fi",
+      "      else",
+      '        if [ -n "$rel_missing" ] && [ "$rel_missing" != "." ]; then',
+      '          candidate_raw=$(append_rel_s "$base" "$rel_missing")',
+      "          candidate=${candidate_raw%.}",
+      "        else",
+      '          candidate="$base"',
+      "        fi",
+      '        prefix="$base"',
+      "      fi",
+      '      candidate_status=$(path_status "$candidate")',
+      '      if [ "$candidate_status" = "error" ]; then identity_fatal; fi',
+      '      if [ "$endpoint" = "missing" ]; then',
+      '        if [ "$candidate_status" != "missing" ]; then continue; fi',
+      '        base_status=$(path_status "$base")',
+      '        if [ "$base_status" = "error" ]; then identity_fatal; fi',
+      '        if [ "$base_status" != "$anchor_status" ]; then continue; fi',
+      '        if [ -n "$rel_missing" ] && [ "$rel_missing" != "." ]; then',
+      '          rest="$rel_missing"',
+      '          path_prefix="$base"',
+      "          valid=1",
+      '          while [ -n "$rest" ]; do',
+      "            segment=${rest%%/*}",
+      '            if [ "$segment" = "$rest" ]; then rest=""; else rest=${rest#*/}; fi',
+      '            segment_raw=$(append_rel_s "$path_prefix" "$segment")',
+      "            segment_path=${segment_raw%.}",
+      '            segment_status=$(path_status "$segment_path")',
+      '            if [ "$segment_status" = "error" ]; then identity_fatal; fi',
+      '            if [ "$segment_status" != "missing" ]; then valid=0; break; fi',
+      '            path_prefix="$segment_path"',
+      "          done",
+      '          if [ "$valid" = "0" ]; then continue; fi',
+      "        fi",
+      '        printf "%s\\0" "$candidate"',
+      "      else",
+      '        if [ "$candidate_status" = "$endpoint" ]; then printf "%s\\0" "$candidate"; fi',
+      "      fi",
+      "      ;;",
+      "  esac",
+      "done",
+    ].join("\n");
+    const result = await this.runtime.runRemoteShellScript({
+      script,
+      args: [
+        sourcePath,
+        selectedRoot,
+        ...mounts.flatMap((mount) => [mount.containerRoot, mountMayAlias(mount) ? "1" : "0"]),
+      ],
+      signal: params.signal,
+    });
+    const tokens = decodeRemoteUtf8Strict(
+      result.stdout,
+      `Sandbox copy source path is not valid UTF-8: ${sourcePath}`,
+    ).split("\0");
+    const fatalIndex = tokens.indexOf("fatal");
+    const canonicalizationError = () =>
+      new Error(`Sandbox path canonicalization failed; cannot authorize file reads: ${sourcePath}`);
+    if (fatalIndex >= 0) {
+      throw new Error(tokens[fatalIndex + 1] ?? canonicalizationError().message);
+    }
+    const paths: string[] = [];
+    for (const token of tokens) {
+      if (!token) {
+        continue;
+      }
+      const normalized = normalizeContainerPath(token);
+      if (!paths.includes(normalized)) {
+        paths.push(normalized);
+      }
+    }
+    if (paths.length === 0) {
+      throw canonicalizationError();
+    }
+    // SAFETY: the guard above establishes paths has at least one element.
+    return paths as [string, ...string[]];
+  }
+
   async readFile(params: Parameters<SandboxFsBridge["readFile"]>[0]): Promise<Buffer> {
     return (await this.readFileWithSource(params)).data;
   }
@@ -129,7 +442,17 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     ) {
       throw new Error(`Invalid sandbox entry target: ${target.containerPath}`);
     }
-    const pinned = await this.resolvePinnedTarget(target, "read files", params.signal);
+    let pinned: RemotePinnedTarget;
+    if (params.expectedPolicyPath !== undefined) {
+      pinned = await this.resolveAdmittedSourcePin(
+        target,
+        params.expectedPolicyPath,
+        "read files",
+        params.signal,
+      );
+    } else {
+      pinned = await this.resolvePinnedTarget(target, "read files", params.signal);
+    }
     const result = await this.runMutation({
       args: buildPinnedMutationArgs({
         kind: "read",
@@ -174,10 +497,94 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
   async readDirectory(
     params: Parameters<NonNullable<SandboxFsBridge["readDirectory"]>>[0],
   ): Promise<DirectoryEntry[]> {
+    return await this.readDirectoryInternal(params);
+  }
+
+  private async readDirectoryInternal(params: {
+    filePath: string;
+    cwd?: string;
+    signal?: AbortSignal;
+    expectedPolicyPath?: string;
+    requireComplete?: boolean;
+  }): Promise<DirectoryEntry[]> {
     const target = this.resolveTarget(params);
-    const pinned = await this.resolvePinnedTarget(target, "list directories", params.signal, {
-      directory: true,
-    });
+    let pinned: RemotePinnedTarget;
+    if (params.expectedPolicyPath !== undefined) {
+      const canonical = await this.resolveCanonicalPath({
+        containerPath: target.containerPath,
+        mountRootPath: target.mountRootPath,
+        action: "list directories",
+        signal: params.signal,
+      });
+      if (canonical.logicalPath !== normalizeContainerPath(params.expectedPolicyPath)) {
+        throw new Error(`Sandbox directory changed after authorization: ${target.containerPath}`);
+      }
+      if (!resolveRemoteMountByContainerPath(this.getMounts(), canonical.logicalPath)) {
+        throw new Error(
+          `Sandbox path escapes allowed mounts; cannot list directories: ${target.containerPath}`,
+        );
+      }
+      const relativeToMountRoot = path.posix.relative(target.mountRootPath, target.containerPath);
+      if (relativeToMountRoot !== "" && relativeToMountRoot !== ".") {
+        const { policyPath } = await this.resolveCanonicalCopyParent(
+          target,
+          "list directories",
+          params.signal,
+        );
+        if (policyPath !== normalizeContainerPath(params.expectedPolicyPath)) {
+          const trailingSlash =
+            target.containerPath.length > 1 && target.containerPath.endsWith("/");
+          const symlinkProbe = trailingSlash
+            ? target.containerPath.replace(/\/+$/u, "") || "/"
+            : target.containerPath;
+          const finalSymlink = await this.remotePathIsSymbolicLink(symlinkProbe, params.signal);
+          if (!finalSymlink) {
+            throw new Error(
+              `Sandbox directory changed after authorization: ${target.containerPath}`,
+            );
+          }
+          if (!trailingSlash) {
+            return [];
+          }
+        }
+      }
+      if (params.requireComplete === true) {
+        const listingPin = await this.resolvePinnedTarget(
+          target,
+          "list directories",
+          params.signal,
+          {
+            directory: true,
+            pinnedPath: canonical.canonicalPath,
+          },
+        );
+        const entries = await this.listAdmittedDirectoryWithDescriptor(
+          listingPin.mountRootPath,
+          listingPin.relativeParentPath,
+          canonical.canonicalPath,
+          params.filePath,
+          params.signal,
+        );
+        const visibleEntries = omitOpenClawIdKeys(
+          path.posix.join(listingPin.mountRootPath, listingPin.relativeParentPath),
+          entries,
+        );
+        if (visibleEntries.length !== entries.length) {
+          throw new Error(
+            `Cannot copy sandbox directory completely: protected entries are omitted: ${target.containerPath}`,
+          );
+        }
+        return visibleEntries;
+      }
+      pinned = await this.resolvePinnedTarget(target, "list directories", params.signal, {
+        directory: true,
+        pinnedPath: canonical.canonicalPath,
+      });
+    } else {
+      pinned = await this.resolvePinnedTarget(target, "list directories", params.signal, {
+        directory: true,
+      });
+    }
     const result = await this.runMutation({
       args: buildPinnedMutationArgs({
         kind: "readdir",
@@ -185,10 +592,69 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       }),
       signal: params.signal,
     });
-    return omitOpenClawIdKeys(
-      path.posix.join(pinned.mountRootPath, pinned.relativeParentPath),
-      parseDirectoryEntries(result.stdout.toString("utf8")),
+    const entries = parseDirectoryEntries(
+      decodeRemoteUtf8Strict(
+        result.stdout,
+        `Sandbox directory listing contains a name that is not valid UTF-8: ${params.filePath}`,
+      ),
     );
+    const visibleEntries = omitOpenClawIdKeys(
+      path.posix.join(pinned.mountRootPath, pinned.relativeParentPath),
+      entries,
+    );
+    return visibleEntries;
+  }
+
+  private async listAdmittedDirectoryWithDescriptor(
+    mountRootPath: string,
+    relativeParentPath: string,
+    expectedPath: string,
+    displayPath: string,
+    signal?: AbortSignal,
+  ): Promise<AdmittedDirectoryEntry[]> {
+    const result = await this.runtime.runRemoteShellScript({
+      script: buildAdmittedDirectoryShellScript(ADMITTED_DIRECTORY_PYTHON),
+      args: [
+        mountRootPath,
+        relativeParentPath,
+        expectedPath,
+        ...(this.mirrorListing
+          ? ["mirror", JSON.stringify(this.mirrorListing === true ? {} : this.mirrorListing)]
+          : []),
+      ],
+      signal,
+      allowFailure: true,
+    });
+    if (result.code !== 0) {
+      throw new Error(admittedDirectoryListingErrorMessage(result.code, displayPath));
+    }
+    return parseAdmittedDirectoryOutput(
+      decodeRemoteUtf8Strict(
+        result.stdout,
+        `Sandbox directory listing contains a name that is not valid UTF-8: ${displayPath}. Choose another source or ask the operator to rename the entry.`,
+      ),
+      displayPath,
+    );
+  }
+
+  private async readAdmittedDirectoryEntries(params: {
+    filePath: string;
+    cwd?: string;
+    expectedPolicyPath: string;
+    signal?: AbortSignal;
+  }): Promise<AdmittedDirectoryEntry[]> {
+    const entries = await this.readDirectoryInternal({
+      filePath: params.filePath,
+      cwd: params.cwd,
+      expectedPolicyPath: params.expectedPolicyPath,
+      requireComplete: true,
+      signal: params.signal,
+    });
+    return entries.map((entry) => ({
+      name: entry.name,
+      isDirectory: entry.isDirectory,
+      isFile: entry.isFile ?? !entry.isDirectory,
+    }));
   }
 
   async copyFile(params: Parameters<NonNullable<SandboxFsBridge["copyFile"]>>[0]): Promise<void> {
@@ -202,7 +668,15 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       containerPath: destination.containerPath,
       signal: params.signal,
     });
-    const sourcePinned = await this.resolvePinnedTarget(source, "copy files", params.signal);
+    const sourcePinned =
+      params.expectedPolicyPath !== undefined
+        ? await this.resolveAdmittedSourcePin(
+            source,
+            params.expectedPolicyPath,
+            "copy files",
+            params.signal,
+          )
+        : await this.resolvePinnedTarget(source, "copy files", params.signal);
     const destinationPinned = await this.resolvePinnedTarget(
       destination,
       "copy files",
@@ -324,7 +798,6 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
         force: params.force,
       }),
       signal: params.signal,
-      allowFailure: params.force !== false,
     });
   }
 
@@ -431,8 +904,8 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
   private resolveTarget(params: { filePath: string; cwd?: string }): ResolvedRemotePath {
     const workspaceRoot = path.resolve(this.sandbox.workspaceDir);
     const mounts = this.getMounts();
-    const input = params.filePath.trim();
-    const inputPosix = input.replace(/\\/g, "/");
+    const input = this.mirrorListing ? params.filePath : params.filePath.trim();
+    const inputPosix = this.mirrorListing ? input : input.replace(/\\/g, "/");
     const maybeContainerMount = path.posix.isAbsolute(inputPosix)
       ? resolveRemoteMountByContainerPath(mounts, normalizeContainerPath(inputPosix))
       : null;
@@ -560,6 +1033,18 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
   private async remotePathExists(containerPath: string, signal?: AbortSignal): Promise<boolean> {
     const result = await this.runtime.runRemoteShellScript({
       script: 'if [ -e "$1" ] || [ -L "$1" ]; then printf "1\\n"; else printf "0\\n"; fi',
+      args: [containerPath],
+      signal,
+    });
+    return result.stdout.toString("utf8").trim() === "1";
+  }
+
+  private async remotePathIsSymbolicLink(
+    containerPath: string,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    const result = await this.runtime.runRemoteShellScript({
+      script: 'if [ -L "$1" ]; then printf "1\\n"; else printf "0\\n"; fi',
       args: [containerPath],
       signal,
     });
@@ -712,6 +1197,72 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       relativeParentPath: relativeParentPath === "." ? "" : relativeParentPath,
       basename,
     };
+  }
+
+  private async resolveAdmittedSourcePin(
+    target: ResolvedRemotePath,
+    expectedPolicyPath: string,
+    action: string,
+    signal?: AbortSignal,
+  ): Promise<RemotePinnedTarget> {
+    const { parentCanonical, basename, policyPath } = await this.resolveCanonicalCopyParent(
+      target,
+      action,
+      signal,
+    );
+    if (policyPath !== normalizeContainerPath(expectedPolicyPath)) {
+      throw new Error(`Sandbox file changed after authorization: ${target.containerPath}`);
+    }
+    const relativeParentPath = path.posix.relative(
+      parentCanonical.canonicalMountRoot,
+      parentCanonical.canonicalPath,
+    );
+    if (relativePathEscapesContainerRoot(relativeParentPath)) {
+      throw new Error(
+        `Sandbox path escapes allowed mounts; cannot ${action}: ${target.containerPath}`,
+      );
+    }
+    assertNotOpenClawIdKey(path.posix.join(parentCanonical.canonicalPath, basename));
+    return {
+      mountRootPath: parentCanonical.canonicalMountRoot,
+      relativeParentPath: relativeParentPath === "." ? "" : relativeParentPath,
+      basename,
+    };
+  }
+
+  private async resolveCanonicalCopyParent(
+    target: ResolvedRemotePath,
+    action: string,
+    signal?: AbortSignal,
+  ): Promise<{
+    parentCanonical: RemoteCanonicalPath;
+    basename: string;
+    policyPath: string;
+  }> {
+    const basename = path.posix.basename(target.containerPath);
+    if (!basename || basename === "." || basename === "/") {
+      throw new Error(`Invalid sandbox entry target: ${target.containerPath}`);
+    }
+    const parentCanonical = await this.resolveCanonicalPath({
+      containerPath: normalizeContainerPath(path.posix.dirname(target.containerPath)),
+      mountRootPath: target.mountRootPath,
+      action,
+      signal,
+    });
+    if (!resolveRemoteMountByContainerPath(this.getMounts(), parentCanonical.logicalPath)) {
+      throw new Error(
+        `Sandbox path escapes allowed mounts; cannot ${action}: ${target.containerPath}`,
+      );
+    }
+    const policyPath = normalizeContainerPath(
+      path.posix.join(parentCanonical.logicalPath, basename),
+    );
+    if (!resolveRemoteMountByContainerPath(this.getMounts(), policyPath)) {
+      throw new Error(
+        `Sandbox path escapes allowed mounts; cannot ${action}: ${target.containerPath}`,
+      );
+    }
+    return { parentCanonical, basename, policyPath };
   }
 
   private async runMutation(params: {

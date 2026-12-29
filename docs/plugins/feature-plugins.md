@@ -147,9 +147,8 @@ refresh initially, on named events, and after reconnect. Supply `onChange` and
 
 ## Contribute and replace views
 
-Export `defineControlUiPlugin({ id, activate(host) })` from the browser entry.
-Its id must match the plugin manifest. Register contributions through `host.ui`;
-each registration returns a disposer.
+Export `defineControlUiPlugin({ id, activate(host) })` with the manifest id.
+Each `host.ui` registration returns a disposer.
 
 | Registration                            | Host placement                                                                                                                                      |
 | --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -173,14 +172,17 @@ Namespace elements and CSS with the plugin id. Call `host.ui.invalidate()` when
 plugin state changes a contribution's appearance.
 
 **View lifetime.** Mount into an `HTMLElement` with `context.host`, `props`,
-`signal`, `presented`, and `mountDefault`. Return `update` for props and
-presentation changes, `focus`, or `dispose` as needed. Subscribe to snapshots
-with `context.host.subscribe(...)`. Pause visual work when hidden. Check `signal`
-after awaits: removal aborts it and retires host handles.
+`signal`, `presented`, and `mountDefault`. Optionally return `update`, `focus`, or
+`dispose`. Subscribe with `context.host.subscribe(...)`. Pause hidden views.
+Check `signal` after awaits: removal aborts it and retires host handles.
 
-**Session identity.** For session requests, use the view or action's `sessionKey`
-and `agentId`. The selected agent can differ. Changing either retires view
-handles. Hiding the pane aborts pending header, composer, and message actions.
+**Files.** `host.ui.registerFilePreviewRenderer?.({id,extensions,mount})` previews
+workspace files (16 MiB maximum) by extension (`["stl"]`). Return a disposer from
+`mount(container,{name,bytes,signal,reportError})`. For asynchronous failures,
+call `reportError?.(error)` to restore source or download.
+
+**Session identity.** Use the view or action’s `sessionKey` and `agentId`, not
+the selected agent. Changing either retires view handles. Hiding the pane aborts pending header, composer, and message actions.
 Changing `messageId` also aborts the previous message action.
 
 **Toasts.** Report each outcome once with

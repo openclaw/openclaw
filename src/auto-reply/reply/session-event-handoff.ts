@@ -70,6 +70,7 @@ import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { normalizeMessageChannel } from "../../utils/message-channel.js";
 import { getReplyPayloadMetadata } from "../reply-payload.js";
 import { normalizeEffectiveReplyTarget } from "./effective-reply-route.js";
+import { resolveExecExitDelivery } from "./exec-exit-delivery.js";
 import type { NormalizeReplySkipReason } from "./normalize-reply-skip-reason.js";
 import {
   prepareCronRunContinuationCleanup,
@@ -256,6 +257,7 @@ export function enqueueSessionEventForHost(
   let sourceDeliveryOutcome: SourceDeliveryOutcome | undefined;
   let sourceReplyDelivery: ReplyDeliveryState = "missing";
   let answerOwed = false;
+  let reportFinished = false;
   let automationResult: SessionEventOutcome["automationResult"];
   let settlement: "settling" | "finished" | undefined;
   let settings = options.expectedTarget?.settings;
@@ -572,6 +574,18 @@ export function enqueueSessionEventForHost(
         delivery.answerConfirmed ??
         (sourceReplyDelivery === "delivered" ||
           sourceDeliveryOutcome?.satisfiesSourceDelivery === true);
+      if (
+        (reportFinished || delivery.deliveryError !== undefined) &&
+        options.execDelivery?.reportRoute !== undefined &&
+        status === "completed" &&
+        !answered &&
+        sourceReplyDelivery !== "pending"
+      ) {
+        delivery.answerConfirmed = false;
+        delivery.deliveryError ??=
+          "Background command update was not confirmed in the original conversation.";
+        log.warn(delivery.deliveryError, { occurrenceId });
+      }
       const unconfirmed =
         status === "completed" &&
         !answered &&
@@ -657,7 +671,11 @@ export function enqueueSessionEventForHost(
     prepareCurrent,
     assertCurrent,
     assertEffectCurrent,
-    sourceReplyDelivered: () => sourceDeliveryOutcome?.satisfiesSourceDelivery === true,
+    sourceReplyDelivered: () =>
+      sourceDeliveryOutcome?.satisfiesSourceDelivery === true ||
+      (options.execDelivery?.reportRoute !== undefined &&
+        sourceReplyDelivery === "delivered" &&
+        !hasUnansweredSteeredUserInput(operation)),
     onDelivered: () => setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, false),
   });
   const deliver: typeof delivery.deliver = async (payload, kind) => {
@@ -834,6 +852,7 @@ export function enqueueSessionEventForHost(
     const interactionExecution: InteractionExecution = interaction
       ? { readInteractionSenderName: () => ctx.SenderName }
       : {};
+    const exec = resolveExecExitDelivery(options, target, route);
     const wakeOrigin = readSessionEventTargetRequesterOrigin(target);
     const requesterOrigin =
       !options.scheduledAutomation &&
@@ -891,6 +910,7 @@ export function enqueueSessionEventForHost(
           },
         ),
         ...resolveSessionEventReplyOptions(options),
+        disableBlockStreaming: exec.marked ? true : undefined,
         operatorAuthority: options.scheduledAutomation?.operatorAuthority ?? operatorAuthority,
         admittedSessionSettings: settings,
         senderPermissionMode: readSessionEventTargetPermissionCeiling(target),
@@ -924,6 +944,8 @@ export function enqueueSessionEventForHost(
           resumesRunId: options.source === "exec" ? options.resumesRunId : undefined,
           requiredQueuedStartScope: target.requiredQueuedStartScope,
           scheduledOrigin: readSessionEventTargetScheduledOrigin(target),
+          privateParentCompletion: exec.parent ? true : undefined,
+          replyOnExit: exec.report ? true : undefined,
           producingRunModel: readSessionEventTargetProducingRunModel(target),
           ...(requesterOrigin
             ? {
@@ -978,7 +1000,7 @@ export function enqueueSessionEventForHost(
             }
           },
           execRequestOwners: input.execRequestOwners,
-          deliver: options.deliver === false || target.deliver === false ? false : undefined,
+          deliver: options.deliver === false || exec.restricted ? false : undefined,
           restartRequester:
             options.source === "restart" && options.deliveryContext
               ? { replyToId: options.restartReplyToId }
@@ -1034,6 +1056,7 @@ export function enqueueSessionEventForHost(
               !deliveryEvidence.meta?.continuationPending
             ) {
               sourceReplyDelivery = resolveSourceReplyDelivery(deliveryEvidence);
+              reportFinished = options.execDelivery?.reportRoute !== undefined;
             }
             terminalOutcome = mergeAgentRunTerminalOutcome(
               terminalOutcome,

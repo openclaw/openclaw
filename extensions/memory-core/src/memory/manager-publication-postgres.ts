@@ -411,7 +411,10 @@ export function bindPostgresMemoryPublication(
               "Memory index changed while full reindex was building; retry the full reindex.",
             );
           }
-          db.exec("DELETE FROM memory_index_chunks; DELETE FROM memory_index_sources");
+          const filter = command.input.preserveSessions ? " WHERE source = 'memory'" : "";
+          db.exec(
+            `DELETE FROM memory_index_chunks${filter}; DELETE FROM memory_index_sources${filter}`,
+          );
           if (rebuilding.hasVectorTable && metadata.vectorDims) {
             admitSearch(
               { "memory.vector": memoryVectorSearchSchema(metadata.vectorDims) },

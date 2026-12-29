@@ -11246,7 +11246,8 @@ struct ChatViewModelTests {
                     assistantText("reply from later fallback", at: responseTime + 1))
             },
             sendMessageStatus: "pending")
-        vm.pendingRunRefreshDelaysMs = [20, 20, 60000]
+        vm.pendingRunRefreshDelaysMs = []
+        vm.pendingRunSteadyRefreshDelayMs = 20
 
         try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
 
