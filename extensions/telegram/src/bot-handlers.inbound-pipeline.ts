@@ -471,9 +471,6 @@ export function createTelegramInboundPipeline({
         debounceLane,
         botUsername,
         threadSpec,
-        admitsGroupMedia: async (queued: Message) =>
-          (await resolveUnaddressedGroupMediaDisposition({ ...mediaInput, msg: queued })) !==
-          "skip",
         ...promptContextBoundaryOptions(promptContextMinTimestampMs, promptContextAmbientWatermark),
         dispatchDedupeClaims,
         channelIngressResolvers: [gate.resolveChannelIngress],

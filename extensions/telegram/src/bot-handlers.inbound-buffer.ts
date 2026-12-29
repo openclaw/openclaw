@@ -8,10 +8,7 @@ import type { ChannelReplayClaimHandle } from "openclaw/plugin-sdk/persistent-de
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { danger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import {
-  buildTelegramInboundDebounceKey,
-  resolveTelegramBatchSenderId,
-} from "./bot-handlers.debounce-key.js";
+import { buildTelegramInboundDebounceKey } from "./bot-handlers.debounce-key.js";
 import {
   buildSyntheticContext,
   buildSyntheticTextMessage,
@@ -66,7 +63,6 @@ export type TelegramDebounceEntry = {
   debounceLane: TelegramDebounceLane;
   botUsername?: string;
   threadSpec: TelegramThreadSpec;
-  admitsGroupMedia: (msg: Message) => Promise<boolean>;
   promptContextMinTimestampMs?: number;
   promptContextAmbientWatermark?: TelegramAmbientTranscriptWatermark;
   dispatchDedupeClaims: ChannelReplayClaimHandle[];
@@ -253,40 +249,24 @@ export function createTelegramInboundBuffers({
     shouldDebounce: shouldDebounceTelegramEntry,
     shouldHoldFlush: async (entries) => {
       const first = entries[0];
-      if (!first || entries.at(-1)?.debounceLane !== "forward") {
+      if (first?.debounceLane !== "forward") {
         return false;
       }
       const participant = entries.findLast(
         (entry) => entry.spooledReplayParticipant,
       )?.spooledReplayParticipant;
       const updates = (await participant?.readLaneBacklogUpdates()) ?? [];
-      const fromChat = updates.flatMap((update) => {
-        if (!isRecord(update)) {
-          return [];
-        }
-        const msg = update.message ?? update.channel_post;
-        return isRecord(msg) && isRecord(msg.chat) && msg.chat.id === first.msg.chat.id
-          ? [{ msg, updateId: Number(update.update_id), isChannelPost: !update.message }]
-          : [];
+      return updates.some((update) => {
+        const msg = isRecord(update) ? (update.message ?? update.channel_post) : undefined;
+        return (
+          isRecord(msg) &&
+          msg.forward_origin != null &&
+          isRecord(msg.chat) &&
+          msg.chat.id === first.msg.chat.id &&
+          isRecord(msg.from) &&
+          msg.from.id === first.msg.from?.id
+        );
       });
-      const fromSender = ({ msg, isChannelPost }: (typeof fromChat)[number]) => {
-        const senderId = resolveTelegramBatchSenderId(msg, isChannelPost);
-        return senderId !== "" && first.debounceKey?.endsWith(`:${senderId}`) === true;
-      };
-      if (!entries.some((entry) => entry.debounceLane === "default")) {
-        return fromChat.some((item) => fromSender(item) && item.msg.forward_origin != null);
-      }
-      const next = fromChat.find((item) => fromSender(item) || item.msg.media_group_id != null);
-      if (!next || !fromSender(next) || next.msg.media_group_id != null) {
-        return false;
-      }
-      const msg = next.msg as unknown as Message;
-      return (
-        msg.forward_origin != null &&
-        hasForwardContent(msg) &&
-        canJoinForward(entries, msg, next.updateId) &&
-        (await first.admitsGroupMedia(msg))
-      );
     },
     canAppend: (entry, pending) => {
       if (entry.debounceLane === "forward") {
