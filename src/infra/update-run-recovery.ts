@@ -77,7 +77,7 @@ export function assertUpdateRecoveryAdmissionFacts(
         ? facts.cohorts.find(({ cohort }) => cohort.runId === entry.record.runId)
         : undefined;
     if (!continuation || !pair) {
-      return !facts.finishedRunIds.includes(entry.record.runId);
+      return !entry.runStatus || entry.runStatus === "running";
     }
     assertPluginCohortRecoveryContinuation(pair, continuation, options);
     admittedCohort = pair;

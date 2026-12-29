@@ -44,20 +44,10 @@ import type { UpdateRecoveryFence } from "./update-run-recovery-types.js";
 type RecoveryDatabase = Pick<DB, "update_runs" | "config_machine_state">;
 
 export function readUpdateRecoveryAdmissionFacts(db: EngineConnection) {
-  return runSqliteReadSnapshotSync(db, () => {
-    const cohorts = inspectPluginCohortRecoveryRows(db);
-    const recoveries = inspectRecoveryRows(db);
-    const runIds = recoveries.map(({ record }) => record.runId);
-    const query = getNodeSqliteKysely<RecoveryDatabase>(db)
-      .selectFrom("update_runs")
-      .select("run_id")
-      .where("status", "!=", "running")
-      .where("run_id", "in", runIds);
-    const finishedRunIds = runIds.length
-      ? executeSqliteQuerySync(db, query).rows.map((row) => row.run_id)
-      : [];
-    return { cohorts, recoveries, finishedRunIds };
-  });
+  return runSqliteReadSnapshotSync(db, () => ({
+    cohorts: inspectPluginCohortRecoveryRows(db),
+    recoveries: inspectRecoveryRows(db),
+  }));
 }
 
 function readRecoveryRows(db: EngineConnection, runId?: string) {
@@ -66,7 +56,22 @@ function readRecoveryRows(db: EngineConnection, runId?: string) {
   }
   const query = getNodeSqliteKysely<RecoveryDatabase>(db)
     .selectFrom("config_machine_state")
-    .select(["state_key", "value_json"]);
+    .select(["state_key", "value_json"])
+    .$if(tableExists(db, "update_runs"), (rows) =>
+      rows.select((eb) =>
+        eb
+          .selectFrom("update_runs")
+          .select("status")
+          .where((run) =>
+            run(
+              "state_key",
+              "=",
+              run(run.val(UPDATE_RECOVERY_KEY_PREFIX), "||", run.ref("run_id")),
+            ),
+          )
+          .as("run_status"),
+      ),
+    );
   return executeSqliteQuerySync(
     db,
     runId === undefined
@@ -85,10 +90,11 @@ export function readRecovery(
   return row ? decodeUpdateRecovery(row.value_json, runId) : undefined;
 }
 
-export function inspectRecoveryRows(db: EngineConnection): UpdateRecoveryInspection[] {
-  return readRecoveryRows(db).map(({ value_json, state_key }) =>
-    inspectUpdateRecovery(value_json, state_key.slice(UPDATE_RECOVERY_KEY_PREFIX.length)),
-  );
+export function inspectRecoveryRows(db: EngineConnection) {
+  return readRecoveryRows(db).map(({ value_json, state_key, run_status }) => ({
+    ...inspectUpdateRecovery(value_json, state_key.slice(UPDATE_RECOVERY_KEY_PREFIX.length)),
+    runStatus: run_status ?? undefined,
+  }));
 }
 export function inspectUpdateRecoveries(
   options: OpenClawStateDatabaseOptions = {},
