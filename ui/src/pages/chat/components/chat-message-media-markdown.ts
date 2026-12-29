@@ -1,7 +1,10 @@
 import type { Component } from "solid-js";
 import type { MarkdownRenderOptions } from "../../../components/markdown-render-options.ts";
 import { toSanitizedMarkdownHtml } from "../../../components/markdown.ts";
-import { isInlineChatImage } from "./chat-image-lightbox.ts";
+import {
+  isDeferredChatImage,
+  isInlineChatImage,
+} from "./chat-image-lightbox.ts";
 import type { ImageBlock, ProjectedMessageContent } from "./chat-message-media.ts";
 
 export type PositionedMedia = Exclude<ProjectedMessageContent, { type: "text" }>;
@@ -56,6 +59,15 @@ export function readMarkdownImageSlots(
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     if (isInlineChatImage(node)) {
       const image: ImageBlock = { url: node.src, alt: node.alt };
+      images.push(image);
+      inlineImages.push(image);
+    } else if (isDeferredChatImage(node)) {
+      const url = node.getAttribute("data-image-src")?.trim();
+      if (!url) {
+        continue;
+      }
+      const alt = node.getAttribute("data-image-alt")?.trim() || undefined;
+      const image: ImageBlock = { url, ...(alt ? { alt } : {}) };
       images.push(image);
       inlineImages.push(image);
     } else if (node instanceof Text && marker && media) {

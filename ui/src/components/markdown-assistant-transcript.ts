@@ -86,11 +86,23 @@ export function installAssistantTranscriptRoleMarkdown(md: MarkdownIt): void {
       if (!remoteImageUrl(src)) {
         return renderedLabel;
       }
-      const label = `<span>${escapeHtml(t("chat.externalImage.notLoaded"))}: ${renderedLabel}</span>`;
+      const labelText = `${escapeHtml(t("chat.externalImage.notLoaded"))}: ${renderedLabel}`;
+      if (
+        env?.interactiveImages === true &&
+        env?.mode === "document" &&
+        !linkedImage
+      ) {
+        const title = token.content.trim() ? alt : t("chat.imageLightbox.untitled");
+        const label = `<span class="markdown-external-image"><span>${labelText}</span></span>`;
+        const button = `<button class="markdown-inline-image-button markdown-inline-image-button--deferred" type="button" aria-label="${escapeHtml(t("chat.imageLightbox.open", { title }))}" data-image-src="${escapeHtml(src)}" data-image-alt="${escapeHtml(alt)}">${label}</button>`;
+        return roleMeta
+          ? `${renderAssistantTranscriptRoleMarker(`${t("sessionsView.assistant")}:`)} ${button}`
+          : button;
+      }
       const action = linkedImage
         ? ""
         : ` <a href="${escapeHtml(src)}">${escapeHtml(t("chat.externalImage.open"))}</a>`;
-      return `<span class="markdown-external-image">${label}${action}</span>`;
+      return `<span class="markdown-external-image"><span>${labelText}</span>${action}</span>`;
     }
     const image = `<img class="markdown-inline-image" src="${escapeHtml(src)}" alt="${escapeHtml(alt)}">`;
     const interactiveImage =

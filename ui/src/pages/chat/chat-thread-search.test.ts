@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { markdownVisibleTexts } from "../../components/markdown-visible-text.ts";
+import type { ChatItem } from "../../lib/chat/chat-types.ts";
 import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import { messageRecoveryKey } from "./chat-message-recovery.ts";
 import {
@@ -256,6 +257,52 @@ it("searches the formatted prefix of an oversized completed reply", () => {
   expect(markdown).not.toContain("Use blue now");
   expect(searchMessage(assistant(markdown, 1_000), "Use blue now")).toHaveLength(1);
 });
+
+it("matches live Find to the literal display fallback for reference-bearing streams", () => {
+  const source = `Use **blue** now\n\n${"x".repeat(40_000)}\n\n[proof]: https://example.com/proof\n`;
+  expect(source.length).toBeGreaterThan(40_000);
+  const stream = {
+    kind: "stream",
+    key: "live-reference-budget",
+    text: source,
+    startedAt: 1_000,
+    isStreaming: true,
+  } satisfies Extract<ChatItem, { kind: "stream" }>;
+  const findLive = (query: string) =>
+    compileTranscriptSearch(query).matchesStreams!([stream], () => ({
+      message: { role: "assistant", content: [{ type: "text", text: source }] },
+    }));
+  expect(findLive("Use blue now")).toBe(false);
+  expect(findLive("Use **blue** now")).toBe(true);
+  expect(searchMessage(assistant(source, 1_000), "Use blue now")).toHaveLength(1);
+});
+
+it.each([40_001, 139_000])(
+  "keeps formatted Find visible for user, assistant, and recovered replies with %i characters of padding",
+  (padding) => {
+    const markdown = `Use **blue** now\n\n${"x".repeat(padding)}`;
+    expect(searchMessage(user(markdown, 1_000), "Use blue now")).toHaveLength(1);
+    expect(searchMessage(assistant(markdown, 1_000), "Use blue now")).toHaveLength(1);
+    const recovered = assistant("Preview", 1_000, {
+      __openclaw: { id: `recovered-${padding}`, truncated: true },
+    });
+    expect(
+      messageGroups({
+        messages: [recovered],
+        searchQuery: "Use blue now",
+        messageRecovery: {
+          revision: 1,
+          messages: new Map([
+            [
+              messageRecoveryKey(undefined, `recovered-${padding}`),
+              { status: "loaded", markdown, revision: 1 },
+            ],
+          ]),
+        },
+      }),
+    ).toHaveLength(1);
+  },
+);
 
 it("normalizes line endings before cutting the Find projection", () => {
   const markdown = `${"a".repeat(138_900)}${"\r\n".repeat(1_000)}Use **blue** now`;

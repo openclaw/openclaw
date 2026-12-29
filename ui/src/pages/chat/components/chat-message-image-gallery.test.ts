@@ -465,10 +465,12 @@ function renderMessage(
 
 describe("message attachment image gallery projection", () => {
   it.each([0, 40_001, 150_000])(
-    "keeps recovered remote Markdown images click-to-open with %i characters of padding",
+    "keeps recovered remote Markdown images explicit-open in the gallery with %i characters of padding",
     async (length) => {
       const src = "https://example.com/preview.png";
       const markdown = `**Report**\n\n${"x".repeat(length)}\n\n![Preview](${src})`;
+      const fetchImage = vi.fn(async () => imageResponse());
+      vi.stubGlobal("fetch", fetchImage);
       const onOpenImage = vi.fn<(item: ImageLightboxItem) => void>();
       renderMessage(
         createAssistantMessage("Loading preview", {
@@ -491,12 +493,116 @@ describe("message attachment image gallery projection", () => {
       await vi.dynamicImportSettled();
       await waitForSolid(() =>
         expect(
-          container.querySelector(".chat-text .markdown-external-image a")?.getAttribute("href"),
+          container
+            .querySelector(".chat-text .markdown-inline-image-button--deferred")
+            ?.getAttribute("data-image-src"),
         ).toBe(src),
       );
       expect(container.querySelector(".chat-text img")).toBeNull();
       expect(container.querySelector(".markdown-plain-text-fallback")).toBeNull();
       expect(container.querySelector(".chat-text strong")?.textContent).toBe("Report");
+      expect(fetchImage).not.toHaveBeenCalled();
+      expect(onOpenImage).not.toHaveBeenCalled();
+      container
+        .querySelector<HTMLButtonElement>(".chat-text .markdown-inline-image-button--deferred")!
+        .click();
+      expect(onOpenImage).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ src, title: "Preview" }),
+      );
+      expect(fetchImage).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps multiple recovered remote images in one explicit-open gallery", async () => {
+    const first = "https://example.com/first.png";
+    const second = "https://example.com/second.png";
+    const markdown = `![First](${first})\n\n![Second](${second})`;
+    const fetchImage = vi.fn(async () => imageResponse());
+    vi.stubGlobal("fetch", fetchImage);
+    const onOpenImage = vi.fn<(item: ImageLightboxItem) => void>();
+    renderMessage(
+      createAssistantMessage("Loading preview", {
+        __openclaw: { id: "recovered-multiple-images", seq: 1, truncated: true },
+      }),
+      "assistant",
+      {
+        onOpenImage,
+        sessionKey: "agent:main:main",
+        loadFullAssistantMessage: async () => null,
+        getAssistantMessageExpansion: () => ({
+          status: "loaded",
+          markdown,
+          message: createAssistantMessage(markdown),
+          revision: 1,
+        }),
+        onToggleAssistantMessageExpanded: vi.fn(),
+      },
+    );
+    await vi.dynamicImportSettled();
+    const buttons = () =>
+      Array.from(
+        container.querySelectorAll<HTMLButtonElement>(
+          ".chat-text .markdown-inline-image-button--deferred",
+        ),
+      );
+    await waitForSolid(() => expect(buttons()).toHaveLength(2));
+    expect(buttons().map((button) => button.getAttribute("data-image-src"))).toEqual([
+      first,
+      second,
+    ]);
+    expect(fetchImage).not.toHaveBeenCalled();
+    buttons()[1]!.click();
+    expect(onOpenImage).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        src: second,
+        gallery: { index: 1, items: [expect.any(Function), expect.any(Function)] },
+      }),
+    );
+    expect(fetchImage).not.toHaveBeenCalled();
+  });
+
+  it.each([0, 40_001, 150_000])(
+    "keeps the authored link on recovered linked remote thumbnails with %i characters of padding",
+    async (length) => {
+      const imageSrc = "https://example.com/thumb.png";
+      const authoredHref = "https://example.com/target";
+      const markdown = `**Report**\n\n${"x".repeat(length)}\n\n[![Preview](${imageSrc})](${authoredHref})`;
+      const fetchImage = vi.fn(async () => imageResponse());
+      vi.stubGlobal("fetch", fetchImage);
+      const onOpenImage = vi.fn<(item: ImageLightboxItem) => void>();
+      renderMessage(
+        createAssistantMessage("Loading preview", {
+          __openclaw: { id: "recovered-linked-image", seq: 1, truncated: true },
+        }),
+        "assistant",
+        {
+          onOpenImage,
+          sessionKey: "agent:main:main",
+          loadFullAssistantMessage: async () => null,
+          getAssistantMessageExpansion: () => ({
+            status: "loaded",
+            markdown,
+            message: length ? createAssistantMessage(markdown) : undefined,
+            revision: 1,
+          }),
+          onToggleAssistantMessageExpanded: vi.fn(),
+        },
+      );
+      await vi.dynamicImportSettled();
+      await waitForSolid(() =>
+        expect(
+          container.querySelector(`.chat-text a[href="${authoredHref}"]`)?.textContent,
+        ).toContain("Preview"),
+      );
+      expect(container.querySelector(".chat-text img")).toBeNull();
+      expect(container.querySelector(".chat-text .markdown-external-image")).not.toBeNull();
+      expect(
+        container.querySelectorAll(`.chat-text a[href="${authoredHref}"]`),
+      ).toHaveLength(1);
+      expect(container.querySelector(`.chat-text a[href="${imageSrc}"]`)?.textContent).toBe(
+        "Open image",
+      );
+      expect(fetchImage).not.toHaveBeenCalled();
       expect(onOpenImage).not.toHaveBeenCalled();
     },
   );

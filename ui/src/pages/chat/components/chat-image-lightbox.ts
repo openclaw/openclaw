@@ -22,11 +22,38 @@ export function isInlineChatImage(node: Node): node is HTMLImageElement {
   );
 }
 
-function inlineChatImageIndex(root: HTMLElement, image: HTMLImageElement): number {
+export function isDeferredChatImage(node: Node): node is HTMLElement {
+  return (
+    node instanceof HTMLElement &&
+    node.classList.contains("markdown-inline-image-button--deferred") &&
+    Boolean(node.getAttribute("data-image-src")) &&
+    !node.closest("a")
+  );
+}
+
+export function isInlineChatImageElement(node: Node): node is HTMLElement {
+  return isInlineChatImage(node) || isDeferredChatImage(node);
+}
+
+function inlineChatImageSource(node: HTMLElement): string {
+  return node instanceof HTMLImageElement
+    ? node.currentSrc || node.src
+    : (node.getAttribute("data-image-src") ?? "").trim();
+}
+
+function inlineChatImageTitle(node: HTMLElement): string {
+  const title =
+    node instanceof HTMLImageElement
+      ? node.alt.trim()
+      : (node.getAttribute("data-image-alt") ?? "").trim();
+  return title || t("chat.imageLightbox.untitled");
+}
+
+function inlineChatImageIndex(root: HTMLElement, image: HTMLElement): number {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
   let index = 0;
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    if (isInlineChatImage(node)) {
+    if (isInlineChatImageElement(node)) {
       if (node === image) {
         return index;
       }
@@ -36,7 +63,7 @@ function inlineChatImageIndex(root: HTMLElement, image: HTMLImageElement): numbe
   return -1;
 }
 
-function inlineChatImageFromEvent(event: Event): HTMLImageElement | null {
+function inlineChatImageFromEvent(event: Event): HTMLElement | null {
   const target = event
     .composedPath()
     .find(
@@ -48,8 +75,9 @@ function inlineChatImageFromEvent(event: Event): HTMLImageElement | null {
   const image =
     target instanceof HTMLImageElement
       ? target
-      : (target?.querySelector<HTMLImageElement>(".markdown-inline-image") ?? null);
-  return image && isInlineChatImage(image) ? image : null;
+      : (target?.querySelector<HTMLElement>(".markdown-inline-image") ??
+        (target && isDeferredChatImage(target) ? target : null));
+  return image && isInlineChatImageElement(image) ? image : null;
 }
 
 export function openInlineChatImage(
@@ -69,8 +97,11 @@ export function openInlineChatImage(
     return false;
   }
   event.preventDefault();
-  const src = image.currentSrc || image.src;
-  const title = image.alt.trim() || t("chat.imageLightbox.untitled");
+  const src = inlineChatImageSource(image);
+  if (!src) {
+    return false;
+  }
+  const title = inlineChatImageTitle(image);
   openResolvedImage(
     index !== undefined && onOpenImage ? (item) => onOpenImage(item, index) : onOpenImage,
     src,

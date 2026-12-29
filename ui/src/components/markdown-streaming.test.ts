@@ -215,6 +215,34 @@ describe("toStreamingMarkdownParts", () => {
     expect(completed.querySelector('a[href="https://example.com/guide"]')).not.toBeNull();
   });
 
+  it.each(["table", "list"] as const)(
+    "bounds repeated live parsing of an unfinished %s above the streaming budget",
+    (kind) => {
+      const row =
+        kind === "table"
+          ? `| ${"wide cell ".repeat(70)} | ${"detail ".repeat(35)} |\n`
+          : `- ${"unfinished item ".repeat(50)}\n`;
+      let source = kind === "table" ? "| Heading | Detail |\n| --- | --- |\n" : "";
+      const key = `unfinished-${kind}-budget`;
+      withSanitizerBudget(() => {
+        for (let index = 0; index < 105; index += 1) {
+          source += row;
+          const previousCalls = workInputs.sanitizer.length;
+          const html = streamHtml(source, { parseLimit: 140_000 }, key);
+          if (source.length <= 40_000) {
+            continue;
+          }
+          expect(html).toContain("markdown-plain-text-fallback");
+          expect(html).not.toContain(kind === "table" ? "<table>" : "<ul>");
+          const delta = workInputs.sanitizer.slice(previousCalls);
+          expect(delta.length).toBeGreaterThan(0);
+          expect(delta.every((entry) => entry.directDom)).toBe(true);
+        }
+      });
+      expect(source.length).toBeGreaterThan(80_000);
+    },
+  );
+
   it("retires rendered prefixes when display options, locale, or source change", async () => {
     const key = "rendered-prefix-ownership";
     const source = "![Diagram](https://example.com/image.png)\n\n";

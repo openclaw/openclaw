@@ -46,6 +46,30 @@ function normalizeStreamingMarkdownInput(markdownLocal: string, streamKey?: stri
   return normalized;
 }
 
+function liveTailParseLimit(parseLimit: number, unstableTailLength: number): number {
+  return parseLimit > MARKDOWN_PARSE_LIMIT && unstableTailLength > MARKDOWN_PARSE_LIMIT
+    ? MARKDOWN_PARSE_LIMIT
+    : parseLimit;
+}
+
+export function streamingMarkdownParseLimit(
+  markdownLocal: string,
+  options: MarkdownRenderOptions = {},
+): number {
+  const renderOptions = normalizeMarkdownRenderOptions(options);
+  if (renderOptions.parseLimit <= MARKDOWN_PARSE_LIMIT || renderOptions.humanMentions.length) {
+    return renderOptions.parseLimit;
+  }
+  const rawInput = normalizeStreamingMarkdownInput(markdownLocal);
+  if (isMarkdownBlockArtText(rawInput) || !rawInput.trim()) {
+    return renderOptions.parseLimit;
+  }
+  const truncated = truncateText(rawInput, MARKDOWN_CHAR_LIMIT);
+  const input = appendMarkdownTruncationNotice(truncated);
+  const { boundary } = splitStableStreamingMarkdown(input, undefined, truncated.text.length);
+  return liveTailParseLimit(renderOptions.parseLimit, input.length - boundary);
+}
+
 export function toStreamingMarkdownDomParts(
   markdownLocal: string,
   options: MarkdownRenderOptions = {},
@@ -67,24 +91,25 @@ export function toStreamingMarkdownDomParts(
   const truncated = truncateText(rawInput, MARKDOWN_CHAR_LIMIT);
   const input = appendMarkdownTruncationNotice(truncated);
 
-  const {
-    boundary: candidateBoundary,
-    tailRepairStart,
-    requiresWholeReplyParse,
-  } = splitStableStreamingMarkdown(input, streamKey, truncated.text.length);
-  // Reference definitions can be resolved anywhere in the reply, forcing a full-prefix parse on
-  // every delta. Keep the measured streaming budget for those streams; completed and recovered
-  // bubbles still format with the higher message budget.
-  const boundedOptions =
-    requiresWholeReplyParse && renderOptions.parseLimit > MARKDOWN_PARSE_LIMIT
-      ? { ...renderOptions, parseLimit: MARKDOWN_PARSE_LIMIT }
-      : renderOptions;
+  const { boundary: candidateBoundary, tailRepairStart } = splitStableStreamingMarkdown(
+    input,
+    streamKey,
+    truncated.text.length,
+  );
+  const tailParseLimit = liveTailParseLimit(
+    renderOptions.parseLimit,
+    input.length - candidateBoundary,
+  );
+  const tailOptions =
+    tailParseLimit === renderOptions.parseLimit
+      ? renderOptions
+      : { ...renderOptions, parseLimit: tailParseLimit };
   let boundary = candidateBoundary;
   const stableMarkdown = input.slice(0, boundary);
   let streamingTail = input.slice(boundary);
   const state = streamingMarkdownState(streamKey);
   const previous = state?.rendered;
-  const renderKey = markdownRenderKey(boundedOptions);
+  const renderKey = markdownRenderKey(renderOptions);
   const append = previous && stableMarkdown.startsWith(previous.markdown);
   const hasHtml = append
     ? previous.hasHtml || hasStreamingMarkdownHtml(stableMarkdown.slice(previous.markdown.length))
@@ -99,28 +124,28 @@ export function toStreamingMarkdownDomParts(
         !hasHtml &&
         !isMarkdownBlockArtText(stableMarkdown) &&
         !previous.html.includes('class="markdown-block-art"') &&
-        boundary <= boundedOptions.parseLimit));
+        boundary <= renderOptions.parseLimit));
   let stableHtml = incremental ? previous.html : "";
   const mathBudget = { rendered: incremental ? previous.mathExpressions : 0 };
   const stableAppend = stableMarkdown.slice(incremental ? previous.markdown.length : 0);
   if (stableAppend) {
     const appendedHtml = markdownContentHtml(
       renderSanitizedMarkdown(stableAppend, {
-        ...boundedOptions,
+        ...renderOptions,
         streamingPrefix: true,
         mathBudget,
       }),
     );
     if (
       (stableHtml.length > 0 && isMarkdownBlockArtText(stableAppend)) ||
-      (boundedOptions.fileLinks &&
+      (renderOptions.fileLinks &&
         stableHtml.includes('class="markdown-file-link"') &&
         appendedHtml.includes('class="markdown-file-link"'))
     ) {
       mathBudget.rendered = 0;
       stableHtml = markdownContentHtml(
         renderSanitizedMarkdown(stableMarkdown, {
-          ...boundedOptions,
+          ...renderOptions,
           streamingPrefix: true,
           mathBudget,
         }),
@@ -152,7 +177,7 @@ export function toStreamingMarkdownDomParts(
       ? streamingTail
       : repairStreamingMarkdownTail(streamingTail, tailRepairStart - boundary),
     {
-      ...boundedOptions,
+      ...tailOptions,
       mathBudget: { rendered: mathBudget.rendered },
       streamingOpenFence: tailRepairStart === null,
     },

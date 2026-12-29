@@ -9,6 +9,7 @@ import {
 import {
   createAssistantMessage,
   createMessageGroup,
+  createUserMessage,
   type TestMessage,
 } from "./chat-message.test-support.ts";
 
@@ -24,6 +25,7 @@ const {
   renderTestMessageGroup,
   renderAssistantMessage,
   renderAssistantMessages,
+  renderGroupedMessage,
   renderMarkdownHtml,
   renderStreamingMarkdown,
   markdownRenderMock,
@@ -111,6 +113,46 @@ describe("grouped chat rendering", () => {
         "https://example.com/proof",
       ]);
       expect(harness.view.textContent).not.toContain("Loading preview");
+    },
+  );
+
+  it.each([40_001, 139_000])(
+    "keeps user, assistant, and recovered replies formatted with %i characters",
+    async (padding) => {
+      const markdown = `## Summary\n\nUse **blue** now.\n\n${"x".repeat(padding)}`;
+      await markdownRenderMock.withImplementation(renderMarkdownHtml, async () => {
+        for (const role of ["user", "assistant"] as const) {
+          const message =
+            role === "user"
+              ? createUserMessage(markdown, { timestamp: 1_000 })
+              : createAssistantMessage(markdown, { timestamp: 1_000 });
+          renderGroupedMessage(message, role);
+          await waitForSolid(() => expect(element(".chat-text h2")?.textContent).toBe("Summary"));
+          expectAbsent(".markdown-plain-text-fallback");
+          expect(element(".chat-text strong")?.textContent).toBe("blue");
+        }
+        renderAssistantEntry(
+          `recovered-${padding}`,
+          createAssistantMessage("Loading preview", {
+            timestamp: 1_000,
+            __openclaw: { id: `recovered-${padding}`, seq: 1, truncated: true },
+          }),
+          {
+            sessionKey: "agent:main:main",
+            loadFullAssistantMessage: async () => null,
+            getAssistantMessageExpansion: () => ({
+              status: "loaded",
+              markdown,
+              message: createAssistantMessage(markdown),
+              revision: 1,
+            }),
+            onToggleAssistantMessageExpanded: vi.fn(),
+          },
+        );
+        await waitForSolid(() => expect(element(".chat-text h2")?.textContent).toBe("Summary"));
+        expectAbsent(".markdown-plain-text-fallback");
+        expect(element(".chat-text strong")?.textContent).toBe("blue");
+      });
     },
   );
 
