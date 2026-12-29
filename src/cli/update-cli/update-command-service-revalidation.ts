@@ -31,7 +31,7 @@ import { createUpdatePreflightDiagnostics } from "../../infra/update-failure-fac
 import { updateInstallRootsMatch } from "../../infra/update-install-root.js";
 import { createUpdatePreflightFailure } from "../../infra/update-preflight-details.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
-import { formatCliCommand } from "../command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "../command-format.js";
 import { UpdatePreMutationError } from "./shared.js";
 import type {
   ManagedGatewayUpdateVerdict,
@@ -39,11 +39,11 @@ import type {
   ManagedServiceStopParams,
   PreManagedServiceStop,
 } from "./update-command-service-context-types.js";
+import { resolveRecoveryCommandEnv } from "./update-command-service-env.js";
 import {
   assertGatewayServiceManagementAllowedForUpdate,
   collectServiceInspectionFailureFacts,
   GatewayServiceUpdateOwnershipError,
-  GATEWAY_SERVICE_INSPECTION_WARNING,
   inspectManagedGatewayServiceBeforeUpdate,
   observedSystemdManagerUid,
   tryRealpathOrResolve,
@@ -371,10 +371,12 @@ export async function revalidateManagedGatewayServiceAfterUpdate(params: {
       "service-ownership-changed",
     );
   }
+  const recoveryEnv = resolveRecoveryCommandEnv(before?.serviceEnv ?? process.env);
   const inspection = await inspectManagedGatewayServiceBeforeUpdate({
     ...params,
     retainedCommand: verdict?.kind === "owned" || verdict?.kind === "unresolved",
     allowInstallRootChange: params.allowInstallRootChange && !verdict,
+    renderEnv: recoveryEnv,
   });
   if (
     (params.allowInstallRootChange ||
@@ -434,7 +436,10 @@ export async function revalidateManagedGatewayServiceAfterUpdate(params: {
         binaryPath: path.join(params.root, "openclaw.mjs"),
         gatewayInstall: (await summarizeGatewayServiceLayout(params.state.command))
           ?.packageRootReal,
-        remedy: `${unavailable ? (inspection.inspectionReason || params.state.runtime?.inspectionFailure?.timeoutMs !== undefined ? inspection.message : GATEWAY_SERVICE_INSPECTION_WARNING) : "Gateway service ownership or manager identity changed."} Run openclaw gateway status --deep and retry through the owning installation.`,
+        remedy:
+          inspection.kind === "unavailable"
+            ? `${inspection.message} Retry through the owning installation.`
+            : `Gateway service ownership or manager identity changed. Run ${formatRecoveryCommand("openclaw gateway status --deep", recoveryEnv)} and retry through the owning installation.`,
       }),
       undefined,
     );

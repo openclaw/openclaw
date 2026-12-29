@@ -346,7 +346,7 @@ it.each([
       expect(advisory).toContain("openclaw --profile caller gateway stop");
       expect(advisory).toContain("openclaw --profile caller update repair");
       expect(advisory).toContain("recorded service definition was left unchanged");
-      expect(advisory).toContain("openclaw gateway status --deep");
+      expect(advisory).toContain("openclaw --profile caller gateway status --deep");
       const facts = collectServiceInspectionFailureFacts(inspected.serviceUpdateVerdict);
       expect(facts).toEqual([
         expect.objectContaining({

@@ -21,7 +21,7 @@ import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { defaultRuntime } from "../../runtime.js";
 import { createNullWriter } from "../../shared/null-writer.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
-import { formatCliCommand } from "../command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "../command-format.js";
 import {
   renderRestartDiagnostics,
   waitForGatewayHealthyRestart,
@@ -51,7 +51,10 @@ import {
   runUpdatedInstallGatewayCommand,
 } from "./update-command-service-command.js";
 import type { OriginalManagedServiceRuntime } from "./update-command-service-context-types.js";
-import { withOwnedManagedUpdateEnv } from "./update-command-service-env.js";
+import {
+  resolveRecoveryCommandEnv,
+  withOwnedManagedUpdateEnv,
+} from "./update-command-service-env.js";
 import {
   revalidateManagedGatewayServiceAfterUpdate,
   type PreManagedServiceStop,
@@ -570,7 +573,8 @@ export async function maybeRestartServiceAfterFailedMutableUpdate(params: {
     if (err instanceof UpdateCommandRecoveryPendingError) {
       throw err;
     }
-    const message = `Failed to restart managed gateway service after failed update: ${String(err)}. Run \`openclaw update repair\` and \`openclaw gateway status --deep\`.`;
+    const recoveryEnv = resolveRecoveryCommandEnv(serviceEnv);
+    const message = `Failed to restart managed gateway service after failed update: ${String(err)}. Run \`${formatRecoveryCommand("openclaw update repair", recoveryEnv)}\` and \`${formatRecoveryCommand("openclaw gateway status --deep", recoveryEnv)}\`.`;
     if (params.finalRecovery) {
       throw new Error(message, { cause: err });
     }

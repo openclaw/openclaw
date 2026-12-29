@@ -314,7 +314,7 @@ async function stopManagedServiceBeforeMutableUpdate(
         };
       }
     }
-    const warning = await serviceInspectionWarningMessage(undefined, serviceEnv);
+    const warning = await serviceInspectionWarningMessage(undefined, serviceEnv, process.env);
     const verdict: Extract<ManagedGatewayUpdateVerdict, { kind: "unavailable" }> = {
       kind: "unavailable",
       message:

@@ -489,6 +489,46 @@ it.each(["systemd-user-bus-unavailable", "native-exception", undefined] as const
     }),
 );
 
+it("renders every recovery command with the admitted profile when inspection is lost after admission", () =>
+  withServiceHome(async (home) => {
+    mockProcessPlatform("linux");
+    let available = true;
+    mockMaintenanceService(home, {
+      readCommand: async () => ({
+        programArguments: [process.execPath, path.join(process.cwd(), "openclaw.mjs"), "gateway"],
+        environment: { HOME: home, OPENCLAW_PROFILE: "work" },
+      }),
+      readRuntime: async () => {
+        if (!available) {
+          throw new Error("private-runtime-detail");
+        }
+        return { status: "running", pid: fixtureGatewayPid, systemd: { managerUid: 2001 } };
+      },
+    });
+    const before = await maybeStopManagedServiceBeforeMutableUpdate({
+      ...maintenanceDefaults,
+      phase: "inspect",
+    });
+    expect(before.serviceUpdateVerdict?.kind).toBe("owned");
+    available = false;
+    const failure = await maybeStopManagedServiceBeforeMutableUpdate({
+      ...maintenanceDefaults,
+      phase: "prepare",
+      expectedService: before,
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(GatewayServiceUpdateOwnershipError);
+    if (!(failure instanceof GatewayServiceUpdateOwnershipError)) {
+      throw new Error("Expected service inspection refusal");
+    }
+    expect(failure.message).toContain("openclaw --profile work gateway status --deep");
+    expect(failure.message).toContain("openclaw --profile work gateway stop --force");
+    expect(failure.message).toContain("openclaw --profile work update repair");
+    expect(failure.message).not.toContain("`openclaw gateway stop --force`");
+    expect(failure.message).not.toContain("`openclaw update repair`");
+    expect(failure.message).not.toContain("`openclaw gateway status --deep`");
+    expect(failure.message.match(/gateway status --deep/g)).toHaveLength(1);
+  }));
+
 it.each(nativeOfflineCases)(
   "requires affirmative native offline proof for owned $platform service ($label)",
   (scenario) =>

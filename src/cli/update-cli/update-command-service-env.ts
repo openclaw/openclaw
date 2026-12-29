@@ -1,7 +1,12 @@
 import path from "node:path";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   GATEWAY_SERVICE_RUNTIME_PID_ENV,
   GATEWAY_SERVICE_SELECTOR_ENV_KEYS,
+  normalizeWindowsTaskIdentity,
+  resolveGatewayLaunchAgentLabel,
+  resolveGatewaySystemdServiceName,
+  resolveGatewayWindowsTaskName,
 } from "../../daemon/constants.js";
 import {
   readServiceHeapExecArgv,
@@ -14,6 +19,7 @@ import {
 } from "../../infra/fs-safe-env.js";
 import { mergePathPrepend } from "../../infra/path-prepend.js";
 import { mergeProcessEnv, resolveEnvironmentValue } from "../../infra/process-env.js";
+import { isValidProfileName, normalizeProfileName } from "../profile-utils.js";
 import { quoteCliArg, quotePowerShellArg } from "../quote-cli-arg.js";
 
 const SERVICE_REFRESH_PATH_ENV_KEYS = [
@@ -27,6 +33,82 @@ const MANAGED_UPDATE_SELECTOR_ENV_KEYS = [
   ...GATEWAY_SERVICE_SELECTOR_ENV_KEYS,
 ] as const;
 const OPERATOR_SCRATCH_ENV_KEYS = ["TMPDIR", "TMP", "TEMP"] as const;
+/** Service selectors name the profile of an already-admitted Gateway service. */
+function resolveServiceProfileFromEnv(env: NodeJS.ProcessEnv): string | undefined {
+  if (process.platform === "linux") {
+    const unit = normalizeOptionalString(env.OPENCLAW_SYSTEMD_UNIT);
+    if (!unit) {
+      return undefined;
+    }
+    const base = unit.endsWith(".service") ? unit.slice(0, -".service".length) : unit;
+    const defaultName = resolveGatewaySystemdServiceName();
+    if (base === defaultName || base === "openclaw") {
+      return "default";
+    }
+    return base.startsWith(`${defaultName}-`)
+      ? validServiceProfile(base.slice(defaultName.length + 1))
+      : undefined;
+  }
+  if (process.platform === "darwin") {
+    const label = normalizeOptionalString(env.OPENCLAW_LAUNCHD_LABEL);
+    if (!label) {
+      return undefined;
+    }
+    const defaultLabel = resolveGatewayLaunchAgentLabel();
+    if (label === defaultLabel) {
+      return "default";
+    }
+    return label.startsWith(`${defaultLabel}.`)
+      ? validServiceProfile(label.slice(defaultLabel.length + 1))
+      : undefined;
+  }
+  if (process.platform === "win32") {
+    const task = normalizeOptionalString(env.OPENCLAW_WINDOWS_TASK_NAME);
+    if (!task) {
+      return undefined;
+    }
+    const identity = normalizeWindowsTaskIdentity(task);
+    if (identity === normalizeWindowsTaskIdentity(resolveGatewayWindowsTaskName())) {
+      return "default";
+    }
+    const named = /^(.*) \(([^()]+)\)$/.exec(identity);
+    return named?.[1] === normalizeWindowsTaskIdentity(resolveGatewayWindowsTaskName())
+      ? validServiceProfile(named[2])
+      : undefined;
+  }
+  return undefined;
+}
+
+function validServiceProfile(profile: string): string | undefined {
+  return normalizeProfileName(profile) === null
+    ? undefined
+    : isValidProfileName(profile)
+      ? profile
+      : undefined;
+}
+
+/**
+ * Recovery hints name the admitted service's profile even when the caller's
+ * selector is gone from the captured service environment: an older driver
+ * clears it before the candidate finalizes, and a shell exporting another
+ * OPENCLAW_PROFILE would otherwise retarget pasted commands.
+ */
+export function resolveRecoveryCommandEnv(
+  env: NodeJS.ProcessEnv,
+  fallback: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  if (normalizeOptionalString(env.OPENCLAW_PROFILE)) {
+    return env;
+  }
+  const serviceProfile = resolveServiceProfileFromEnv(env);
+  if (serviceProfile) {
+    return { ...env, OPENCLAW_PROFILE: serviceProfile };
+  }
+  const callerProfile = normalizeOptionalString(fallback.OPENCLAW_PROFILE);
+  return callerProfile && isValidProfileName(callerProfile)
+    ? { ...env, OPENCLAW_PROFILE: callerProfile }
+    : env;
+}
 
 export function resolveServiceRecoveryContext(
   params: Parameters<typeof resolveOwnedManagedUpdateEnv>[0],

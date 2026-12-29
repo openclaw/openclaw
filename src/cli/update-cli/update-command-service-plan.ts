@@ -69,14 +69,17 @@ import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { withCommandProcessScope } from "../../process/exec-spawn.js";
 import { defaultRuntime } from "../../runtime.js";
 import { isSystemServiceSource } from "../../update/convert-service.js";
-import { formatCliCommand } from "../command-format.js";
+import { formatRecoveryCommand } from "../command-format.js";
 import { resolveNodeRunner } from "./shared.js";
 import type {
   ManagedGatewayUpdateVerdict,
   ManagedServicePackageUpdatePlan,
   ManagedServiceStopParams,
 } from "./update-command-service-context-types.js";
-import { resolveUpdateServiceHeapEnv } from "./update-command-service-env.js";
+import {
+  resolveRecoveryCommandEnv,
+  resolveUpdateServiceHeapEnv,
+} from "./update-command-service-env.js";
 
 export class GatewayServiceUpdateOwnershipError extends Error {
   readonly failureFacts: UpdateFailureFact[];
@@ -197,25 +200,31 @@ export function isGatewayServiceManagementAllowedForUpdate(
 }
 
 export const GATEWAY_SERVICE_INSPECTION_WARNING =
-  "Gateway service inspection is unavailable; automatic service restart was skipped. Any recorded service definition was left unchanged; inspect it with `openclaw gateway status --deep`.";
+  "Gateway service inspection is unavailable; automatic service restart was skipped. Any recorded service definition was left unchanged.";
+
+export function gatewayServiceInspectionWarning(env: NodeJS.ProcessEnv = process.env): string {
+  return `${GATEWAY_SERVICE_INSPECTION_WARNING} Inspect it with \`${formatRecoveryCommand("openclaw gateway status --deep", env)}\`.`;
+}
 
 export async function serviceInspectionWarningMessage(
   state?: GatewayServiceState,
   env: NodeJS.ProcessEnv = state?.env ?? process.env,
+  renderEnv: NodeJS.ProcessEnv = env,
 ): Promise<string> {
   const owner = await readActiveGatewayLockIdentity({ env, timeoutMs: 1_000 }).catch(
     () => undefined,
   );
+  const recoveryEnv = resolveRecoveryCommandEnv(renderEnv);
   const runtime = state?.runtime;
   const warning = [
-    GATEWAY_SERVICE_INSPECTION_WARNING,
+    gatewayServiceInspectionWarning(recoveryEnv),
     owner
       ? `A Gateway (pid ${owner.pid}, state owner since ${owner.createdAt}) holds the state.`
       : "",
     state?.installed || state?.command?.sourcePath
       ? "A service definition is present and was left unchanged."
       : "",
-    `Stop the Gateway through its owner (\`${formatCliCommand("openclaw gateway stop --force")}\` for the managed service), then run \`${formatCliCommand("openclaw update repair")}\`.`,
+    `Stop the Gateway through its owner (\`${formatRecoveryCommand("openclaw gateway stop --force", recoveryEnv)}\` for the managed service), then run \`${formatRecoveryCommand("openclaw update repair", recoveryEnv)}\`.`,
   ]
     .filter(Boolean)
     .join(" ");
@@ -256,6 +265,7 @@ export async function inspectManagedGatewayServiceBeforeUpdate(params: {
   retainedCommand?: boolean;
   allowIncompleteInspection?: boolean;
   allowInstallRootChange?: boolean;
+  renderEnv?: NodeJS.ProcessEnv;
 }): Promise<ManagedGatewayUpdateVerdict> {
   const { state } = params;
   const refusal = state.runtime?.systemd?.startRefusal;
@@ -270,7 +280,11 @@ export async function inspectManagedGatewayServiceBeforeUpdate(params: {
   const { command } = state;
   const unavailable = async (): Promise<ManagedGatewayUpdateVerdict> => ({
     kind: "unavailable",
-    message: await serviceInspectionWarningMessage(state),
+    message: await serviceInspectionWarningMessage(
+      state,
+      state.env,
+      params.renderEnv ?? process.env,
+    ),
     ...(state.inspectionReason ? { inspectionReason: state.inspectionReason } : {}),
   });
   if (!command) {

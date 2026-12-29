@@ -5,6 +5,7 @@ import {
   normalizeFsSafeNativeEnv,
 } from "../../infra/fs-safe-env.js";
 import {
+  resolveRecoveryCommandEnv,
   withOwnedManagedUpdateEnv,
   withUpdateEnv,
   withUpdateInProgressEnv,
@@ -91,5 +92,30 @@ it.skipIf(process.platform !== "win32")(
     expect(process.env.OPENCLAW_STATE_DIR).toBe("./previous-state");
     expect(process.env.openclaw_state_dir).toBe("./previous-state");
     expect(fsSafeEnvInput(process.env).OPENCLAW_FS_SAFE_NATIVE_MODE).toBeUndefined();
+  },
+);
+
+it.skipIf(process.platform !== "linux")(
+  "names the admitted service profile in recovery hints when the captured env lost the selector",
+  () => {
+    const plainDefault = { OPENCLAW_SYSTEMD_UNIT: "openclaw-gateway.service" };
+    // A plain `openclaw gateway install` unit stores no OPENCLAW_PROFILE; the
+    // caller's shell may still export another profile when the hint is pasted.
+    expect(
+      resolveRecoveryCommandEnv(plainDefault, { OPENCLAW_PROFILE: "work" }).OPENCLAW_PROFILE,
+    ).toBe("default");
+    expect(
+      resolveRecoveryCommandEnv({ ...plainDefault, OPENCLAW_PROFILE: "work" }).OPENCLAW_PROFILE,
+    ).toBe("work");
+    expect(
+      resolveRecoveryCommandEnv({ OPENCLAW_SYSTEMD_UNIT: "openclaw-gateway-work.service" })
+        .OPENCLAW_PROFILE,
+    ).toBe("work");
+
+    // No service selector in scope: fall back to the caller's selector.
+    expect(resolveRecoveryCommandEnv({}, { OPENCLAW_PROFILE: "work" }).OPENCLAW_PROFILE).toBe(
+      "work",
+    );
+    expect(resolveRecoveryCommandEnv({}, {}).OPENCLAW_PROFILE).toBeUndefined();
   },
 );

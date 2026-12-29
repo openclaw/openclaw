@@ -111,6 +111,7 @@ describe("update-cli", () => {
       );
       if (inspection === "changed") {
         mockRunningManagedGateway(["foreign-openclaw", "gateway", "run"]);
+        before.serviceEnv = { ...before.serviceEnv, OPENCLAW_PROFILE: "work" };
       }
 
       await maybeRestartServiceAfterFailedMutableUpdate({
@@ -130,9 +131,66 @@ describe("update-cli", () => {
       } else {
         expect(freshRestartCalls()).toHaveLength(0);
         expect(defaultRuntime.error).toHaveBeenCalledWith(
-          expect.stringContaining("Failed to restart managed gateway service after failed update"),
+          expect.stringMatching(
+            /Failed to restart managed gateway service after failed update: [\s\S]*Gateway service ownership or manager identity changed\. Run openclaw --profile work gateway status --deep and retry through the owning installation\.[\s\S]*Run `openclaw --profile work update repair` and `openclaw --profile work gateway status --deep`\./,
+          ),
         );
       }
     },
   );
+
+  it("keeps an explicit default profile in recovery hints when the shell exports another profile", async () => {
+    const entrypoint = path.join(process.cwd(), "dist", "index.js");
+    vi.mocked(resolveGatewayInstallEntrypoint).mockResolvedValue(entrypoint);
+    mockRunningManagedGateway();
+    const { maybeRestartServiceAfterFailedMutableUpdate } =
+      await import("./update-cli/update-command-service.js");
+    const { resolveOwnedManagedUpdateEnv } =
+      await import("./update-cli/update-command-service-env.js");
+    const { createShippedUnresolvedServiceStop } =
+      await import("./update-cli/update-command-service-state.test-support.js");
+    const before = createShippedUnresolvedServiceStop(process.env, process.cwd());
+    // Plain `openclaw gateway install` stores no OPENCLAW_PROFILE in the unit.
+    const definition = {
+      HOME: process.env.HOME,
+      OPENCLAW_SYSTEMD_UNIT: "openclaw-gateway.service",
+    };
+    before.serviceEnv = resolveOwnedManagedUpdateEnv({
+      processEnv: { ...process.env, OPENCLAW_PROFILE: "default" },
+      serviceEnv: definition,
+      serviceDefinitionEnv: definition,
+    });
+    expect(before.serviceEnv.OPENCLAW_PROFILE).toBeUndefined();
+    serviceReadRuntime.mockImplementation(async () =>
+      freshRestartCalls().length > 0
+        ? { status: "running", pid: gatewayFixturePid, state: "running" }
+        : { status: "stopped", state: "stopped" },
+    );
+    mockRunningManagedGateway(["foreign-openclaw", "gateway", "run"]);
+    const previousProfile = process.env.OPENCLAW_PROFILE;
+    process.env.OPENCLAW_PROFILE = "work";
+    try {
+      await maybeRestartServiceAfterFailedMutableUpdate({
+        preManagedServiceStop: before,
+        recovery: { serviceRestartSafe: true, version: "1.0.0" },
+        jsonMode: true,
+      });
+    } finally {
+      if (previousProfile === undefined) {
+        delete process.env.OPENCLAW_PROFILE;
+      } else {
+        process.env.OPENCLAW_PROFILE = previousProfile;
+      }
+    }
+    expect(freshRestartCalls()).toHaveLength(0);
+    const message = String(vi.mocked(defaultRuntime.error).mock.calls.at(-1)?.[0]);
+    expect(message).toContain(
+      "Gateway service ownership or manager identity changed. Run openclaw --profile default gateway status --deep and retry through the owning installation.",
+    );
+    expect(message).toContain(
+      "Run `openclaw --profile default update repair` and `openclaw --profile default gateway status --deep`.",
+    );
+    expect(message).not.toContain("`openclaw update repair`");
+    expect(message).not.toContain("`openclaw gateway status --deep`");
+  });
 });
