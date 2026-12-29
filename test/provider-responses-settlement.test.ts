@@ -6220,10 +6220,12 @@ it.each([false, true].flatMap((forward) => [false, true].map((extra) => ({ forwa
 
 it.each(
   [true, false].flatMap((late) =>
-    ["consumed", "direct", "lookahead"].map((kind) => ({ late, kind })),
+    ["consumed", "direct", "lookahead", "generated", "inherited"].map((kind) => ({ late, kind })),
   ),
 )("capture requires earlier prefix: late=$late kind=$kind", async ({ late, kind }) => {
-  const direct = kind !== "consumed";
+  const inherited = kind === "inherited";
+  const generated = kind === "generated";
+  const direct = kind !== "consumed" && !inherited;
   const lookahead = kind === "lookahead";
   const start = 1_800_000_000_000;
   const clock = vi.spyOn(Date, "now").mockReturnValue(start);
@@ -6232,17 +6234,27 @@ it.each(
   const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
     wrapStreamFnTextTransforms({
       streamFn: () => queue,
-      output: lookahead
+      output: generated
         ? [
-            { from: /^H(?=(A))/u, to: "$1" },
-            { from: /^A$/u, to: "" },
+            { from: /^(H)A/u, to: "$1X" },
+            { from: "H", to: "" },
           ]
-        : direct
+        : inherited
           ? [
-              { from: /^H(A)/u, to: "$1:" },
-              { from: /^[HA]$/u, to: "" },
+              { from: /^H(A)/u, to: "$1$1" },
+              { from: /^AA(B)/u, to: "$1:" },
             ]
-          : [{ from: /^H(A):/u, to: "$1" }],
+          : lookahead
+            ? [
+                { from: /^H(?=(A))/u, to: "$1" },
+                { from: /^A$/u, to: "" },
+              ]
+            : direct
+              ? [
+                  { from: /^H(A)/u, to: "$1:" },
+                  { from: /^[HA]$/u, to: "" },
+                ]
+              : [{ from: /^H(A):/u, to: "$1" }],
     }),
     {
       runId: "prefix",
@@ -6259,7 +6271,7 @@ it.each(
     delta: value,
   });
   const a = delta("A");
-  const colon = delta(":");
+  const colon = delta(inherited ? "B" : ":");
   const h = delta("H");
   for (const [ms, event] of [
     [late ? 80 : 10, h],
@@ -6276,7 +6288,7 @@ it.each(
   }
   clock.mockReturnValue(start + 120);
   const message = createAssistantOutput(model);
-  message.content = [{ type: "text", text: direct ? "HA!" : "HA:!" }];
+  message.content = [{ type: "text", text: inherited ? "HAB!" : direct ? "HA!" : "HA:!" }];
   finalizeTransportStream({ stream: queue, output: message, terminalAt: start + 120 });
   const seen = [];
   for await (const event of stream) {
@@ -6284,10 +6296,9 @@ it.each(
       seen.push([event.delta, Boolean(event.buffered)]);
     }
   }
-  expect(seen).toEqual([[lookahead ? "AA!" : direct ? "A:!" : "A!", false]]);
-  expect((await stream.result()).content).toMatchObject([
-    { type: "text", text: lookahead ? "AA!" : direct ? "A:!" : "A!" },
-  ]);
+  const expected = inherited ? "B:!" : generated ? "X!" : lookahead ? "AA!" : direct ? "A:!" : "A!";
+  expect(seen).toEqual([[expected, false]]);
+  expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
   expect(await exportedTiming()).toEqual(
     late
       ? { first: undefined, bound: 100, generation: undefined }
@@ -6359,6 +6370,24 @@ it.each(
   [false, true].flatMap((stacked) =>
     [false, true].flatMap((held) =>
       [
+        {
+          name: "growing normalized suffix",
+          head: "\\",
+          body: "/file",
+          first: { from: /^[\\/]+/u, to: "/" },
+          next: { from: "missing", to: "" },
+          expected: "/file",
+          tail: false,
+        },
+        {
+          name: "required normalized suffix",
+          head: "\\",
+          body: "/file",
+          first: { from: /^[\\/]{2}/u, to: "/" },
+          next: { from: "missing", to: "" },
+          expected: "/file",
+          tail: true,
+        },
         {
           name: "growing literal",
           head: "-",

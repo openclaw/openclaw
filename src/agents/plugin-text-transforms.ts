@@ -307,6 +307,7 @@ function projectSlices(
 ) {
   const slices: ProjectedSlice[] = [];
   let matchStart = 0;
+  let requiredInput: number | undefined;
   const append = (
     source: ProjectedSlice,
     end: number,
@@ -316,7 +317,7 @@ function projectSlices(
     generated = source.generated,
   ) => {
     const { owner } = source;
-    const requiredFrom = Math.min(source.requiredFrom ?? owner, matchOwner ?? owner);
+    const requiredFrom = Math.min(source.requiredFrom ?? owner, requiredInput ?? owner);
     let available = source.available;
     if (
       completion &&
@@ -418,13 +419,36 @@ function projectSlices(
     }
     cursor = end;
     matchStart = start;
+    for (let index = sliceAt(start); index < input.length; index++) {
+      const matched = input[index]!;
+      const first = matched.requiredFrom ?? matched.owner;
+      requiredInput = Math.min(requiredInput ?? first, first);
+      if (matched.end >= end) {
+        break;
+      }
+    }
     const replacement = substitution
       ? replacementWidth(spans, spans, text, text.length, to, project, start + shift)
       : undefined;
     const width = replacement?.retained ?? to.length;
     if (!substitution && width) {
-      projectLiteral(text, start, end, to, start + shift, project);
+      let literalEnd = end;
+      if (
+        from instanceof RegExp &&
+        width < end - start &&
+        text.endsWith(to, end) &&
+        !text.startsWith(to, start)
+      ) {
+        const earlier = new RegExp(from.source, from.sticky ? from.flags : from.flags + "y");
+        earlier.lastIndex = start;
+        const initial = earlier.exec(text.slice(0, end - width));
+        if (initial?.[0]) {
+          literalEnd = start + initial[0].length;
+        }
+      }
+      projectLiteral(text, start, literalEnd, to, start + shift, project);
     }
+    requiredInput = undefined;
     shift += width - (end - start);
   }
   if (cursor < text.length) {
