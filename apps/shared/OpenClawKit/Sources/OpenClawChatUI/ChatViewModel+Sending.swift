@@ -49,7 +49,7 @@ extension OpenClawChatViewModel {
 
     var sendModeChoices: [OpenClawChatQueueMode] {
         guard self.canChooseSendMode else { return [] }
-        switch defaultFollowUpMode?.rawValue ?? currentSessionEntry()?.effectiveQueueMode {
+        switch defaultFollowUpMode?.rawValue ?? activeSessionEntry()?.effectiveQueueMode {
         case "steer": return [.followup]
         case "followup": return [.steer]
         // Other Gateway modes and older Gateways do not have a single opposite.
@@ -513,7 +513,7 @@ extension OpenClawChatViewModel {
                     durationSeconds: tile.durationSeconds)
             }
         self.optimisticSendMessageID = messageID
-        let mode = draft.queueMode?.rawValue ?? self.currentSessionEntry()?.effectiveQueueMode
+        let mode = draft.queueMode?.rawValue ?? self.activeSessionEntry()?.effectiveQueueMode
         let outboxBacklog = mode != "steer" && mode != "interrupt" &&
             self.outboxStatesByMessageID.values.contains { !$0.isFailed }
         self.optimisticSendWaitsForReply = outbox != nil &&

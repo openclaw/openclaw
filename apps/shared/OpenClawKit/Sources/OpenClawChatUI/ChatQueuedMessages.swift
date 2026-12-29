@@ -71,7 +71,7 @@ extension OpenClawChatViewModel {
             unsent.insert(id)
         }
         let inFlight = self.messages.filter { self.outboxStatesByMessageID[$0.id].map { !$0.isFailed } ?? false }
-        let sessionMode = self.currentSessionEntry()?.effectiveQueueMode
+        let sessionMode = self.activeSessionEntry()?.effectiveQueueMode
         let joinsReply = Set(inFlight.filter {
             let mode = self.outboxSendContextByMessageID[$0.id]?.mode?.rawValue ?? sessionMode
             return mode == "steer" || mode == "interrupt"
@@ -121,7 +121,7 @@ extension OpenClawChatViewModel {
     }
 
     var awaitsPromisedResult: Bool {
-        self.currentSessionEntry()?.awaitsPromisedResult == true
+        self.activeSessionEntry()?.awaitsPromisedResult == true
     }
 
     var hasOnlyHeldRuns: Bool {

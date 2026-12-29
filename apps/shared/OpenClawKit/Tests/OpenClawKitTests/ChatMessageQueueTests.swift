@@ -93,8 +93,12 @@ struct ChatMessageQueueViewModelTests {
         (["children"], true),
         (["message"], false),
         (nil, false),
-    ] as [([String]?, Bool)])
-    func `a send waits while the agent waits for a promised result`(reasons: [String]?, waits: Bool) {
+    ] as [([String]?, Bool)], [true, false])
+    func `a send waits while the agent waits for a promised result`(
+        wait: (reasons: [String]?, holds: Bool),
+        isListed: Bool)
+    {
+        let (reasons, waits) = wait
         let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
         defer { model.detachTransport() }
         model.healthOK = true
@@ -111,7 +115,7 @@ struct ChatMessageQueueViewModelTests {
         model.pendingRuns = ["q"]
         var row = OpenClawChatSessionEntry(key: "main")
         row.yieldWaitReasons = reasons
-        model.sessions = [row]
+        if isListed { model.sessions = [row] } else { model.retainedActiveSession = row }
 
         #expect(model.messageQueue.held.map(\.id) == (waits ? [message.id] : []))
         #expect(model.hasBlockingRunActivity == !waits)
@@ -124,6 +128,11 @@ struct ChatMessageQueueViewModelTests {
         #expect(model.hasAbortableRun)
 
         model.outboxSendContextByMessageID[message.id] = (mode: .steer, waitsForReply: false)
+        #expect(model.messageQueue.held.isEmpty)
+
+        model.outboxSendContextByMessageID[message.id] = (mode: nil, waitsForReply: false)
+        row.effectiveQueueMode = "steer"
+        if isListed { model.sessions = [row] } else { model.retainedActiveSession = row }
         #expect(model.messageQueue.held.isEmpty)
     }
 
