@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { addTimerTimeoutGraceMs } from "@openclaw/normalization-core/number-coercion";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { NodePermissionDetails } from "../../packages/gateway-protocol/src/node-permissions.js";
 import type { ExecApprovalPolicySnapshot } from "./exec-approvals.js";
 import { CWD_ARG_V2 } from "./exec-command-resolution.js";
@@ -69,10 +70,11 @@ export async function supportsExecHostApprovalFormat(
     requestLine: JSON.stringify(query),
     timeoutMs: EXEC_HOST_RESPONSE_GRACE_MS,
     signal,
-    accept: (value) => {
-      const msg = value as { type?: unknown; id?: unknown; ok?: unknown } | null;
-      return msg?.type === "exec-approval-format-res" && msg.id === query.id && msg.ok === true;
-    },
+    accept: (value) =>
+      isRecord(value) &&
+      value.type === "exec-approval-format-res" &&
+      value.id === query.id &&
+      value.ok === true,
   });
   return supported === true;
 }
