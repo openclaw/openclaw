@@ -6,8 +6,10 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../../config/runtime-snapshot.js";
-import { upsertSessionEntryCore } from "../../../config/sessions/session-accessor.js";
-import { resetSessionEntryLifecycle } from "../../../config/sessions/session-accessor.lifecycle.js";
+import {
+  resetSessionEntryLifecycle,
+  upsertSessionEntryCore,
+} from "../../../config/sessions/session-accessor.js";
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
 import { createStageTimingTracker } from "../../../shared/stage-timing.js";
 import { cleanupSessionStateForTest } from "../../../test-utils/session-state-cleanup.js";
