@@ -403,10 +403,15 @@ it("edits the requester’s personal automations from any conversation without b
   };
   await turn(alice, byAlice, async (tools) => {
     await addJob(tools, "Alice declared", declared);
+    await addJob(tools, "Alice page declaration", { ...declared, declarationKey: "alice-page" });
   });
   const aliceDeclared = expectDefined(
     (await fixture.read()).find((job) => job.name === "Alice declared"),
     "Alice declared",
+  );
+  const alicePageDeclared = expectDefined(
+    (await fixture.read()).find((job) => job.name === "Alice page declaration"),
+    "Alice page declaration",
   );
   const admin = ["operator.admin", "operator.write"];
   for (const scopes of [undefined, admin]) {
@@ -447,6 +452,43 @@ it("edits the requester’s personal automations from any conversation without b
   using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
   const pageAdmin = createOperatorClient({ profileId: bob, scopes: ["operator.admin"] });
   pageAdmin.internal = { authenticatedOperator: true, authenticatedControlUi: true };
+  await expect(
+    dispatchGatewayRequestInProcess(
+      "cron.add",
+      {
+        name: "Admin's page declaration",
+        declarationKey: "alice-page",
+        agentId: alicePageDeclared.agentId,
+        sessionKey: alicePageDeclared.sessionKey,
+        owner: alicePageDeclared.owner,
+        schedule: { kind: "every", everyMs: 60_000 },
+        sessionTarget: alicePageDeclared.sessionTarget,
+        payload: { ...timedPayload, message: "Admin's page instructions" },
+        delivery: { mode: "none" },
+      },
+      { client: pageAdmin, context: fixture.context },
+    ),
+  ).rejects.toThrow("take ownership of it on the Automations page");
+  expect((await fixture.read()).filter((job) => job.declarationKey === "alice-page")).toEqual([
+    alicePageDeclared,
+  ]);
+  await expect(
+    dispatchGatewayRequestInProcess(
+      "cron.add",
+      {
+        name: "Admin's shared-key declaration",
+        declarationKey: declared.declarationKey,
+        agentId: aliceDeclared.agentId,
+        sessionKey: aliceDeclared.sessionKey,
+        owner: aliceDeclared.owner,
+        schedule: { kind: "every", everyMs: 60_000 },
+        sessionTarget: aliceDeclared.sessionTarget,
+        payload: { ...timedPayload, message: "Admin's page instructions" },
+        delivery: { mode: "none" },
+      },
+      { client: pageAdmin, context: fixture.context },
+    ),
+  ).rejects.toThrow("cron declarationKey is ambiguous within caller scope");
   await dispatchGatewayRequestInProcess(
     "cron.update",
     { id: original.id, patch: { schedule: { kind: "every", everyMs: 180_000 } } },
