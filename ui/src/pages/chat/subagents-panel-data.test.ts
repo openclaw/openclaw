@@ -2043,6 +2043,7 @@ describe("subagent roster pages and selected membership", () => {
   it("keeps an inspected worker while its working and finished windows settle separately", async () => {
     const active = runningChild("settling");
     const next = runningChild("next");
+    const older = child("older");
     const done = { ...active, hasActiveRun: false, activeRunIds: [], status: "done" } as const;
     const confirmed = createDeferred<SessionsListResult>();
     let settled = false;
@@ -2052,7 +2053,7 @@ describe("subagent roster pages and selected membership", () => {
           ? page(settled ? [next] : [active])
           : params.subagentView === "finished" && settled
             ? confirmed.promise
-            : page([]),
+            : page([older]),
       () => history(active),
       (params) => ({ session: params.key === active.key ? (settled ? done : active) : null }),
     );
@@ -2069,13 +2070,13 @@ describe("subagent roster pages and selected membership", () => {
     });
     expect(view(f)?.session.key).toBe(active.key);
     await f.refreshWindow("working");
-    expect(f.data.rows.map((row) => row.session.key)).toEqual([next.key, done.key]);
+    expect(f.data.rows.map((row) => row.session.key)).toEqual([next.key, done.key, older.key]);
     expect(f.data.hasCompleteRoster).toBe(true);
     const transfer = f.refreshWindow("finished");
     expect(f.data.selection.target?.key).toBe(active.key);
-    confirmed.resolve(page([{ ...done, activeRunIds: [] }], { ts: 2 }));
+    confirmed.resolve(page([{ ...done, activeRunIds: [] }, older], { ts: 2 }));
     await transfer;
-    await f.when(() => f.data.hasCompleteRoster && f.data.rows.length === 2);
+    await f.when(() => f.data.hasCompleteRoster && f.data.rows.length === 3);
     expect(f.data.rows[1]?.session).toMatchObject({ key: active.key, status: "done" });
   });
 

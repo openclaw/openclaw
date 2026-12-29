@@ -71,9 +71,9 @@ function branchRows(branch: Branch): { rows: readonly GatewaySessionRow[]; confl
     if (!list || !result || !handoff) {
       return result;
     }
-    const sessions = result.sessions.filter((row) => handoff.visible.has(row.key));
-    for (const row of handoff.departed ?? []) {
-      if (settledTransfer(list, row)) {
+    const sessions = handoff.departed?.filter((row) => settledTransfer(list, row)) ?? [];
+    for (const row of result.sessions) {
+      if (handoff.visible.has(row.key)) {
         sessions.push(row);
       }
     }
