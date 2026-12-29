@@ -77,6 +77,7 @@ export function dispatchAgentRunFromGateway(params: {
   followupCompletion?: FollowupCompletionOwner;
   admittedRunEntry: RpcSourceRef | undefined;
   ingressOpts: Parameters<typeof agentCommandFromGatewayIngress>[0];
+  turnSignal?: AbortSignal;
   loadMedia?: () => Promise<AgentRunMediaCustody | undefined>;
   runId: string;
   cronCreatorAuthority?: GatewayCronCreatorAuthorityAdmission;
@@ -289,17 +290,10 @@ export function dispatchAgentRunFromGateway(params: {
   };
   const activateAgent = (media?: AgentRunMediaCustody) => {
     assertCurrent();
-    const turnSignal = entry?.input.claim?.operation?.abortSignal;
     const ingressOptsWithSpawnFacts = withAgentCommandExecutionIdentitySpawnFacts(
       {
         ...params.ingressOpts,
-        ...(turnSignal
-          ? {
-              abortSignal: params.ingressOpts.abortSignal
-                ? AbortSignal.any([params.ingressOpts.abortSignal, turnSignal])
-                : turnSignal,
-            }
-          : {}),
+        ...(params.turnSignal ? { abortSignal: params.turnSignal } : {}),
         ...(media
           ? { prepareAssistantTranscriptMessage: media.prepareAssistantTranscriptMessage }
           : {}),
