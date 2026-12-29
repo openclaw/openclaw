@@ -126,6 +126,7 @@ export async function upgradeStateDirectory(params: {
   deferRecoveryCleanup?: (cleanup: StateUpgradeRecoveryCleanup) => boolean;
   skipCorruptAgentStores?: boolean;
   retainedRecoveryIntegrityCheck?: "quick";
+  configRepairPending?: boolean;
 }): Promise<StateUpgradeResult> {
   const { env, log } = params;
   const stateDir = path.resolve(resolveStateDir(env));
@@ -170,6 +171,7 @@ export async function upgradeStateDirectory(params: {
     } catch {}
   }
   const convergenceNeeded = !buildId || convergedBuild !== buildId;
+  const configRepairNeeded = convergenceNeeded || !snapshot.valid || params.configRepairPending;
   let heartbeatMigration:
     | {
         config: NonNullable<
@@ -204,7 +206,7 @@ export async function upgradeStateDirectory(params: {
         : undefined;
   }
   let configRepair: AutomaticConfigRepairPlan | null = null;
-  if (convergenceNeeded || !snapshot.valid || heartbeatMigration) {
+  if (configRepairNeeded || heartbeatMigration) {
     try {
       configRepair = await measureStateUpgradeStep("config-plan", async () => {
         const { planAutomaticConfigRepair } =
@@ -220,7 +222,7 @@ export async function upgradeStateDirectory(params: {
   }
   let includeRepair: LegacyConfigUpdatePlan | undefined;
   if (
-    (convergenceNeeded || !snapshot.valid) &&
+    configRepairNeeded &&
     !configRepair &&
     !heartbeatMigration &&
     snapshot.includedPaths?.length

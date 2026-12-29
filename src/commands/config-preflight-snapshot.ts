@@ -65,6 +65,7 @@ import {
 } from "./doctor-startup-migration-refusal.js";
 
 export type ConfigPreflightSnapshotRead = {
+  configRepairPending?: boolean;
   databaseEngineSelection?: DatabaseEngineSelection;
   snapshot: ConfigFileSnapshot;
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
@@ -286,6 +287,7 @@ async function readConfigPreflightSnapshot(
                     await (doctorIssuesModule ??= import("./doctor/shared/legacy-config-issues.js"))
                   ).addDoctorLegacyIssues(result.snapshot, pluginMetadataSnapshot)
                 : result.snapshot,
+            ...(automaticRepair ? { configRepairPending: true } : {}),
             ...(pluginMetadataSnapshot ? { pluginMetadataSnapshot } : {}),
           };
         }
@@ -500,6 +502,7 @@ export async function readAdmittedConfigSnapshot(params: {
                     mode: admitted.snapshot.config.gateway?.mode,
                   }).length === 0,
                 deferGatewayRunRecoveryCleanup,
+                admitted.configRepairPending,
               ),
             );
             if (upgrade?.status === "upgraded") {

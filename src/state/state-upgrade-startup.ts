@@ -21,6 +21,7 @@ export async function upgradeStateOnGatewayStart(
   env: NodeJS.ProcessEnv,
   admits: (start: { configExists: boolean; mode: string | undefined }) => boolean,
   deferRecoveryCleanup?: Parameters<typeof upgradeStateDirectory>[0]["deferRecoveryCleanup"],
+  configRepairPending?: boolean,
 ): Promise<StateUpgradeResult | undefined> {
   try {
     await measureStateUpgradeStep("replay", () =>
@@ -68,6 +69,7 @@ export async function upgradeStateOnGatewayStart(
           deferRecoveryCleanup,
           skipCorruptAgentStores: !releaseTrial,
           retainedRecoveryIntegrityCheck: "quick",
+          configRepairPending,
         }),
       ),
     );
