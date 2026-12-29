@@ -43,9 +43,13 @@ export type SessionModelContextLimits = {
   toolResultOverflow?: "omit";
 };
 
-export type SessionTranscriptContextSelection =
-  | { maxBytes: number; maxEvents: number; fromBoundary?: true }
+export type SessionTranscriptContextLimits =
+  | { maxBytes: number; maxEvents: number }
   | { compaction: true; forkFrom?: "current" | "last-completed" };
+
+export type SessionTranscriptContextSelection = SessionTranscriptContextLimits & {
+  omitReplacedMessages?: true;
+};
 
 export type SessionTranscriptModelContext = {
   events: TranscriptEvent[];

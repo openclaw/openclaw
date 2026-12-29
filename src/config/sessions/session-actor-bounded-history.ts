@@ -16,6 +16,7 @@ import type {
 } from "./session-history-read.types.js";
 import { projectSessionModelContextNavigation } from "./session-model-context-navigation.js";
 import {
+  hasTranscriptMessage,
   shouldProjectActiveEvent,
   transcriptEventContextEligibility,
 } from "./session-transcript-projection-append.js";
@@ -86,16 +87,17 @@ export function readSessionActorBoundedHistory(
         ? resetKept.has(row.event)
         : row.activePosition >= contextStart && transcriptEventContextEligibility(row.event) === 1;
     }
-    return (
-      (!boundedLimits?.fromBoundary || row.activePosition >= contextStart) &&
-      (transcriptEventContextEligibility(row.event) === 1 || retained.has(row.rawSeq))
-    );
+    return transcriptEventContextEligibility(row.event) === 1 || retained.has(row.rawSeq);
   });
   const selection = selectBoundedContextRows(
     eligible.toReversed(),
     headerBytes,
     boundedLimits,
-    boundary && { serialized_bytes: boundary.serialized_bytes, matches: (row) => row === boundary },
+    boundary && {
+      serialized_bytes: boundary.serialized_bytes,
+      matches: (row) => row === boundary,
+      replaces: (row) => hasTranscriptMessage(row.event) && row.activePosition < contextStart,
+    },
   );
   const { selectedRows, skippedRows, boundaryReserved } = selection;
   let { truncated } = selection;

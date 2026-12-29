@@ -683,11 +683,7 @@ export class SessionManagerCore extends SessionManagerNavigation {
 
   startsAfterOmittedHistory(): boolean {
     const first = this[sessionManagerReadTranscriptBranch]()[0];
-    return (
-      this.boundedHistoryTruncated &&
-      first !== undefined &&
-      (this.boundedParentIds.get(first.id) ?? null) !== null
-    );
+    return first !== undefined && (this.boundedParentIds.get(first.id) ?? null) !== null;
   }
 
   getHistoryGuardLimits(defaultLimits: { maxBytes: number; maxEvents: number }) {

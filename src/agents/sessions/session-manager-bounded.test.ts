@@ -935,48 +935,6 @@ it("preserves explicit reset retention of excluded user input in a bounded reope
   );
 });
 
-it.each(["reset", "compaction"] as const)(
-  "reads only the current conversation after a %s, with nothing reported lost",
-  async (kind) => {
-    const { dir, scope } = await createSessionScope(`bounded-after-${kind}`);
-    const writer = SessionManager.open(scope, dir);
-    writer.appendMessage(makeUserMessage("earlier question", 1));
-    writer.appendMessage(buildAssistantMessage("earlier answer"));
-    const kept = writer.appendMessage(makeUserMessage("kept question", 2));
-    writer.appendMessage(buildAssistantMessage("kept answer"));
-    if (kind === "reset") {
-      writer.appendResetBoundary("new", kept);
-    } else {
-      writer.appendCompaction("Earlier work.", kept, 100);
-    }
-    writer.appendMessage(makeUserMessage("fresh question", 3));
-    const full = writer.buildSessionContext();
-
-    const onTruncated = vi.fn();
-    const limits = { maxBytes: 65_536, maxEvents: 100, fromBoundary: true as const };
-    const reopened = await SessionManager.openBoundedAsync(scope, { ...limits, onTruncated });
-
-    expect(reopened.getEntries().map(({ id }) => id)).toEqual(
-      writer
-        .getEntries()
-        .slice(2)
-        .map(({ id }) => id),
-    );
-    expect(reopened.buildSessionContext()).toEqual(full);
-    expect(onTruncated).not.toHaveBeenCalled();
-    expect(reopened.startsAfterOmittedHistory()).toBe(false);
-    expect(reopened.getHistoryGuardPressure(limits)).toEqual({
-      shouldCompact: false,
-      historyDropped: false,
-    });
-
-    await reopened.appendMessageAsync(buildAssistantMessage("fresh answer"));
-    const stored = await SessionManager.openAsync(scope);
-    expect(stored.getEntries()).toHaveLength(7);
-    expect(stored.buildSessionContext().messages).toEqual(reopened.buildSessionContext().messages);
-  },
-);
-
 async function prepareBoundedBranch() {
   const { scope } = await createSessionScope("bounded-append-rebuild");
   const writer = await SessionManager.openAsync(scope);

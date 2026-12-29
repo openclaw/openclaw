@@ -406,10 +406,13 @@ it.each([
   },
 );
 
-it.each(["reset", "compaction"])("starts at the entries a %s kept when asked to", (type) => {
+it.each(["reset", "compaction"])("omits only messages that a %s replaced", (type) => {
+  const custom = { type: "custom", customType: "plugin", data: {}, timestamp };
   const events = [
-    message("old", null),
-    message("kept", "old"),
+    message("beyond", null),
+    { ...custom, id: "saved", parentId: "beyond" },
+    message("replaced", "saved"),
+    message("kept", "replaced"),
     {
       type,
       id: "boundary",
@@ -422,16 +425,15 @@ it.each(["reset", "compaction"])("starts at the entries a %s kept when asked to"
     },
     message("next", "boundary"),
   ].map((event, rawSeq) => ({ rawSeq, event, serializedBytes: 100 }));
-  const read = (limits: { fromBoundary?: true }) =>
+  const read = (maxEvents: number, omitReplacedMessages?: true) =>
     readSessionActorBoundedHistory(
-      { hot: hotState(3), events },
-      { maxBytes: 4096, maxEvents: 10, ...limits },
-    ).snapshot;
-  expect(read({}).events).toEqual(events.map(({ event }) => event));
-  const snapshot = read({ fromBoundary: true });
-  expect(snapshot.events).toEqual(events.slice(1).map(({ event }) => event));
-  expect(snapshot).toMatchObject({ truncated: false, boundaryCount: 1, totalEvents: 4 });
-  expect(snapshot).not.toHaveProperty("completeActivePath");
+      { hot: hotState(5), events },
+      { maxBytes: 4096, maxEvents, omitReplacedMessages },
+    ).snapshot.events;
+  const stored = events.map(({ event }) => event);
+  expect(read(5)).toEqual(stored.slice(1));
+  expect(read(5, true)).toEqual([stored[1], ...stored.slice(3)]);
+  expect(read(6, true)).toEqual(stored);
 });
 
 it("keeps a summary-only checkpoint restored at the event limit", () => {

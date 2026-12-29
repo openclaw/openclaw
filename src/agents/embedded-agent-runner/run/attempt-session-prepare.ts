@@ -510,7 +510,7 @@ export async function prepareEmbeddedAttemptSessionManager(
       const target = input.sessionTarget;
       const limits = {
         ...resolveEmbeddedSessionContextLimits(attempt),
-        fromBoundary: true as const,
+        omitReplacedMessages: true as const,
       };
       const initial = prepareInitialPersistedUserTurnCohort({
         target,

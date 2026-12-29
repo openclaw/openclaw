@@ -338,10 +338,6 @@ export function createSessionTranscriptActiveContextReader(
       window?.boundaryType === "compaction"
         ? (window.firstKeptActivePosition ?? window.boundaryActivePosition)
         : window?.boundaryActivePosition;
-    const boundedStart = limits?.fromBoundary
-      ? (window?.firstKeptActivePosition ?? window?.boundaryActivePosition)
-      : undefined;
-    const readPosition = limits ? boundedStart : startPosition;
     let boundary = covered
       ? undefined
       : executeSqliteQueryTakeFirstSync(
@@ -412,10 +408,11 @@ export function createSessionTranscriptActiveContextReader(
           <> ${jsonPathValue(projection.database.db, sql.lit('{"value":true}'), sql.lit("$.value"))}
       THEN ${checkpointNavigation} END END`;
     const boundarySeq = boundary?.seq;
+    const contextStart = window?.firstKeptActivePosition ?? window?.boundaryActivePosition ?? 0;
     const metadata = iterateSqliteQuerySync(
       projection.database.db,
       activeMetadata
-        .select(promptCheckpoint.as("prompt_checkpoint"))
+        .select(["active.message_position", promptCheckpoint.as("prompt_checkpoint")])
         .where("active.session_id", "=", projection.resolved.sessionId)
         .$if(fence !== undefined, (query) =>
           query.where("active.event_seq", "<", fence!.beforeRawSeq),
@@ -423,8 +420,8 @@ export function createSessionTranscriptActiveContextReader(
         .where((eb) => {
           const eligible = eb.and([
             ...(forkFrom ? [] : [eb("active.context_eligible", "=", 1)]),
-            ...(readPosition !== undefined
-              ? [eb("active.active_position", ">=", readPosition)]
+            ...(!limits && startPosition !== undefined
+              ? [eb("active.active_position", ">=", startPosition)]
               : []),
           ]);
           return retainedPositions.length > 0
@@ -448,6 +445,7 @@ export function createSessionTranscriptActiveContextReader(
       boundary && {
         serialized_bytes: boundary.serialized_bytes,
         matches: (row) => row.event_seq === boundarySeq,
+        replaces: (row) => row.message_position !== null && row.active_position < contextStart,
       },
     );
     const { selectedRows, skippedRows, boundaryReserved } = selection;

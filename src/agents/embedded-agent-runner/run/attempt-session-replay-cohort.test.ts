@@ -1,4 +1,5 @@
 import path from "node:path";
+import { SYSTEM_PROMPT_CACHE_BOUNDARY } from "@openclaw/ai/internal/shared";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../../test/helpers/promise.js";
@@ -52,6 +53,12 @@ import {
 import { SessionManager } from "../../sessions/session-manager.js";
 import { makeAssistantMessageFixture } from "../../test-helpers/assistant-message-fixtures.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
+import {
+  createCapturingStreamFn,
+  createReadyGooglePromptCacheEntry,
+  makeGoogleModel,
+  preparePromptCacheStream,
+} from "../google-prompt-cache.test-support.js";
 import { normalizeMessagesForLlmBoundary } from "./attempt-llm-boundary.js";
 import type { EmbeddedAttemptSessionPreparationInput } from "./attempt-session-prepare-input.js";
 import { prepareEmbeddedAttemptSessionManager } from "./attempt-session-prepare.js";
@@ -65,6 +72,65 @@ import { resolveAttemptTranscriptPolicy } from "./attempt-transcript-policy.js";
 registerAgentSessionLoopTestLifecycle();
 
 describe("transcript replay cohorts", () => {
+  it.each(["reset", "compaction"] as const)(
+    "loads no replaced messages but reuses a saved provider cache after a %s",
+    async (kind) => {
+      await withInterruptedTurn(
+        false,
+        async ({ attempt, prepare, target }) => {
+          attempt.operation = "settled-tool-finalization";
+          attempt.contextTokenBudget = 1_000;
+          const now = Date.now();
+          const cache = await createReadyGooglePromptCacheEntry({ now });
+          vi.restoreAllMocks();
+          const writer = await SessionManager.openAsync(target, attempt.workspaceDir);
+          const beyond = await writer.appendMessageAsync(makeUserMessage("x".repeat(8_000), 1));
+          const saved = await writer.appendCustomEntryAsync(
+            "openclaw.google-prompt-cache",
+            cache.data,
+          );
+          const replaced = await writer.appendMessageAsync(makeUserMessage("replaced", 2));
+          const kept = expectDefined(
+            await writer.appendMessageAsync(makeUserMessage("kept", 3)),
+            "kept",
+          );
+          const boundary =
+            kind === "reset"
+              ? await writer.appendResetBoundaryAsync("new", kept)
+              : await writer.appendCompactionAsync("Earlier work.", kept, 100);
+          const latest = await writer.appendMessageAsync(makeUserMessage("latest", 4));
+          const full = writer.buildSessionContext().messages;
+
+          const { sessionManager } = await prepare();
+
+          const ids = sessionManager.getEntries().map(({ id }) => id);
+          expect(ids).toEqual(expect.arrayContaining([saved, kept, boundary, latest]));
+          expect(ids).not.toContain(beyond);
+          expect(ids).not.toContain(replaced);
+          expect(sessionManager.buildSessionContext().messages).toEqual(full);
+
+          const fetchMock = vi.fn();
+          const { streamFn, getCapturedPayload } = createCapturingStreamFn();
+          const stream = await preparePromptCacheStream({
+            fetchMock,
+            now,
+            sessionManager: sessionManager as never,
+            streamFn,
+          });
+          await stream?.(
+            makeGoogleModel(),
+            { systemPrompt: `Follow policy.${SYSTEM_PROMPT_CACHE_BOUNDARY}`, messages: [] },
+            {},
+          );
+          expect(getCapturedPayload()?.cachedContent).toBe("cachedContents/existing");
+          expect(fetchMock).not.toHaveBeenCalled();
+          vi.restoreAllMocks();
+        },
+        { interruptedTurn: false },
+      );
+    },
+  );
+
   it.for(["fresh", "resumed", "compacted", "long", "tool-result-heavy", "aborted"] as const)(
     "preserves the model history and stored transcript bytes for %s runs",
     async (shape, ctx) => {
