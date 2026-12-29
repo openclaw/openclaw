@@ -31,6 +31,7 @@ export function readScreenshotViewport(value: unknown): ScreenshotCapture["viewp
 
 export const DEFAULT_BROWSER_SCREENSHOT_MAX_SIDE = 2000;
 export const DEFAULT_BROWSER_SCREENSHOT_MAX_BYTES = 5 * 1024 * 1024;
+const BROWSER_SCREENSHOT_MAX_SOURCE_PIXELS = 64_000_000;
 
 export async function normalizeBrowserScreenshot(
   buffer: Buffer,
@@ -47,16 +48,27 @@ export async function normalizeBrowserScreenshot(
   const maxSide = Math.max(1, Math.round(opts?.maxSide ?? DEFAULT_BROWSER_SCREENSHOT_MAX_SIDE));
   const maxBytes = DEFAULT_BROWSER_SCREENSHOT_MAX_BYTES;
 
-  const meta = await getImageMetadata(buffer);
-  const width = meta?.width ?? 0;
-  const height = meta?.height ?? 0;
-  const maxDim = Math.max(width, height);
+  const probed = await getImageMetadata(buffer);
+  const meta =
+    probed ??
+    (await import("openclaw/plugin-sdk/image-header-runtime")).readImageMetadataFromHeader(buffer);
 
-  if (buffer.byteLength <= maxBytes && (maxDim === 0 || (width <= maxSide && height <= maxSide))) {
+  if (
+    probed &&
+    buffer.byteLength <= maxBytes &&
+    probed.width <= maxSide &&
+    probed.height <= maxSide
+  ) {
     return { buffer, sourceDimensions: meta };
   }
 
-  const sideStart = maxDim > 0 ? Math.min(maxSide, maxDim) : maxSide;
+  if (meta && meta.width * meta.height > BROWSER_SCREENSHOT_MAX_SOURCE_PIXELS) {
+    throw new Error(
+      `Screenshot is ${meta.width}x${meta.height}, over the ${BROWSER_SCREENSHOT_MAX_SOURCE_PIXELS.toLocaleString("en-US")} pixel limit. Take a viewport or element screenshot instead.`,
+    );
+  }
+
+  const sideStart = meta ? Math.min(maxSide, Math.max(meta.width, meta.height)) : maxSide;
   const sideGrid = buildImageResizeSideGrid(maxSide, sideStart);
 
   let smallestSize: number | undefined;
@@ -67,6 +79,7 @@ export async function normalizeBrowserScreenshot(
         maxSide: side,
         quality,
         withoutEnlargement: true,
+        maxInputPixels: BROWSER_SCREENSHOT_MAX_SOURCE_PIXELS,
       });
 
       smallestSize = Math.min(smallestSize ?? Infinity, out.byteLength);
