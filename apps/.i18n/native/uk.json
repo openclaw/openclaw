@@ -1451,6 +1451,7 @@
     "native.android.b6a850f75a8ff0d7": "Вставте спільний токен Gateway або токен, виданий оператором.",
     "native.android.b6b59c587196816e": "До",
     "native.android.b6cbb8ccb07243d6": "${thousands}тис",
+    "native.android.b6d478bc81620948": "Ось початок відповіді. %1$s",
     "native.android.b6d4a2bc10e2a8e9": "Оновити чат",
     "native.android.b6fe88c88e3b6e43": "Gateway не визначив активного постачальника ${issue.target.title}",
     "native.android.b703bcf5f901c629": "Записати відео",
