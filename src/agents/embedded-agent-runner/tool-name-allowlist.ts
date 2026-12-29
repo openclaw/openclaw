@@ -1,5 +1,6 @@
 import { normalizeTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import type { ClientToolDefinition } from "../command/shared-types.js";
+import { recordModelFallbackStop } from "../model-fallback-stop.js";
 import type { AgentTool } from "../runtime/index.js";
 import { normalizeToolPolicyName } from "../tool-policy-shared.js";
 
@@ -10,6 +11,7 @@ export const CLIENT_TOOL_NAME_CONFLICT_PREFIX = "client tool name conflict:";
 export class SavedToolNameConflictError extends Error {
   constructor() {
     super(`${CLIENT_TOOL_NAME_CONFLICT_PREFIX} saved session tool`);
+    recordModelFallbackStop(this);
   }
 }
 
