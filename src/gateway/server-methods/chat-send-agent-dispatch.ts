@@ -55,6 +55,7 @@ import { waitForChatAbortTerminalPersistence } from "../chat-abort-lifecycle-int
 import { updateChatRunProvider } from "../chat-abort.js";
 import { discardPreparedInboundMedia } from "../chat-attachments.js";
 import { recordSessionOperatorSource } from "../session-operator-sources.js";
+import { getSessionRowProjection } from "../session-row-projection-access.js";
 import { prepareGatewaySkillLibraryTurn } from "../skill-library-authoring.js";
 import { formatForLog } from "../ws-log.js";
 import { buildAbortedChatSendPayload } from "./chat-abort-authorization.js";
@@ -86,6 +87,7 @@ import { finalizeChatSendSourceReplies } from "./chat-send-source-finalization.j
 import { registerChatSendToolEventRecipients } from "./chat-send-tool-event-recipients.js";
 import { createChatSendTurnAdoptionLifecycle } from "./chat-send-turn-adoption.js";
 import { applyChatSendManagedMedia } from "./chat-send-user-turn.js";
+import { isChatSendSessionAwaitingResult } from "./chat-send-work-admission.js";
 import {
   createOperatorChatSendServerTiming,
   roundedChatSendTimingMs,
@@ -261,6 +263,11 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
       ),
   });
   bindReplySourcePreparationRetry(admission.sourceRef.input, retryDispatch);
+  admission.sourceRef.input.chatAwaitsResult = () =>
+    isChatSendSessionAwaitingResult(
+      session,
+      getSessionRowProjection(context)?.sharingTarget({ agentId, key: sessionKey })?.entry,
+    );
   const {
     emit: emitServerTiming,
     emitFirstAssistant: emitFirstAssistantServerTiming,
