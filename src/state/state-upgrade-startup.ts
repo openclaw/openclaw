@@ -1,5 +1,4 @@
 import fs from "node:fs";
-import { createConfigIO } from "../config/io.js";
 import { parseConfigJson5 } from "../config/io.read-helpers.js";
 import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import { restoreMovedFolder } from "../config/sessions/foreign-agent-folder.js";
@@ -65,13 +64,7 @@ export async function upgradeStateOnGatewayStart(
   }
   try {
     const result = await lock?.run(async () => {
-      const moved = await restoreMovedFolder(env, async () => {
-        const snapshot = await createConfigIO({ env, observe: false }).readConfigFileSnapshot();
-        return snapshot.valid ? snapshot.config : undefined;
-      }).catch(() => undefined);
-      if (moved) {
-        log.info(moved);
-      }
+      await restoreMovedFolder(env, (message) => log.info(message));
       return withPluginGenerationSourceCustody(() =>
         upgradeStateDirectory({
           env,

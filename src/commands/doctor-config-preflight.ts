@@ -331,14 +331,6 @@ async function runDoctorConfigPreflightOperation(
   if (options.invocationPurpose === "doctor" || options.doctorOnlyStateMigrations === true) {
     const { repairLegacySessionEntryStates } = await import("./doctor-session-delivery-state.js");
     const repair = options.doctorOnlyStateMigrations === true && stateDirMigrations !== undefined;
-    if (repair && !isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS)) {
-      const { restoreMovedFolder } = await import("../config/sessions/foreign-agent-folder.js");
-      const cfg = automaticConfigRepair?.config ?? baseConfig;
-      const moved = await restoreMovedFolder(process.env, async () => cfg).catch(() => undefined);
-      if (moved) {
-        note(moved, "Doctor changes");
-      }
-    }
     const entryState = await measurePreflightStep("session-entry-state", () =>
       repairLegacySessionEntryStates({
         apply: repair,

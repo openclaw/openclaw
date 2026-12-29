@@ -14,65 +14,14 @@ import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.pa
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
 
-const defaultFolder = (agentId: string, env: NodeJS.ProcessEnv) =>
-  path.resolve(resolveOpenClawAgentSqlitePath({ agentId, env }), "../..");
-
-export async function restoreMovedFolder(
-  env: NodeJS.ProcessEnv,
-  readConfig: () => Promise<OpenClawConfig | undefined>,
-): Promise<string | undefined> {
-  const statePath = resolveOpenClawStateSqlitePath(env);
-  if (agentEngineInput() || !fs.existsSync(statePath)) {
-    return undefined;
-  }
-  using state = openNodeSqliteDatabase(statePath, { readOnly: true });
-  const rows = readAgentDatabasePreflightTargets(state, statePath);
-  const lost = rows.filter((row) => !fs.existsSync(defaultFolder(row.agentId, env)));
-  const cfg = lost.length > 0 ? await readConfig() : undefined;
-  if (!cfg || cfg.session?.store) {
-    return undefined;
-  }
-  const known = listGatewayOwnedAgentIds(cfg);
-  const root = path.dirname(defaultFolder("main", env));
-  const found: Array<{ agentId: string; db: string; folder: string }> = [];
-  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
-    const folder = path.join(root, entry.name);
-    const db = path.join(folder, "agent", "openclaw-agent.sqlite");
-    if (entry.isDirectory() && !known.includes(normalizeAgentId(entry.name)) && fs.existsSync(db)) {
-      const owner = await inspectFreshAgentDatabaseOwner(db);
-      if (owner.status === "owned" && lost.some((row) => row.agentId === owner.agentId)) {
-        found.push({ agentId: owner.agentId, db, folder });
-      }
-    }
-  }
-  const [moved] = found;
-  if (!moved || found.length > 1) {
-    return undefined;
-  }
-  const { agentId, db, folder } = moved;
-  const target = defaultFolder(agentId, env);
-  const mention = `agents[\\\\/]+${escapeRegExp(path.basename(folder))}(?![\\w-])`;
-  const leases = await readActiveOpenClawAgentDatabaseLeasesReadOnly({ env });
-  if (
-    !listAgentIds(cfg).includes(agentId) ||
-    path.dirname(resolveEffectiveAgentDir(cfg, agentId, { env })) !== target ||
-    new RegExp(mention, "iu").test(JSON.stringify(cfg)) ||
-    readRetainedAgentDeletionIds(state).includes(agentId) ||
-    leases.some((lease) => lease.agent_id === agentId) ||
-    rows.some((row) => (row.agentId === agentId) !== (row.path === db) && fs.existsSync(row.path))
-  ) {
-    return undefined;
-  }
-  fs.renameSync(folder, target);
-  return `Moved agent folder ${folder} back to ${target}, where the chats of agent "${agentId}" belong.`;
-}
-
 export async function explainMovedFolder(
   cfg: OpenClawConfig,
   { agentId, env, storePath: db }: { agentId: string; env: NodeJS.ProcessEnv; storePath: string },
 ) {
+  const defaultFolder = (id: string) =>
+    path.resolve(resolveOpenClawAgentSqlitePath({ agentId: id, env }), "../..");
   const folder = path.resolve(db, "../..");
-  if (agentEngineInput() || cfg.session?.store || folder !== defaultFolder(agentId, env)) {
+  if (agentEngineInput() || cfg.session?.store || folder !== defaultFolder(agentId)) {
     return undefined;
   }
   const source = await inspectFreshAgentDatabaseOwner(db);
@@ -84,6 +33,60 @@ export async function explainMovedFolder(
     return undefined;
   }
   return new Error(
-    `Agent folder "${folder}" holds the chat database of agent "${source.agentId}", but OpenClaw looks for it in "${defaultFolder(source.agentId, env)}". OpenClaw did not open it, so that nothing is lost.\nDo not move the folder away and run OpenClaw without it: worktrees and remote machines of these chats can then be removed`,
+    `Agent folder "${folder}" holds the chat database of agent "${source.agentId}", but OpenClaw looks for it in "${defaultFolder(source.agentId)}". OpenClaw did not open it, so that nothing is lost.\nDo not move the folder away and run OpenClaw without it: worktrees and remote machines of these chats can then be removed`,
   );
 }
+
+async function moveFolderBack(env: NodeJS.ProcessEnv, log: (message: string) => void) {
+  const dirOf = (agentId: string) => path.dirname(resolveOpenClawAgentSqlitePath({ agentId, env }));
+  const statePath = resolveOpenClawStateSqlitePath(env);
+  using state = openNodeSqliteDatabase(statePath, { readOnly: true });
+  const rows = readAgentDatabasePreflightTargets(state, statePath);
+  const lost = rows
+    .map((row) => row.agentId)
+    .filter((id) => !fs.existsSync(path.dirname(dirOf(id))));
+  if (agentEngineInput() || lost.length === 0) {
+    return false;
+  }
+  const { createConfigIO } = await import("../io.js");
+  const snapshot = await createConfigIO({ env, observe: false }).readConfigFileSnapshot();
+  const cfg = snapshot.config;
+  const root = path.resolve(dirOf("main"), "../..");
+  const found: Array<{ agentId: string; db: string; folder: string }> = [];
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    const folder = path.join(root, entry.name);
+    const db = path.join(folder, "agent", "openclaw-agent.sqlite");
+    if (entry.isDirectory() && fs.existsSync(db)) {
+      const owner = await inspectFreshAgentDatabaseOwner(db);
+      if (owner.status === "owned" && lost.includes(owner.agentId)) {
+        found.push({ agentId: owner.agentId, db, folder });
+      }
+    }
+  }
+  const [{ agentId, db, folder } = { agentId: "", db: "", folder: "" }] = found;
+  const name = path.basename(folder);
+  const leases = await readActiveOpenClawAgentDatabaseLeasesReadOnly({ env });
+  if (
+    !snapshot.valid ||
+    cfg.session?.store ||
+    found.length !== 1 ||
+    !listAgentIds(cfg).includes(agentId) ||
+    listGatewayOwnedAgentIds(cfg).includes(normalizeAgentId(name)) ||
+    resolveEffectiveAgentDir(cfg, agentId, { env }) !== dirOf(agentId) ||
+    new RegExp(`agents[\\\\/]+${escapeRegExp(name)}(?![\\w-])`, "iu").test(JSON.stringify(cfg)) ||
+    readRetainedAgentDeletionIds(state).includes(agentId) ||
+    leases.some((lease) => lease.agent_id === agentId) ||
+    rows.some((row) => (row.agentId === agentId) !== (row.path === db) && fs.existsSync(row.path))
+  ) {
+    return false;
+  }
+  const target = path.dirname(dirOf(agentId));
+  fs.renameSync(folder, target);
+  log(
+    `Moved agent folder ${folder} back to ${target}, where the chats of agent "${agentId}" belong.`,
+  );
+  return true;
+}
+
+export const restoreMovedFolder = (env: NodeJS.ProcessEnv, log: (message: string) => void) =>
+  moveFolderBack(env, log).catch(() => false);
