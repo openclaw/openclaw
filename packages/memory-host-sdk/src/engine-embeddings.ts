@@ -36,10 +36,7 @@ export { extractEmbeddingUsage } from "../../llm-core/src/usage-cost.js";
 export { normalizeEmbeddingModelWithPrefixes } from "./host/embeddings-model-normalize.js";
 export {
   embeddingProviderOwnsDestination,
-  resolveEmbeddingDestinationKey,
   resolveEmbeddingEndpointUrl,
-} from "./host/embedding-destination.js";
-export {
   resolveEmbeddingProviderSsrFPolicy,
   resolveRemoteEmbeddingBearerClient,
 } from "./host/embeddings-remote-client.js";

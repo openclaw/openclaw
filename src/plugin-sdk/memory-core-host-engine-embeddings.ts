@@ -36,7 +36,6 @@ export {
   normalizeEmbeddingModelWithPrefixes,
   postJsonWithRetry,
   readEmbeddingBatchJsonl,
-  resolveEmbeddingDestinationKey,
   resolveEmbeddingEndpointUrl,
   resolveEmbeddingProviderSsrFPolicy,
   resolveEmbeddingInputFormatVersion,

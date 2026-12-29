@@ -905,6 +905,33 @@ describe("memory search config", () => {
     });
   });
 
+  it("normalizes a nested mixed-spelling saved model once across provider spellings", () => {
+    const cfg = asConfig({
+      memory: {
+        search: {
+          provider: "Embedding",
+          model: "Embedding/embedding/bge-m3",
+          outputDimensionality: 4,
+        },
+      },
+      models: {
+        providers: {
+          embedding: {
+            api: "openai-completions",
+            baseUrl: "https://provider.example/v1",
+            models: [],
+          },
+        },
+      },
+    });
+
+    expect(resolveMemorySearchConfigForProvider(cfg, "main", "embedding")).toMatchObject({
+      provider: "Embedding",
+      model: "embedding/embedding/bge-m3",
+      outputDimensionality: 4,
+    });
+  });
+
   it("does not borrow memory settings for an explicit auto provider when OpenAI is configured as generic", () => {
     clearEmbeddingProviders();
     const cfg = asConfig({
@@ -1169,6 +1196,99 @@ describe("memory search config", () => {
       resolve({ provider: "openai", remote }, { provider: "gemini", remote: { baseUrl: "" } })
         ?.remote?.apiKey,
     ).toBeUndefined();
+  });
+
+  it("retains the agent's inherited shared router for provider-only embeddings", () => {
+    const remote = {
+      baseUrl: "https://router.example/v1",
+      apiKey: "router-owned-key",
+      headers: { "X-Router": "owner" },
+    };
+    const cfg = asConfig({
+      memory: {
+        search: {
+          enabled: true,
+          provider: "openai",
+          model: "shared-model",
+          remote,
+        },
+      },
+      agents: {
+        defaults: {},
+        entries: {
+          main: {
+            memory: {
+              search: { provider: "box", model: "box-owned-model" },
+            },
+          },
+        },
+      },
+      models: {
+        providers: {
+          box: {
+            api: "openai-completions",
+            baseUrl: "https://box.example/v1",
+            apiKey: "box-owned-key",
+            models: [],
+          },
+        },
+      },
+    });
+
+    const normal = resolveMemorySearchConfig(cfg, "main");
+    const providerOnly = resolveMemorySearchConfigForProvider(cfg, "main", "box");
+    expect(normal?.remote).toMatchObject(remote);
+    expect(providerOnly?.remote).toEqual(normal?.remote);
+    expect(providerOnly).toMatchObject({
+      provider: "box",
+      model: "box-owned-model",
+    });
+  });
+
+  it("does not inherit a shared router when the agent selects another destination", () => {
+    const cfg = asConfig({
+      memory: {
+        search: {
+          enabled: true,
+          provider: "openai",
+          model: "shared-model",
+          remote: {
+            baseUrl: "https://router.example/v1",
+            apiKey: "router-owned-key",
+            headers: { "X-Router": "owner" },
+          },
+        },
+      },
+      agents: {
+        defaults: {},
+        entries: {
+          main: {
+            memory: {
+              search: {
+                provider: "box",
+                model: "box-owned-model",
+                remote: { baseUrl: "https://box.example/v1" },
+              },
+            },
+          },
+        },
+      },
+      models: {
+        providers: {
+          box: {
+            api: "openai-completions",
+            baseUrl: "https://box.example/v1",
+            apiKey: "box-owned-key",
+            models: [],
+          },
+        },
+      },
+    });
+
+    const resolved = resolveMemorySearchConfigForProvider(cfg, "main", "box");
+    expect(resolved?.remote).toMatchObject({ baseUrl: "https://box.example/v1" });
+    expect(resolved?.remote?.apiKey).toBeUndefined();
+    expect(resolved?.remote?.headers).toBeUndefined();
   });
 
   it.each([

@@ -305,6 +305,13 @@ it("keeps the historical root base URL in the runtime cache identity", async () 
   expect(uppercase.runtime?.cacheKeyData).toMatchObject({ baseUrl: "HTTP://127.0.0.1:9934" });
 });
 
+it("keeps the released index key for a fragment base URL with a trailing slash", async () => {
+  const { runtime } = await providerAt("https://embeddings.example/v1#route/");
+  expect(runtime?.cacheKeyData).toMatchObject({
+    baseUrl: "https://embeddings.example/v1#route",
+  });
+});
+
 it("strips one routing prefix from a nested qualified model", async () => {
   const { runtime } = await providerAt("http://127.0.0.1:9934/v1", {
     provider: "box",

@@ -13,6 +13,11 @@ import {
 import type { RemoteEmbeddingRequestAuth } from "./remote-http.js";
 import { resolveMemorySecretInputString } from "./secret-input.js";
 
+export {
+  embeddingProviderOwnsDestination,
+  resolveEmbeddingEndpointUrl,
+} from "./embedding-destination.js";
+
 export type RemoteEmbeddingProviderId = string;
 
 function resolveOpenClawAttributionHeaders(): Record<string, string> {

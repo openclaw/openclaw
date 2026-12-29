@@ -447,8 +447,16 @@ export function resolveMemorySearchConfigForProvider(
     return null;
   }
   const defaultProvider = resolveMemorySearchProviderId(defaults?.provider);
+  const usesSeparateProviderDefaults =
+    overrides?.provider !== undefined && !sameProviderRoute(memoryProvider, defaultProvider, cfg);
+  const keepsInheritedSharedRouter =
+    usesSeparateProviderDefaults &&
+    resolveConfiguredOpenAICompatibleProvider({ config: cfg, provider: defaultProvider }) ===
+      undefined &&
+    overrides?.remote?.baseUrl === undefined &&
+    normalizeOptionalString(defaults?.remote?.baseUrl) !== undefined;
   const memoryConfig =
-    overrides?.provider !== undefined && !sameProviderRoute(memoryProvider, defaultProvider, cfg)
+    usesSeparateProviderDefaults && !keepsInheritedSharedRouter
       ? stripProviderScopedMemoryDefaults(cfg)
       : cfg;
   const inheritedModel = produceMemorySearchConfig(memoryConfig, agentId, {
@@ -495,9 +503,14 @@ function normalizeInheritedEmbeddingModel(
       .map((prefix) => `${prefix}/`),
   );
   for (const prefix of prefixes) {
-    if (trimmed.startsWith(prefix)) {
-      return trimmed.slice(prefix.length);
+    if (!trimmed.startsWith(prefix)) {
+      continue;
     }
+    const remainder = trimmed.slice(prefix.length);
+    if ([...adapterPrefixes].some((adapterPrefix) => remainder.startsWith(adapterPrefix))) {
+      return `${requestedProvider.trim()}/${remainder}`;
+    }
+    return remainder;
   }
   return trimmed;
 }
