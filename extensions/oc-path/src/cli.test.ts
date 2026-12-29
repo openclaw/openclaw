@@ -1156,6 +1156,7 @@ describe("openclaw path CLI", () => {
       options: {
         grow?: "fail";
         rollbackTruncateFailures?: number;
+        rollbackTruncate?: "skip";
         readBack?: "fail";
         maxReadBytes?: number;
         close?: "fail";
@@ -1206,6 +1207,9 @@ describe("openclaw path CLI", () => {
             if (options.grow === "fail" && size > statSync(filePath).size) {
               throw ioError("ENOSPC", "ftruncate");
             }
+            if (options.rollbackTruncate === "skip" && sizesAtFailure.length > 0) {
+              return;
+            }
             if (rollbackTruncateFailures > 0 && sizesAtFailure.length > 0) {
               rollbackTruncateFailures--;
               throw ioError("EIO", "ftruncate");
@@ -1235,6 +1239,7 @@ describe("openclaw path CLI", () => {
           vi.spyOn(handle, "sync").mockImplementation(async () => {
             contentsAtSync.push(readFileSync(filePath, "utf-8"));
             if (options.sync === "fail") {
+              sizesAtFailure.push(statSync(filePath).size);
               throw ioError("EIO", "fsync");
             }
             await sync();
@@ -1332,18 +1337,21 @@ describe("openclaw path CLI", () => {
       },
     );
 
-    it.each<[string, ReadonlyArray<WriteStep>, number, boolean]>([
+    it.each<[string, ReadonlyArray<WriteStep>, number | "skip", boolean]>([
       ["removes them without rewriting the intact original", ["partial"], 1, true],
       ["rewrites nothing while they cannot be removed", ["partial"], Infinity, false],
-      ["tries again after repairing the original", ["write", "partial", "fail", "write"], 2, true],
+      ["does not trust a removal that left them in place", ["partial"], "skip", false],
+      ["removes them after repairing the original", ["write", "partial", "fail", "write"], 1, true],
     ])(
       "CLI-S20 finds leftover bytes past the end of the original and %s",
-      async (_outcome, plan, rollbackTruncateFailures, isRestored) => {
+      async (_outcome, plan, truncateFault, isRestored) => {
         const { workspaceDir, filePath } = fileFixture("note.md");
         const before = "---\nname: old\n---\nbody\n";
         writeFileSync(filePath, before, "utf-8");
         const faults = injectWriteFaults(filePath, plan, {
-          rollbackTruncateFailures,
+          ...(truncateFault === "skip"
+            ? { rollbackTruncate: truncateFault }
+            : { rollbackTruncateFailures: truncateFault }),
           maxReadBytes: before.length,
         });
         const rt = createTestRuntime();
@@ -1370,20 +1378,34 @@ describe("openclaw path CLI", () => {
       },
     );
 
-    it.each<[string, ReadonlyArray<WriteStep>, "fail" | undefined]>([
-      ["the rollback also runs out of space", ["write", "partial"], undefined],
-      ["the file cannot be read back", ["partial"], "fail"],
+    const original = '{"name":"old","notes":"these bytes must survive the failed write"}\n';
+    const edited = original.replace("old", "a much longer replacement name");
+    const half = Math.ceil(original.length / 2);
+    type WriteFaults = NonNullable<Parameters<typeof injectWriteFaults>[2]>;
+    it.each<[string, ReadonlyArray<WriteStep>, WriteFaults, string]>([
+      [
+        "the rollback also runs out of space",
+        ["write", "partial"],
+        {},
+        edited.slice(0, half) + original.slice(half),
+      ],
+      ["the file cannot be read back", ["partial"], { readBack: "fail" }, original],
+      [
+        "a complete edit can be neither saved nor read back",
+        ["write", "write"],
+        { sync: "fail", readBack: "fail" },
+        edited,
+      ],
     ])(
       "CLI-S14 says the file may be incomplete and saves no copy when %s",
-      async (_case, plan, readBack) => {
+      async (_case, plan, options, after) => {
         const { workspaceDir, filePath } = fileFixture("config.json");
-        const before = '{"name":"old","notes":"these bytes must survive the failed write"}\n';
-        writeFileSync(filePath, before, "utf-8");
+        writeFileSync(filePath, original, "utf-8");
         const tmpRoot = tempDirs.make("oc-path-tmp-");
         for (const name of ["TMPDIR", "TMP", "TEMP"]) {
           vi.stubEnv(name, tmpRoot);
         }
-        const noSpace = injectWriteFaults(filePath, plan, { readBack });
+        const faults = injectWriteFaults(filePath, plan, options);
         const rt = createTestRuntime();
         try {
           await pathSetCommand(
@@ -1393,7 +1415,7 @@ describe("openclaw path CLI", () => {
             rt,
           );
         } finally {
-          noSpace.restore();
+          faults.restore();
         }
         expect(rt.exitCode).toBe(2);
         const out = JSON.parse(stdoutText(rt));
@@ -1401,17 +1423,12 @@ describe("openclaw path CLI", () => {
           ok: false,
           error: { type: "cli_error", code: "OC_PATH_WRITE_FAILED" },
         });
-        expect(out.error.message).toContain("ENOSPC");
+        expect(out.error.message).toContain(options.sync === "fail" ? "EIO" : "ENOSPC");
         expect(out.error.message).toContain(lostOrIncomplete);
         expect(out.error.message).not.toContain("left unchanged");
         expect(readdirSync(tmpRoot)).toEqual([]);
         expect(readdirSync(workspaceDir)).toEqual(["config.json"]);
-        const after = readFileSync(filePath, "utf-8");
-        if (readBack === "fail") {
-          expect(after).toBe(before);
-        } else {
-          expect(after).not.toBe(before);
-        }
+        expect(readFileSync(filePath, "utf-8")).toBe(after);
       },
     );
 
