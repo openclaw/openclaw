@@ -608,6 +608,9 @@ export async function setupGatewayDesktop(params: {
       });
       effects.assertCurrent();
       failure =
+        (params.action &&
+          reason === "windowsCleanupUnconfirmed" &&
+          "Could not confirm Windows desktop cleanup. Verify that the previous desktop helper has stopped, then restart the Gateway. If you cannot verify this, restart Windows instead.") ||
         (params.action && permission && permissionGuidance[permission]) ||
         (params.action &&
           process.platform === "linux" &&

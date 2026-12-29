@@ -505,6 +505,41 @@ it.each([
   }, manual);
 });
 
+it("shows only allowlisted Windows cleanup guidance on hosted attempts and retries", async () => {
+  const { hasStoredComputerConsent } = await import("../desktop/computer-consent.js");
+  const guidance =
+    "Could not confirm Windows desktop cleanup. Verify that the previous desktop helper has stopped, then restart the Gateway. If you cannot verify this, restart Windows instead.";
+  await withHostedDesktop(async ({ start, rpc, check, file }) => {
+    const diagnostic = "COMPUTER_DRIVER_UNAVAILABLE: private fixture windowsCleanupUnconfirmed";
+    check
+      .mockRejectedValueOnce(new Error(diagnostic))
+      .mockRejectedValue(
+        Object.assign(new Error(diagnostic), { reason: "windowsCleanupUnconfirmed" }),
+      );
+    const setup = await start("setup");
+    for (const answer of ["allow", "retry", "retry"]) {
+      let result = await setup.next(answer);
+      while (result.step?.type === "progress") {
+        result = await setup.next();
+      }
+      expect(result.step?.type).toBe("note");
+      expect(result.step?.message).not.toContain("private fixture");
+      if (answer === "allow") {
+        expect(result.step?.message).not.toContain(guidance);
+      } else {
+        expect(result.step?.message).toContain(guidance);
+      }
+      expect((await setup.next()).step?.initialValue).toBe("skip");
+    }
+    expect(await rpc("wizard.cancel", { sessionId: setup.sessionId })).toMatchObject({
+      status: "cancelled",
+      desktopOutcome: "unchanged",
+    });
+    expect(check).toHaveBeenCalledTimes(3);
+    expect(await hasStoredComputerConsent(file)).toBe(false);
+  });
+});
+
 describe("hosted wizard runtime isolation", () => {
   it.each([true, false])(
     "only offers desktop in full onboarding to a local reader: %s",
