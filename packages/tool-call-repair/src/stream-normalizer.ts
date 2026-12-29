@@ -174,6 +174,7 @@ function queuePendingEvent(
     typeof previous?.delta === "string" &&
     typeof record.delta === "string" &&
     previous.type === record.type &&
+    !(record.type === "toolcall_delta" && previous.delta.trim() && record.delta.trim()) &&
     eventContentIndex(previous) === eventContentIndex(record)
   ) {
     const firstVisible =

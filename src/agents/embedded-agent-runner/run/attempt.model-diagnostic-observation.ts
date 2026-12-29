@@ -307,12 +307,12 @@ function observeOutputMessageContent(
   try {
     const type = chunk.type;
     if (
-      state.timeToFirstTokenMs === undefined &&
-      state.timeToFirstTokenUpperBoundMs === undefined &&
+      elapsed < (state.timeToFirstTokenMs ?? state.timeToFirstTokenUpperBoundMs ?? Infinity) &&
       (type === "text_end" || (type === "thinking_end" && !isRedactedThinkingEvent(chunk))) &&
       typeof chunk.content === "string" &&
       chunk.content.trim().length > 0
     ) {
+      state.timeToFirstTokenMs = undefined;
       state.timeToFirstTokenUpperBoundMs = elapsed;
     }
     message = type === "done" ? chunk.message : type === "error" ? chunk.error : undefined;
@@ -377,9 +377,12 @@ function observeModelResponse(
     if (
       toolIndex === undefined &&
       snapshotAt !== undefined &&
-      (state.timeToFirstTokenMs === undefined || state.pendingSnapshotAtMs === snapshotAt)
+      snapshotAt < (state.bufferedResponse?.observedAtMs ?? Infinity) &&
+      (state.timeToFirstTokenMs === undefined ||
+        snapshotAt < startedAt + state.timeToFirstTokenMs ||
+        state.pendingSnapshotAtMs === snapshotAt)
     ) {
-      state.bufferedResponse ??= {
+      state.bufferedResponse = {
         observedAtMs: snapshotAt,
         outputObserved: true,
         toolIndex,
@@ -585,7 +588,9 @@ export function createModelObserver(params: {
         return;
       }
       if (
-        (state.bufferedResponse && state.bufferedResponse.toolIndex === undefined) ||
+        (state.bufferedResponse &&
+          state.bufferedResponse.toolIndex === undefined &&
+          (state.bufferedResponse.observedAtMs ?? startedAt) <= startedAt + elapsed) ||
         (timing?.pendingOutput !== "text" && isRecord(chunk) && chunk.buffered === true)
       ) {
         state.timeToFirstTokenMs = undefined;
@@ -690,7 +695,11 @@ export function createModelObserver(params: {
           continue;
         }
         const confirmed = candidate.acceptance.confirmed;
-        if (confirmed === false || (settled && !confirmed)) {
+        if (
+          candidate.elapsed > (timeToFirstTokenMs ?? timeToFirstTokenUpperBoundMs ?? Infinity) ||
+          confirmed === false ||
+          (settled && !confirmed)
+        ) {
           continue;
         }
         if (!settled || (candidate.implicit && !state.resultObserved)) {
@@ -717,7 +726,11 @@ export function createModelObserver(params: {
               snapshot.timestamp < startedAt + timeToFirstTokenMs) ||
             snapshot.timestamp === state.pendingSnapshotAtMs;
       let buffered =
-        (eligible(state.bufferedResponse?.toolIndex) ? state.bufferedResponse : undefined) ??
+        (eligible(state.bufferedResponse?.toolIndex) &&
+        (timeToFirstTokenMs === undefined ||
+          (state.bufferedResponse?.observedAtMs ?? startedAt) <= startedAt + timeToFirstTokenMs)
+          ? state.bufferedResponse
+          : undefined) ??
         (snapshot && snapshotBeforeLive
           ? { observedAtMs: snapshot.timestamp, outputObserved: snapshot.kind !== "buffered" }
           : undefined);

@@ -4324,9 +4324,18 @@ it.each(terminalToolCases)(
 
 it.each(
   ["immediate", "queued"].flatMap((schedule) =>
-    ["live", "buffered", "multiple", "separator", "result only", "replay", "unmarked"].map(
-      (mode) => ({ schedule, mode }),
-    ),
+    [
+      "live",
+      "buffered",
+      "multiple",
+      "separator",
+      "result only",
+      "replay",
+      "unmarked",
+      "promote",
+      "replay snapshot",
+      "replay thinking end",
+    ].map((mode) => ({ schedule, mode })),
   ),
 )("queued tool repair reasoning: $schedule / $mode", async ({ schedule, mode }) => {
   const start = 1_800_000_000_000;
@@ -4334,7 +4343,9 @@ it.each(
   const source = createAssistantMessageEventStream();
   const model = openRouterModel;
   const unmarked = mode === "unmarked";
-  const replay = mode === "replay";
+  const replay = mode.startsWith("replay");
+  const promoted = mode === "promote";
+  const endOnly = mode === "replay thinking end";
   const plain: StreamFn = () => ({
     result: () => source.result(),
     async *[Symbol.asyncIterator]() {
@@ -4354,7 +4365,11 @@ it.each(
       nextCallId: () => "repair",
     },
   )(model, { messages: [] });
-  const marker = replay ? "analysis" : "<function=read><parameter=path>pending";
+  const marker = promoted
+    ? "<function=read>\n<parameter=path>\nhere\n</parameter>\n</function>"
+    : replay
+      ? "analysis"
+      : "<function=read><parameter=path>pending";
   const pieces =
     mode === "multiple" || mode === "result only"
       ? ["still ", "thinking"]
@@ -4371,6 +4386,9 @@ it.each(
   const seen: string[] = [];
   const drain = async () => {
     for await (const event of stream) {
+      if (event.type === "thinking_end") {
+        seen.push(event.content);
+      }
       if (event.type === "thinking_delta") {
         seen.push(event.delta);
       }
@@ -4384,17 +4402,24 @@ it.each(
   source.push({ type: "text_delta", contentIndex: 0, delta: marker });
   for (const [i, delta] of pieces.entries()) {
     clock.mockReturnValue(start + 60 + i * 10);
-    source.push({
-      type: "thinking_delta",
-      contentIndex: 1,
-      partial: message,
-      delta,
-      ...(mode === "buffered" ? { buffered: true as const } : {}),
-    });
+    if (endOnly) {
+      source.push({ type: "thinking_end", contentIndex: 1, partial: message, content: delta });
+    } else {
+      source.push({
+        type: "thinking_delta",
+        contentIndex: 1,
+        partial: message,
+        delta,
+        ...(mode === "buffered" ? { buffered: true as const } : {}),
+      });
+    }
   }
   clock.mockReturnValue(start + 100);
   if (replay) {
-    source.push({ type: "text_delta", contentIndex: 0, delta: " is ordinary prose" });
+    source.push(
+      { type: "text_delta", contentIndex: 0, delta: " is ordinary prose" },
+      mode === "replay snapshot" ? { snapshotAt: start + 90 } : undefined,
+    );
   }
   if (mode !== "result only") {
     source.push({ type: "done", reason: "stop", message });
@@ -4406,25 +4431,47 @@ it.each(
   await (reader ?? drain());
   expect(seen.join("")).toBe(pieces.join(""));
   expect((await stream.result()).content).toEqual([
-    ...(replay ? [{ type: "text", text: "analysis is ordinary prose" }] : []),
+    ...(replay
+      ? [{ type: "text", text: "analysis is ordinary prose" }]
+      : promoted
+        ? [expect.objectContaining({ type: "toolCall", name: "read", arguments: { path: "here" } })]
+        : []),
     { type: "thinking", thinking: pieces.join("") },
   ]);
-  const first = unmarked || mode === "buffered" ? undefined : mode === "separator" ? 70 : 60;
+  const first =
+    endOnly || unmarked || mode === "buffered" ? undefined : mode === "separator" ? 70 : 60;
   expect(await exportedTiming()).toEqual({
     first,
-    bound: unmarked ? (schedule === "queued" ? 500 : 100) : mode === "buffered" ? 60 : undefined,
+    bound: unmarked
+      ? schedule === "queued"
+        ? 500
+        : 100
+      : endOnly || mode === "buffered"
+        ? 60
+        : undefined,
     generation: first === undefined ? undefined : (mode === "result only" ? 70 : 100) - first,
   });
 });
 
-it.each([false, true])(
-  "queued tool repair arguments: whitespace=$whitespace",
-  async (whitespace) => {
+it.each(["single", "whitespace", "identity", "decision"])(
+  "queued tool repair arguments: %s",
+  async (mode) => {
+    const whitespace = mode === "whitespace";
+    const split = mode === "identity" || mode === "decision";
     const start = 1_800_000_000_000;
     const clock = vi.spyOn(Date, "now").mockReturnValue(start);
     const source = createAssistantMessageEventStream();
     const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      wrapStreamFnPromoteStandaloneTextToolCalls(() => source, new Set(["read"])),
+      wrapStreamFnPromoteStandaloneTextToolCalls(
+        (_model, _context, options) => {
+          const observation = providerRequestObservation.get(options);
+          if (observation && split) {
+            observation.admittedToolAt = () => tool;
+          }
+          return source;
+        },
+        new Set(["read"]),
+      ),
       {
         runId: "queued-tool",
         provider: openRouterModel.provider,
@@ -4448,6 +4495,22 @@ it.each([false, true])(
     clock.mockReturnValue(start + 20);
     source.push({ type: "text_delta", contentIndex: 0, delta: marker });
     clock.mockReturnValue(start + 40);
+    if (split) {
+      source.push(
+        {
+          type: "toolcall_delta",
+          contentIndex: 1,
+          partial: makeAssistantMessageFixture({
+            content: [
+              { type: "text", text: marker },
+              { ...tool, id: mode === "identity" ? "before" : tool.id },
+            ],
+          }),
+          delta: '{"path":',
+        },
+        { toolAcceptance: { confirmed: mode === "identity" } },
+      );
+    }
     if (whitespace) {
       source.push({
         type: "toolcall_delta",
@@ -4458,12 +4521,15 @@ it.each([false, true])(
       });
     }
     clock.mockReturnValue(start + 60);
-    source.push({
-      type: "toolcall_delta",
-      contentIndex: 1,
-      partial: message,
-      delta: JSON.stringify(tool.arguments),
-    });
+    source.push(
+      {
+        type: "toolcall_delta",
+        contentIndex: 1,
+        partial: message,
+        delta: split ? '"here"}' : JSON.stringify(tool.arguments),
+      },
+      split ? { toolAcceptance: { confirmed: true } } : undefined,
+    );
     clock.mockReturnValue(start + 100);
     source.push({ type: "done", reason: "toolUse", message });
     source.end(message);
@@ -4473,13 +4539,16 @@ it.each([false, true])(
         deltas.push(event.delta);
       }
     }
-    expect(deltas).toEqual([(whitespace ? "  " : "") + JSON.stringify(tool.arguments)]);
+    expect(deltas.join("")).toEqual((whitespace ? "  " : "") + JSON.stringify(tool.arguments));
+    if (!split) {
+      expect(deltas).toHaveLength(1);
+    }
     expect((await stream.result()).content).toEqual([tool]);
     expect(await exportedTiming()).toEqual({ first: 60, bound: undefined, generation: 40 });
   },
 );
 
-it.each(["replaced", "renamed"])("runner identity transition: %s", async (mode) => {
+it.each(["replaced", "renamed", "intermediate"])("runner identity transition: %s", async (mode) => {
   const start = 1_800_000_000_000;
   const clock = vi.spyOn(Date, "now").mockReturnValue(start);
   const source = createAssistantMessageEventStream();
@@ -4517,7 +4586,18 @@ it.each(["replaced", "renamed"])("runner identity transition: %s", async (mode) 
     },
   )(openRouterModel, { messages: [prior] });
   const reader = stream[Symbol.asyncIterator]();
+  const intermediate = mode === "intermediate";
+  if (intermediate) {
+    tool.id = "new";
+    tool.name = " read ";
+    message.content.unshift({ type: "text", text: "" });
+  }
   source.push({ type: "start", partial: message });
+  if (intermediate) {
+    await reader.next();
+    expect(tool.name).toBe("read");
+    expect(tool.id).toBe("new");
+  }
   if (mode === "renamed") {
     await reader.next();
     expect(tool.id).not.toBe("reused");
@@ -4527,12 +4607,15 @@ it.each(["replaced", "renamed"])("runner identity transition: %s", async (mode) 
   source.push(
     {
       type: "toolcall_delta",
-      contentIndex: 0,
+      contentIndex: intermediate ? 1 : 0,
       partial: message,
       delta: JSON.stringify(tool.arguments),
     },
     { toolAcceptance: { confirmed: true } },
   );
+  if (intermediate) {
+    message.content[0] = { ...tool, arguments: { q: "other" } };
+  }
   if (mode === "replaced") {
     await reader.next();
     expect(tool.id).not.toBe("reused");
@@ -4540,12 +4623,12 @@ it.each(["replaced", "renamed"])("runner identity transition: %s", async (mode) 
   }
   expect((await reader.next()).value).toMatchObject({ type: "toolcall_delta" });
   clock.mockReturnValue(start + 80);
-  source.push({ type: "text_delta", contentIndex: 1, delta: "live" });
+  source.push({ type: "text_delta", contentIndex: intermediate ? 2 : 1, delta: "live" });
   clock.mockReturnValue(start + 100);
   source.push({ type: "done", reason: "length", message });
   source.end(message);
   while (!(await reader.next()).done) {}
-  expect((await stream.result()).content[0]).toMatchObject({
+  expect((await stream.result()).content[intermediate ? 1 : 0]).toMatchObject({
     name: "read",
     id: mode === "replaced" ? "replacement" : expect.stringMatching(/^call_/u),
   });

@@ -70,13 +70,12 @@ export function wrapStreamFnTrimToolCallNames(
       const state = unknownToolGuardState;
       const fallbackIdByContentIndex: string[] = [];
       type Identity = { id?: unknown; name?: unknown };
-      const transitions = new WeakMap<object, { from: Identity; to: Identity }>();
+      const transitions = new WeakMap<object, { from: Identity[]; to: Identity }>();
       const rewrite = (block: Identity, field: "id" | "name", value: string) => {
         const prior = transitions.get(block);
         const from =
-          prior && prior.to.id === block.id && prior.to.name === block.name
-            ? prior.from
-            : { id: block.id, name: block.name };
+          prior && prior.to.id === block.id && prior.to.name === block.name ? prior.from : [];
+        from.push({ id: block.id, name: block.name });
         block[field] = value;
         transitions.set(block, { from, to: { id: block.id, name: block.name } });
       };
@@ -274,8 +273,7 @@ export function wrapStreamFnTrimToolCallNames(
             const change = transitions.get(block);
             if (
               change &&
-              change.from.id === captured.id &&
-              change.from.name === captured.name &&
+              change.from.some((from) => from.id === captured.id && from.name === captured.name) &&
               change.to.id === block.id &&
               change.to.name === block.name
             ) {
