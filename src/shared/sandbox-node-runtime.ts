@@ -1,0 +1,19 @@
+import {
+  LINUX_NODE_RUNTIME_TARGETS,
+  NODE_RUNTIME_VERSION,
+  type LinuxNodeRuntimeArch,
+} from "./node-runtime-release.ts";
+
+export const SANDBOX_NODE_DIRECTORY = ".openclaw-runtime";
+export const SANDBOX_NODE_ASSETS = "dist/assets/sandbox-node";
+export const SANDBOX_NODE_ARCHIVE = `node-v${NODE_RUNTIME_VERSION}-linux.tar.zst`;
+
+export type SandboxSkillRuntimeInvocation = {
+  kind: "installed" | "bundled";
+  executable: string;
+  family: "node" | "bun";
+};
+
+export function sandboxNodeGeneration(arch: LinuxNodeRuntimeArch): string {
+  return `node-${NODE_RUNTIME_VERSION}-${arch}-${LINUX_NODE_RUNTIME_TARGETS[arch].executableSha256}`;
+}

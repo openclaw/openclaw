@@ -53,6 +53,7 @@ import {
 } from "./persistent-exec.types.js";
 import { createSandboxProcessCleanup } from "./process-cleanup.js";
 import type { SandboxRegistryEntry } from "./registry.js";
+import { bindContainerSkillRuntimeOwner } from "./skill-runtime.js";
 
 type ContainerExecFinalizeToken = () => Promise<void>;
 
@@ -356,6 +357,14 @@ async function createContainerSandboxBackend(
         );
         return bridge;
       };
+      bindContainerSkillRuntimeOwner(handle, {
+        engine: boundEngine,
+        targetKey: engineTarget?.key ?? boundEngine.id,
+        containerId,
+        mountPlan,
+        containerOnlyMounts,
+        assertCurrent,
+      });
       if (boundEngine.id === "docker") {
         dockerSandboxReadiness.set(handle, (signal) =>
           dockerSandboxIsStopped(boundEngine, containerId, signal, dockerTarget?.endpoint),

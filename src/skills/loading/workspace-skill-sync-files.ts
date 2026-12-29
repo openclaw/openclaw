@@ -1,20 +1,40 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import {
   assertDirectoryIdentitySync,
+  probePathCaseInsensitiveSync,
   readDirectoryIdentity,
   type DirectoryIdentity,
 } from "@openclaw/fs-safe/advanced";
 import { sha256File } from "@openclaw/fs-safe/durability";
 import { root, type Root } from "@openclaw/fs-safe/root";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import type { SkillLibraryFile } from "../../../packages/gateway-protocol/src/schema/skill-library.js";
 import { hasErrnoCode, ignoreMissingPath } from "../../infra/errno.js";
+import {
+  collectNestedErrorCandidates,
+  settleWithCleanup,
+} from "../../infra/error-graph-internal.js";
 import { removalErrnoCode, removePathWithinRoot } from "../../infra/fs-safe-remove.js";
 import { tryReadJson } from "../../infra/json-files.js";
 import { retryAsync } from "../../infra/retry.js";
+import type { LinuxNodeRuntimeArch } from "../../shared/node-runtime-release.js";
 import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
+import {
+  decodeSkillLibraryFile,
+  prepareSkillBundle,
+  readSkillBundleTree,
+} from "../library/bundle.js";
+import { stageSandboxNode, verifyExistingSandboxNode } from "./sandbox-node-files.js";
 import { ensureWritableSkillDirectories } from "./skill-directory-modes.js";
 import { shouldSyncSkillPath } from "./skill-paths.js";
+import {
+  currentSkillGenerations,
+  parseSyncedSkillRuntime,
+  replacedLegacySkillDestinations,
+} from "./workspace-skill-runtime-generation.js";
 
 const fsp = fs.promises;
 const MANIFEST = ".openclaw-sync.json";
@@ -23,6 +43,7 @@ const GENERATED_IGNORE_MODE_MASK = process.platform === "win32" ? 0o200 : 0o7777
 const NFS_PLACEHOLDER = /^\.nfs[\da-f]{16,}$/u;
 export const SKILLS_SYNC_BATCH_SIZE = 8;
 const SKILLS_SYNC_COPY_CONCURRENCY = 2;
+const GENERATION_FILE_ERRORS = ["EACCES", "EPERM", "ENOSPC", "EDQUOT", "EIO", "EFBIG", "ENOENT"];
 
 type SkillsSyncTarget = { directory: string; identity: DirectoryIdentity };
 type SkillsSyncCopyBatchEntry = {
@@ -33,8 +54,16 @@ type SkillsSyncCopyBatchEntry = {
 type SkillsSyncCopyBatchFailure = { index: number; message: string };
 export type SkillsSyncFilesystemOperation =
   | { operation: "prepare"; directory: string }
+  | { operation: "verify-node"; target: SkillsSyncTarget; arch: LinuxNodeRuntimeArch }
   | { operation: "remove-manifest"; target: SkillsSyncTarget }
+  | { operation: "retire-generations"; target: SkillsSyncTarget }
   | { operation: "remove"; target: SkillsSyncTarget; relativePath: string }
+  | {
+      operation: "stage-node";
+      target: SkillsSyncTarget;
+      packageRoot: string;
+      arch: LinuxNodeRuntimeArch;
+    }
   | {
       operation: "copy";
       target: SkillsSyncTarget;
@@ -53,11 +82,24 @@ export type SkillsSyncFilesystemOperation =
       destination: string;
       files: SkillLibraryFile[];
     }
-  | { operation: "manifest"; target: SkillsSyncTarget; manifest: unknown };
-type SkillsSyncFilesystemPreparedTarget = { target: SkillsSyncTarget; manifest: unknown };
+  | {
+      operation: "generation";
+      target: SkillsSyncTarget;
+      destination: string;
+      files: SkillLibraryFile[];
+      revision: string;
+    }
+  | { operation: "manifest"; target: SkillsSyncTarget; manifest: unknown; durable?: boolean };
+type SkillsSyncFilesystemPreparedTarget = {
+  target: SkillsSyncTarget;
+  manifest: unknown;
+  caseSensitive: boolean;
+};
 export type SkillsSyncFilesystemPrepared =
   | SkillsSyncFilesystemPreparedTarget
-  | { failed: SkillsSyncCopyBatchFailure[] };
+  | { executable: string }
+  | { failed: SkillsSyncCopyBatchFailure[] }
+  | { generation: Result<void, "write-failed" | "content-mismatch"> };
 
 export async function runSkillsSyncFilesystem(
   request: Extract<SkillsSyncFilesystemOperation, { operation: "prepare" }>,
@@ -95,15 +137,90 @@ export async function runSkillsSyncFilesystem(
     assertCurrent();
     phase("manifest_read");
     const manifest = await tryReadJson<unknown>(path.join(request.directory, MANIFEST));
+    // Observe this backing directory, not the host OS: a container mount may be
+    // case-insensitive. Unknown observations must not allocate aliased names.
+    const caseSensitive =
+      probePathCaseInsensitiveSync(path.join(request.directory, ".gitignore"), {
+        allowTemporaryProbe: false,
+      }) === false;
+    assertDirectoryIdentitySync(request.directory + path.sep + ".", identity);
     assertCurrent();
-    return { target: { directory: request.directory, identity }, manifest };
+    return { target: { directory: request.directory, identity }, manifest, caseSensitive };
   }
-  const target = await root(request.target.directory, { assertBeforeMutation: assertCurrent });
+  let generationAuthorityRefused = false;
+  const assertMutationCurrent =
+    request.operation === "generation"
+      ? () => {
+          try {
+            assertCurrent();
+          } catch (error) {
+            generationAuthorityRefused = true;
+            throw error;
+          }
+        }
+      : assertCurrent;
+  const target = await root(request.target.directory, {
+    assertBeforeMutation: assertMutationCurrent,
+  });
   assertDirectoryIdentitySync(request.target.directory + path.sep + ".", request.target.identity);
   switch (request.operation) {
+    case "verify-node":
+      return { executable: await verifyExistingSandboxNode(target, request.arch, assertCurrent) };
+    case "stage-node":
+      return {
+        executable: await stageSandboxNode(
+          target,
+          request.packageRoot,
+          request.arch,
+          assertCurrent,
+        ),
+      };
     case "remove-manifest":
       await target.remove(MANIFEST, { force: true });
       break;
+    case "retire-generations": {
+      const manifest = await tryReadJson<unknown>(path.join(request.target.directory, MANIFEST));
+      assertCurrent();
+      if (!isRecord(manifest)) {
+        break;
+      }
+      const runtime = parseSyncedSkillRuntime(manifest.runtime);
+      if (!runtime) {
+        break;
+      }
+      const generations = currentSkillGenerations(runtime.generations);
+      const kept = new Set([
+        ...generations.map((generation) => generation.destination),
+        ...(isRecord(manifest.destinations) ? Object.values(manifest.destinations) : []),
+      ]);
+      const replacedLegacy = replacedLegacySkillDestinations(runtime);
+      for (const generation of runtime.generations) {
+        if (!kept.has(generation.destination)) {
+          await removeSyncedSkillPath(target, generation.destination, assertCurrent);
+        }
+      }
+      for (const destination of replacedLegacy) {
+        if (!kept.has(destination)) {
+          await removeSyncedSkillPath(target, destination, assertCurrent);
+        }
+      }
+      const legacyRetirements = runtime.legacyRetirements?.filter(
+        (retirement) => !replacedLegacy.has(retirement.destination),
+      );
+      assertCurrent();
+      await target.writeJson(
+        MANIFEST,
+        {
+          ...manifest,
+          runtime: {
+            generations,
+            ...(legacyRetirements?.length ? { legacyRetirements } : {}),
+          },
+        },
+        { trailingNewline: true, durable: true },
+      );
+      break;
+    }
     case "remove":
       await removeSyncedSkillPath(target, request.relativePath, assertCurrent);
       break;
@@ -163,8 +280,65 @@ export async function runSkillsSyncFilesystem(
         );
       }
       break;
+    case "generation": {
+      const staging = `.skill-stage-${randomUUID()}`;
+      const mismatch = new Error("Staged sandbox skill does not match its admitted generation.");
+      let retired = false;
+      try {
+        await settleWithCleanup(
+          (async () => {
+            await target.mkdir(staging);
+            for (const file of request.files) {
+              assertMutationCurrent();
+              await target.mkdir(path.posix.dirname(`${staging}/${file.path}`));
+              await target.create(`${staging}/${file.path}`, decodeSkillLibraryFile(file), {
+                mode: file.executable ? 0o555 : 0o444,
+              });
+            }
+            const copied = await readSkillBundleTree(path.join(request.target.directory, staging));
+            assertMutationCurrent();
+            if (prepareSkillBundle(copied).revision !== request.revision) {
+              throw mismatch;
+            }
+            await target.move(staging, path.basename(request.destination));
+            assertMutationCurrent();
+          })(),
+          async () => {
+            await target.remove(staging, { recursive: true, force: true });
+            retired = true;
+          },
+          "Sandbox skill publication and retirement both failed.",
+        );
+        return { generation: ok(undefined) };
+      } catch (error) {
+        // Only a settled helper-local refusal is recoverable. Cancellation,
+        // changed custody and incomplete cleanup still fail the owning operation.
+        assertMutationCurrent();
+        assertDirectoryIdentitySync(
+          request.target.directory + path.sep + ".",
+          request.target.identity,
+        );
+        if (!retired || generationAuthorityRefused) {
+          throw error;
+        }
+        if (error === mismatch) {
+          return { generation: err("content-mismatch") };
+        }
+        if (
+          collectNestedErrorCandidates(error).some((cause) =>
+            GENERATION_FILE_ERRORS.some((code) => hasErrnoCode(cause, code)),
+          )
+        ) {
+          return { generation: err("write-failed") };
+        }
+        throw error;
+      }
+    }
     case "manifest":
-      await target.writeJson(MANIFEST, request.manifest, { trailingNewline: true, durable: false });
+      await target.writeJson(MANIFEST, request.manifest, {
+        trailingNewline: true,
+        durable: request.durable ?? false,
+      });
       break;
   }
   return undefined;

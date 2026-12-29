@@ -18,7 +18,7 @@ const pendingDisposers = new Map<
   { name: string; operation: Promise<void>; deferred: boolean }
 >();
 
-export function pauseNonTtyStdinForCliExit(): void {
+function pauseNonTtyStdinForCliExit(): void {
   const stdin = process.stdin;
   if (stdin.isTTY) {
     return;

@@ -5,10 +5,15 @@ description: Structured code review through the shared OpenClaw agent-skills ins
 
 # Auto Review
 
-Read the operator-selected Auto Review installation’s `SKILL.md` and required references. The default skill directory is `~/.agents/skills/autoreview`.
+Use the canonical [autoreview skill](https://github.com/openclaw/agent-skills/tree/main/skills/autoreview).
+Before review, read `~/.agents/skills/autoreview/SKILL.md` (or the operator-selected installation) and its required references.
 
-To install the shared catalog skill, run `node scripts/install-skills.cjs autoreview` from a reviewed `openclaw/agent-skills` checkout. Use `--mode copy` where symlinks are unavailable. Reinstall copy-mode skills after updating their source. [Shared catalog setup](https://github.com/openclaw/agent-skills#shared-autoreview)
+If the skill is missing, reuse or clone `https://github.com/openclaw/agent-skills`
+and run `python3 scripts/install-skills autoreview` from that checkout. On Windows,
+use `python`; `--mode copy` is available when symlinks are unavailable.
 
-Run the helper using the selected installation's instructions, with the working directory set to the repository under review. Follow the installed skill and the repository's review requirements.
+Run the shared `scripts/autoreview` helper with Python from the reviewed repository. Apply the installed skill and this repository’s review requirements.
 
-The shared catalog owns its skill instructions. The native executable and its matching exported skill live in `openclaw/autoreview`. [Native installation contract](https://github.com/openclaw/autoreview/blob/main/SPEC.md#distribution-and-signing)
+Keep shared fixes and instructions upstream in `openclaw/agent-skills`. Update
+the shared checkout once for all symlinked consumers; reinstall copy-mode skills
+after updating their source. Do not add repository-local helpers or test copies.

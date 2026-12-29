@@ -28,6 +28,7 @@ import {
   parseAgentSessionKey,
 } from "../lib/sessions/session-key.ts";
 import { showToast } from "../lib/toast.ts";
+import type { ControlUiContributions } from "./control-ui-capability.ts";
 import { createControlUiComponents } from "./control-ui-components.ts";
 import { createPluginRecoveryStorage } from "./control-ui-recovery-storage.ts";
 import type { ControlUiPluginOwner, ControlUiPluginRuntime } from "./control-ui-runtime.ts";
@@ -334,8 +335,8 @@ export function createControlUiPluginHost(
         });
       },
       invalidate: () => runtime.invalidate(owner),
-      registerPage: (value) => runtime.register(owner, "pages", value),
-      registerNavigation: (value) => runtime.register(owner, "navigation", value),
+      registerPage: (value) => registerContribution(runtime, owner, "pages", value),
+      registerNavigation: (value) => registerContribution(runtime, owner, "navigation", value),
       pinNavigation(id) {
         const context = current();
         if (!owner.contributions.navigation.has(id)) {
@@ -366,7 +367,7 @@ export function createControlUiPluginHost(
           serializeSidebarEntry({ type: "plugin", key: `${owner.descriptor.pluginId}/${id}` }),
         );
       },
-      registerPanel: (value) => runtime.register(owner, "panels", value),
+      registerPanel: (value) => registerContribution(runtime, owner, "panels", value),
       openPanel(id, session) {
         const context = current();
         if (!owner.contributions.panels.has(id)) {
@@ -392,22 +393,53 @@ export function createControlUiPluginHost(
         openPreferredApplicationSession(context, sessionKey, session?.agentId);
         window.dispatchEvent(event);
       },
-      registerAction: (value) => runtime.register(owner, "actions", value),
-      registerAccessory: (value) => runtime.register(owner, "accessories", value),
-      registerWidget: (value) => runtime.register(owner, "widgets", value),
+      registerAction: (value) => registerContribution(runtime, owner, "actions", value),
+      registerAccessory: (value) => registerContribution(runtime, owner, "accessories", value),
+      registerWidget: (value) => registerContribution(runtime, owner, "widgets", value),
       registerInlineView: (value) => {
         if (!isPluginInlineViewVersion(value.version)) {
           throw new Error("Inline view version must be an integer from 1 to 65535.");
         }
-        return runtime.register(owner, "inlineViews", value, value.id + "@" + value.version);
+        return registerContribution(
+          runtime,
+          owner,
+          "inlineViews",
+          value,
+          value.id + "@" + value.version,
+        );
       },
       registerNoticeView: (value) => {
         if (!isPluginInlineViewVersion(value.version)) {
           throw new Error("Invalid plugin notice view version.");
         }
-        return runtime.register(owner, "noticeViews", value, value.id + "@" + value.version);
+        return registerContribution(
+          runtime,
+          owner,
+          "noticeViews",
+          value,
+          value.id + "@" + value.version,
+        );
       },
-      registerReplacement: (value) => runtime.register(owner, "replacements", value),
+      registerFilePreviewRenderer({ id, extensions, mount }) {
+        if (
+          !Array.isArray(extensions) ||
+          !extensions.length ||
+          !extensions.every(
+            (ext) => typeof ext === "string" && /^[a-z0-9][a-z0-9_-]*$/i.test(ext),
+          ) ||
+          typeof mount !== "function"
+        ) {
+          throw new Error("File previews require a mount function and extensions without dots.");
+        }
+        return registerContribution(runtime, owner, "filePreviewRenderers", {
+          id,
+          extensions: extensions.map((extension) => extension.toLowerCase()),
+          mount: (container, { props, signal, reportError }) => ({
+            dispose: mount(container, { ...props, signal, reportError }),
+          }),
+        });
+      },
+      registerReplacement: (value) => registerContribution(runtime, owner, "replacements", value),
       selectReplacement(surface, id) {
         current();
         if (id !== null && owner.contributions.replacements.get(id)?.value.surface !== surface) {
@@ -429,4 +461,84 @@ export function createControlUiPluginHost(
     },
   };
   return host;
+}
+
+const CONTRIBUTION_ID = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
+const UI_CAPABILITY_BY_CONTRIBUTION = {
+  pages: "page",
+  navigation: "navigation",
+  panels: "panel",
+  actions: "action",
+  accessories: "accessory",
+  widgets: "widget",
+  inlineViews: "inline",
+  noticeViews: "inline",
+  filePreviewRenderers: "inline",
+  replacements: "replacement",
+} as const satisfies Record<
+  keyof ControlUiContributions,
+  import("../../../packages/gateway-protocol/src/plugin-ui-capabilities.ts").PluginUiCapability
+>;
+
+function capabilityWarnings(owner: Omit<ControlUiPluginOwner, "host">) {
+  // SAFETY: the canonical mapping satisfies exactly the contribution registry keys.
+  return (Object.keys(UI_CAPABILITY_BY_CONTRIBUTION) as (keyof ControlUiContributions)[])
+    .filter(
+      (kind) =>
+        owner.contributions[kind].size > 0 &&
+        owner.descriptor.uiCapabilities &&
+        !owner.descriptor.uiCapabilities.includes(UI_CAPABILITY_BY_CONTRIBUTION[kind]),
+    )
+    .map((kind) => ({
+      pluginId: owner.descriptor.pluginId,
+      message: `Registered UI capability "${UI_CAPABILITY_BY_CONTRIBUTION[kind]}" is missing from uiCapabilities in openclaw.plugin.json.`,
+    }));
+}
+
+function registerContribution<K extends keyof ControlUiContributions>(
+  runtime: ControlUiPluginRuntime,
+  owner: Omit<ControlUiPluginOwner, "host">,
+  kind: K,
+  value: ControlUiContributions[K],
+  registrationId = value.id,
+): ControlUiDisposer {
+  if (!runtime.isCurrent(owner)) {
+    throw new Error("This plugin UI activation has ended.");
+  }
+  runtime.capabilityWarnings ??= capabilityWarnings;
+  const entries = owner.contributions[kind];
+  const id = registrationId;
+  if (!CONTRIBUTION_ID.test(value.id) || entries.has(id)) {
+    throw new Error(`Invalid or duplicate plugin UI contribution: ${id}`);
+  }
+  const abort = new AbortController();
+  const entry = { value, signal: AbortSignal.any([owner.abort.signal, abort.signal]) };
+  entries.set(id, entry);
+  const dispose = () => {
+    if (!owner.disposers.delete(dispose)) {
+      return;
+    }
+    entries.delete(id);
+    if (runtime.landing?.page === entry.signal) {
+      const next = runtime.owners.get(owner.descriptor.pluginId)?.contributions.pages.get(id);
+      if (next) {
+        runtime.landing.page = next.signal;
+      } else {
+        runtime.landing.failure.abort();
+      }
+    }
+    if (kind === "replacements") {
+      for (const [surface, selectedId] of owner.selections) {
+        if (selectedId === id) {
+          owner.selections.delete(surface);
+        }
+      }
+      runtime.clearSelections(entry.signal);
+    }
+    abort.abort();
+    runtime.publish();
+  };
+  owner.disposers.add(dispose);
+  runtime.publish();
+  return dispose;
 }

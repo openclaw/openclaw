@@ -19,11 +19,17 @@ struct RootSidebarObscuredEnvironment: ViewModifier {
     let presentation: RootSidebarPresentation
     let isDrawerLayout: Bool
     let isRootCovered: Bool
+    @State private var cover = OpenClawChatCover()
 
     func body(content: Content) -> some View {
-        content.environment(
-            \.openClawChatIsObscured,
-            self.isRootCovered || (self.isDrawerLayout && self.presentation.isSettledPresented))
+        content
+            .environment(\.openClawChatCover, self.cover)
+            .onChange(
+                of: self.isRootCovered || (self.isDrawerLayout && self.presentation.isSettledPresented),
+                initial: true)
+            { _, isCovered in
+                self.cover.isCovered = isCovered
+            }
     }
 }
 
@@ -291,6 +297,9 @@ struct RootTabs: View {
                         isRootCovered: self.presentedSheet != nil || self.showGatewayProblemDetails ||
                             self.showOnboarding || self.isSearchPresented)),
                 contentSafeAreaInsets: proxy.safeAreaInsets)
+                .onGeometryChange(for: CGFloat.self) { geometry in
+                    geometry.frame(in: .global).maxY
+                } action: { self.sidebarPresentation.contentBottom = $0 }
                 .overlay(alignment: .bottomTrailing) {
                     if isDrawerLayout, let edge = self.verticalToolbarEdge {
                         RootSideRail(
@@ -574,7 +583,11 @@ struct RootTabs: View {
                 ? Self.sidebarHideButtonAccessibilityIdentifier
                 : Self.sidebarShowButtonAccessibilityIdentifier,
             drawerPresentation: self.isSidebarDrawerLayout ? self.sidebarPresentation : nil,
-            staysShownBesideDrawer: self.hasVerticalToolbar,
+            sideRail: self.hasVerticalToolbar ? self.sidebarPresentation : nil,
+            newChat: {
+                self.appModel.requestNewChat()
+                self.selectSidebarDestination(.chat)
+            },
             hasApprovalAttention: self.hasApprovalInAnotherSession,
             action: { self.sidebarPresentation.isPresented ? self.hideSidebar() : self.showSidebar() })
     }

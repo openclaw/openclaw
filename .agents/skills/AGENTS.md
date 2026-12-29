@@ -54,12 +54,12 @@ For maintainer operations, install and read the required skills. From a reviewed
 `openclaw/agent-skills` checkout:
 
 ```sh
-node scripts/install-skills.cjs autoreview crabbox
+python3 scripts/install-skills autoreview crabbox
 ```
 
 For an explicitly requested transcript, install and read the shared
 [`agent-transcript`](https://github.com/openclaw/agent-skills/blob/main/skills/agent-transcript/SKILL.md)
-with `node scripts/install-skills.cjs agent-transcript`. A preview request never
+with `python3 scripts/install-skills agent-transcript`. A preview request never
 authorizes publication.
 
 Install the required private workflow from `openclaw/maintainers` using its

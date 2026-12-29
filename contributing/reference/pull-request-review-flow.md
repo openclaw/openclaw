@@ -76,13 +76,13 @@ exceptions are "Decide authority once" in the root `AGENTS.md`.
 
 - **Autoreview:** follow the public [shared setup](https://github.com/openclaw/agent-skills#shared-autoreview)
   and [autoreview skill](https://github.com/openclaw/agent-skills/tree/main/skills/autoreview).
-  If the operator installed a native candidate, use its exported skill and matching executable. Read the full installed skill. After source updates, reinstall copy-mode skills
+  Read the full installed skill. After source updates, reinstall copy-mode skills
   using that setup guide. The helper's `--version` identifies its content, not a
   release or trusted proof of execution.
 - **ClawSweeper:** use the public [source-checkout setup and local skill](https://github.com/openclaw/clawsweeper/blob/main/.agents/skills/local-clawsweeper-review/SKILL.md).
   Its committed-range mode requires a clean checkout. Follow the documented
   target-directory and base selection instead of changing the branch under review.
-  The [local package](https://github.com/openclaw/clawsweeper/blob/main/docs/local-package.md) also provides the `clawsweeper review` command from a versioned installation.
+  This is a source workflow, not an npm or Homebrew package installation.
   To keep compact history, [opt in on the first review](https://github.com/openclaw/clawsweeper/blob/main/.agents/skills/local-clawsweeper-review/SKILL.md#choose-history-before-the-first-review).
   For PRs, read `reports[].review_action` in JSON or `review_action=` on stderr.
 

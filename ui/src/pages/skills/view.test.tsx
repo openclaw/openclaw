@@ -394,6 +394,33 @@ describe("renderSkills", () => {
     expect(onStatusFilterChange).toHaveBeenCalledWith("needs-setup");
   });
 
+  it("counts matching skills for every status while searching", async () => {
+    const { container, render } = createView();
+    const report = skillReport([
+      createSkill({ name: "Notes" }),
+      createSkill({ skillKey: "daily", name: "Daily notes", disabled: true }),
+      createSkill({ skillKey: "maps", name: "Maps" }),
+    ]);
+    render({ report, filter: "NOTES", statusFilter: "disabled" });
+    await Promise.resolve();
+    expect(container.querySelectorAll(".skill-inventory-row__name")).toHaveLength(1);
+    const labels = () =>
+      Array.from(
+        container.querySelectorAll(".skills-toolbar__status option"),
+        (option) => option.textContent,
+      );
+    expect(labels()).toEqual([
+      "All 2",
+      "Ready 1",
+      "Needs setup 0",
+      "Disabled 1",
+      "Missing files 0",
+    ]);
+    render({ report });
+    await Promise.resolve();
+    expect(labels()[0]).toBe("All 3");
+  });
+
   it("treats skills blocked by the selected agent filter as needing setup", async () => {
     const { container, query, text, render } = createView(true);
     const report: SkillStatusReport = skillReport([createSkill({ blockedByAgentFilter: true })]);

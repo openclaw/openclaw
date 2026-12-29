@@ -6,6 +6,7 @@ import {
   removeSandboxContainer,
   type SandboxContainerInfo,
 } from "../agents/sandbox/manage.js";
+import { createSandboxScopeMatcher, removeSandboxRuntimes } from "../agents/sandbox/recreate.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { runWithLocalStateOwner } from "../cli/local-state-owner.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -127,14 +128,14 @@ export async function sandboxRecreateCommand(
     params: {},
     target: selected.session ?? selected.agent ?? "all sandbox runtimes",
     onForeignOwner: "refuse",
+    onlineAlternative: selected.browser
+      ? undefined
+      : "The running Gateway can recreate Docker sandboxes: https://docs.openclaw.ai/cli/sandbox#recreate-while-the-gateway-runs.",
     runLocal: async ({ assertCurrent }) => {
-      const agentPrefix = `agent:${selected.agent}`;
-      const matches = selected.session
-        ? (item: Pick<SandboxContainerInfo, "sessionKey">) => item.sessionKey === selected.session
-        : selected.agent
-          ? (item: Pick<SandboxContainerInfo, "sessionKey">) =>
-              item.sessionKey === agentPrefix || item.sessionKey.startsWith(`${agentPrefix}:`)
-          : undefined;
+      const matches = createSandboxScopeMatcher({
+        sessionKey: selected.session,
+        agent: selected.agent,
+      });
       const selection = { matches, requireLiveStatus: true };
       const containers = selected.browser
         ? await listSandboxBrowsers(selection)
@@ -174,16 +175,23 @@ export async function sandboxRecreateCommand(
 
       let successCount = 0;
       const remove = selected.browser ? removeSandboxBrowserContainer : removeSandboxContainer;
-      for (const { containerName } of containers) {
-        try {
+      await removeSandboxRuntimes<{ containerName: string }>(
+        containers,
+        async ({ containerName }) => {
           assertCurrent();
           await remove(containerName);
+        },
+        ({ containerName }, failure) => {
+          if (failure) {
+            runtime.error(
+              `Failed to remove ${containerName}: ${formatErrorMessage(failure.error)}.`,
+            );
+            return;
+          }
           runtime.log(`✓ Removed ${containerName}`);
           successCount++;
-        } catch (err) {
-          runtime.error(`Failed to remove ${containerName}: ${formatErrorMessage(err)}.`);
-        }
-      }
+        },
+      );
 
       const failCount = containers.length - successCount;
       runtime.log(`\nDone: ${successCount} removed, ${failCount} failed`);

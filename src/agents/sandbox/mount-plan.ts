@@ -37,6 +37,7 @@ export async function prepareSandboxMountPlan(
 async function inspectSandboxMounts(params: {
   engine: SandboxContainerEngine;
   containerName: string;
+  signal?: AbortSignal;
 }) {
   const inspected = await execContainer(
     params.engine,
@@ -46,7 +47,11 @@ async function inspectSandboxMounts(params: {
       '{"Mounts":{{json .Mounts}},"Tmpfs":{{json .HostConfig.Tmpfs}}}',
       params.containerName,
     ],
-    { signal: AbortSignal.timeout(5_000) },
+    {
+      signal: params.signal
+        ? AbortSignal.any([params.signal, AbortSignal.timeout(5_000)])
+        : AbortSignal.timeout(5_000),
+    },
   );
   const data: unknown = JSON.parse(inspected.stdout);
   if (!isRecord(data)) {
@@ -169,6 +174,7 @@ export async function compareSandboxMountPlan(params: {
   engine: SandboxContainerEngine;
   containerName: string;
   plan: SandboxMountPlan;
+  signal?: AbortSignal;
   mounts?: readonly InspectedSandboxMount[];
 }): Promise<"match" | "protected-mounts-added" | "changed"> {
   const actual = params.mounts ?? (await inspectSandboxMounts(params));
