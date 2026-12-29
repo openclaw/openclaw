@@ -5,6 +5,7 @@ import { expandExplicitSkillReferences } from "../skills/discovery/chat-command-
 import { closeSkillsWatchers } from "../skills/runtime/refresh.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
+import { createPluginCache, withPluginCache } from "./plugin-cache.js";
 import { writeArtifacts } from "./public-surface.test-support.js";
 
 const mocks = vi.hoisted(() => ({
@@ -116,20 +117,23 @@ describe("Bundle command discovery", () => {
           ),
         });
         const loadNamedCommands = async (skills?: string[], workspaceDir = homeDir) => {
-          const cfg = {
-            agents: { entries: { main: { workspace: workspaceDir, skills } } },
-            skills: { allowBundled: [], load: { watch: false } },
-            plugins,
-          };
-          const commands = await prepareSkillCommandsForWorkspace({
-            workspaceDir,
-            cfg,
-            agentId: "main",
+          await using cache = createPluginCache();
+          return await withPluginCache(cache, async () => {
+            const cfg = {
+              agents: { entries: { main: { workspace: workspaceDir, skills } } },
+              skills: { allowBundled: [], load: { watch: false } },
+              plugins,
+            };
+            const commands = await prepareSkillCommandsForWorkspace({
+              workspaceDir,
+              cfg,
+              agentId: "main",
+            });
+            expect(
+              buildWorkspaceSkillCommandSpecs(workspaceDir, { config: cfg, agentId: "main" }),
+            ).toEqual(commands);
+            return commands;
           });
-          expect(
-            buildWorkspaceSkillCommandSpecs(workspaceDir, { config: cfg, agentId: "main" }),
-          ).toEqual(commands);
-          return commands;
         };
         for (const [skills, expected] of [
           [undefined, ["foo_bar", "triage", "triage_2"]],
