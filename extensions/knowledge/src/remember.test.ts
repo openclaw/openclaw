@@ -98,6 +98,25 @@ async function fixture() {
   };
 }
 
+it("offers untouched chats before interrupted selections including refills", async () => {
+  const { service, owner } = await fixture();
+  let sources = ["a", "b", "c"].map((id, i) => ({
+    sessionKey: `agent:main:${id}`,
+    updatedAt: 100 + i,
+  }));
+  const take = (offset: number) => {
+    owner.tool.toolBindings = {
+      knowledge_adaptive_read: true,
+      knowledge_conversation_inventory: () => ({ sources, batchLimit: 1, offset }),
+    };
+    return service.plan_conversations({ sources: [] }, owner);
+  };
+  expect((await take(0)).pending).toEqual(["agent:main:a"]);
+  expect((await take(1)).pending).toEqual(["agent:main:b"]);
+  sources = [...sources];
+  expect((await take(0)).pending).toEqual(["agent:main:c"]);
+});
+
 it("publishes a readable conversation's lessons and checkpoint together, including on replay", async () => {
   const f = await fixture();
   const first = "We chose glass because it is legible underwater.";

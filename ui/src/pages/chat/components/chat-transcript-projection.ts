@@ -10,6 +10,7 @@ import { parseAgentSessionKey } from "../../../lib/sessions/session-key.ts";
 import { chatItemGroups } from "../chat-agent-run-grouping.ts";
 import { assistantGroupCanOwnActiveRunStatus } from "../chat-assistant-reply.ts";
 import type { AutomationProjection } from "../chat-automation-projection-loader.ts";
+import { isChatHomeSession } from "../chat-bubble-mode.ts";
 import { indexContextGrowth } from "../chat-context-growth.ts";
 import { createPendingSteerLookup } from "../chat-pending-input-display.ts";
 import { indexQuestionPrompts } from "../chat-question-placement.ts";
@@ -185,6 +186,7 @@ export function projectChatTranscript(
     searchFiltering,
   );
   const chatItems = snapshot.items;
+  state.transcriptRenderContext.artworkFrame = chatItems;
   const activeInputRunId =
     props.runActive && !props.runFinishing
       ? (props.runId ?? chatItemsInput.soleActiveRunId)
@@ -275,8 +277,13 @@ export function projectChatTranscript(
   const toolExpanded = (id: string, card?: ToolCard) =>
     props.inlineCommands?.readInlineToolExpansion(expandedToolCards, id, card) ??
     expandedToolCards.get(id);
-  const toggleToolCardExpanded = (id: string, expanded?: boolean) =>
+  const toggleToolCardExpanded = (id: string, expanded?: boolean, item?: MessageGroup) => {
+    if (!expanded) {
+      const groups = item ? [item] : transcriptChain.workGroups.find((g) => g.key === id)?.groups;
+      props.pluginToolIcons?.reveal?.(groups ?? [], state.transcriptRenderContext.artworkFrame!);
+    }
     toggleExpansionState(expandedToolCards, id, expanded);
+  };
   const showingSearchResults = searchFiltering && !props.loading;
   const noSearchHistoryRows =
     showingSearchResults && transcriptItems.every((item) => item.kind === "stream-run");
@@ -378,10 +385,16 @@ export function projectChatTranscript(
     questionPrompts,
     ...messageDisclosures,
   } satisfies StreamGroupOptions;
+  const hideAttachedContext = [
+    props.sessionKey,
+    (props.transcriptMetadata ?? props.selectedSession)?.forkSource?.sessionKey,
+  ].some((key) => key !== undefined && isChatHomeSession(key, props.mainKey));
   const renderGroupOptions = (item: MessageGroup) => {
+    const toggle = (id: string, expanded?: boolean) => toggleToolCardExpanded(id, expanded, item);
     const continuation = continuations.get(item.key);
     return {
       ...sharedMessageRenderOptions,
+      pluginToolIcons: props.pluginToolIcons?.forGroup?.(item, chatItems) ?? props.pluginToolIcons,
       activeInputRunId,
       pendingSteer: pendingSteerForMessage,
       onSteerNow: actions.onSteerNow,
@@ -396,13 +409,13 @@ export function projectChatTranscript(
       isToolMessageExpanded: toolExpanded,
       isToolMessageExplicitlyExpanded: (id) =>
         getExplicitToolExpansion(expandedToolCards, id) === true,
-      onToggleToolMessageExpanded: toggleToolCardExpanded,
+      onToggleToolMessageExpanded: toggle,
       ...messageDisclosures,
       loadFullAssistantMessage: actions.loadFullAssistantMessage ?? undefined,
       getAssistantMessageExpansion: recovery.get,
       onToggleAssistantMessageExpanded: recovery.expand,
       isToolExpanded: (id: string, card?: ToolCard) => toolExpanded(id, card) ?? false,
-      onToggleToolExpanded: toggleToolCardExpanded,
+      onToggleToolExpanded: toggle,
       subagents: subagentActions,
       assistantName: props.assistantName,
       assistantAvatar: assistantIdentity.avatar,
@@ -410,6 +423,7 @@ export function projectChatTranscript(
       agents: props.agents,
       senderAgentAvatars: props.senderAgentAvatars,
       mainKey: props.mainKey,
+      hideAttachedContext,
       basePath: props.basePath,
       userId: props.userId ?? null,
       userName: props.userName ?? null,
@@ -499,6 +513,7 @@ export function projectChatTranscript(
     props.agents,
     props.senderAgentAvatars,
     props.mainKey,
+    hideAttachedContext,
     props.userId,
     props.userName,
     showOwnSenderName,
@@ -515,6 +530,7 @@ export function projectChatTranscript(
     props.canvasPluginSurfaceUrl,
     props.embedSandboxMode ?? "scripts",
     props.allowExternalEmbedUrls ?? false,
+    props.linkFavicons,
     props.fetchLinkFavicon,
     props.pluginToolIcons,
     threadContextWindow,

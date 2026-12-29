@@ -52,6 +52,9 @@ describe("getTelegramSequentialKey", () => {
     [{ message: forumMessage("/new sync tars") }, "telegram:-100:topic:5907"],
     [messageContext({ text: "/btw what is the time?" }), "telegram:123:btw:1"],
     [callback(654, "tga1:p:o:signed-approval"), "telegram:654:approval"],
+    [callback(777, "tgstop"), "telegram:777:control"],
+    [callback(777, "tgstop now"), "telegram:777"],
+    [callback(777, "tgcmd:/status"), "telegram:777"],
     [callback(321, "tgq1:ask_0123456789abcdef0123456789abcdef:2"), "telegram:321:question"],
   ])("resolves key %#", (input, expected) => {
     expect(getTelegramSequentialKey(input)).toEqual(expected);

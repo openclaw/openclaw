@@ -20,6 +20,15 @@ import {
   resolveNativeBinaryFixturePath,
 } from "./system-run-native-binary.test-helpers.js";
 
+it("rejects a Docker config request override during node planning", async () => {
+  expect(
+    await buildSystemRunApprovalPlan({
+      command: [process.execPath, "ok"],
+      env: { DOCKER_CONFIG: "/request" },
+    }),
+  ).toEqual({ ok: false, message: expect.stringContaining("DOCKER_CONFIG") });
+});
+
 type ScriptOperandFixture = {
   command: string[];
   scriptPath: string;

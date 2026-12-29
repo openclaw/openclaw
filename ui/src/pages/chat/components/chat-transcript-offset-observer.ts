@@ -78,21 +78,25 @@ export function isTranscriptProgrammaticScroll(
   );
 }
 
-function hasReachedIssuedEnd(
+function issuedEndStatus(
   state: TranscriptOffsetState,
   element: HTMLDivElement | null,
   tolerance: number,
-): boolean {
+): "pending" | "reached" | "grown" {
   const command = state.scrollCommand;
-  if (!element || command?.target !== "end" || command.offset === undefined) {
-    return false;
+  if (
+    !element ||
+    command?.target !== "end" ||
+    command.offset === undefined ||
+    Math.abs(command.offset - element.scrollTop) > tolerance
+  ) {
+    return "pending";
   }
   const max = maxTranscriptScrollOffset(element);
-  return (
-    max !== null &&
-    Math.abs(command.offset - element.scrollTop) <= tolerance &&
-    Math.abs(max - element.scrollTop) <= tolerance
-  );
+  if (max === null || element.scrollTop > max + tolerance) {
+    return "pending";
+  }
+  return max - element.scrollTop <= tolerance ? "reached" : "grown";
 }
 
 export function scrollTranscriptToEnd(
@@ -135,7 +139,7 @@ export function scrollTranscriptToEnd(
   const scroll = () => {
     instance.scrollToEnd({ behavior });
     const element = instance.scrollElement;
-    if (hasReachedIssuedEnd(state, element, 1)) {
+    if (issuedEndStatus(state, element, 1) === "reached") {
       cancelScroll(true);
     }
     if (behavior !== "smooth" || endAnchor.recordViewport(element)) {
@@ -196,12 +200,12 @@ type OffsetOwner = {
   motionSettled(): void;
   readonly endAnchor: TranscriptEndAnchor;
   canFollowEnd(): boolean;
+  followEnd(): void;
   isProgrammaticScroll(): boolean;
   cancelScroll(preserveEnd?: boolean): void;
   onLayoutCorrection(before: number, after: number): void;
   invalidate(): void;
   onOffset(readerDelta: number): void;
-  onWheel?(delta: number): void;
   onReaderScroll(towardEnd?: boolean): void;
   onRequestEnd?(): void;
   onNativeScroll?(event: Event): void;
@@ -422,8 +426,9 @@ export function observeTranscriptOffset(
     }
     owner.motionSettled();
   };
-  const finishScroll = () => {
-    if (!owner.state.inputAwaitingScroll) {
+  const finishScroll = (event?: Event) => {
+    const homeInProgress = event && owner.state.inputTargetsStart && nativeOffset > 0;
+    if (!owner.state.inputAwaitingScroll && !homeInProgress) {
       owner.state.nativeInputActive = false;
     }
     if (!owner.state.touching && owner.state.touchScrolling) {
@@ -485,7 +490,6 @@ export function observeTranscriptOffset(
     ) {
       owner.cancelScroll();
     }
-    const beforeSync = nativeOffset;
     syncOffset();
     if (
       event instanceof KeyboardEvent &&
@@ -509,19 +513,6 @@ export function observeTranscriptOffset(
             (event.key === " " && !event.shiftKey)
           : undefined;
     publishReaderIntent(towardEnd);
-    if (
-      event instanceof WheelEvent &&
-      event.deltaMode === WheelEvent.DOM_DELTA_PIXEL &&
-      owner.onWheel
-    ) {
-      const wheelDelta = event.deltaY;
-      const observed = nativeOffset - beforeSync;
-      const remaining =
-        Math.sign(observed) === Math.sign(wheelDelta)
-          ? Math.sign(wheelDelta) * Math.max(0, Math.abs(wheelDelta) - Math.abs(observed))
-          : wheelDelta;
-      owner.onWheel(remaining);
-    }
   };
   const moveTouch = (event: TouchEvent) => {
     const nextY = localTouchY(event);
@@ -555,6 +546,7 @@ export function observeTranscriptOffset(
     if (element !== owner.getScrollElement()) {
       return;
     }
+    const command = owner.state.scrollCommand;
     publishOffset(offset, scrolling);
     settleMessageReveal();
     if (event?.currentTarget === element) {
@@ -578,8 +570,20 @@ export function observeTranscriptOffset(
     if (!scrolling && owner.hasPrepend()) {
       owner.invalidate();
     }
-    if (hasReachedIssuedEnd(owner.state, element, scrolling ? 0 : 1)) {
+    const status = issuedEndStatus(owner.state, element, scrolling ? 0 : 1);
+    if (status === "reached") {
       owner.cancelScroll(true);
+    } else if (
+      !scrolling &&
+      status === "grown" &&
+      command === owner.state.scrollCommand &&
+      command?.behavior === "smooth" &&
+      element === owner.getScrollElement() &&
+      !owner.state.touchActive
+    ) {
+      // Row measurement can move the bottom after the virtualizer stops retargeting.
+      // Renew only on arrival at our issued offset, through the normal measured end path.
+      owner.followEnd();
     }
   });
   return () => {

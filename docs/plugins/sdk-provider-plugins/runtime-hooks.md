@@ -130,7 +130,7 @@ pass it to token requests and release resources when it aborts.
     ```typescript
     resolveUsageAuth: async (ctx) => {
       const auth = await ctx.resolveOAuthToken();
-      return auth ? { token: auth.token } : null;
+      return auth ?? null;
     },
     fetchUsageSnapshot: async (ctx) => {
       // fetchAcmeUsage is your plugin's own vendor API call, not an SDK export.
@@ -154,14 +154,23 @@ pass it to token requests and release resources when it aborts.
       budget produces a visible `Timeout` snapshot.
     - Read a CLI backend's own login only when it is listed in `ctx.configuredCliBackends`.
     - When `ctx.requiredAuthProfileId` is set, report only that saved account, or return no usage. Never substitute a
-      host-wide credential.
+      host-wide credential. Return the full result of `ctx.resolveOAuthToken()` to keep the profile ID.
+      For a saved API key, use the requested key from `ctx.resolveApiKeyCandidatesFromConfigAndStore()`.
+      Declare the supported types in [`providerUsageProfileTypes`](/plugins/manifest/setup-and-auth#setup-reference).
+
+    - For regional endpoints, use `ctx.authProfileProvider` and the saved OAuth `ctx.authProfileTokenEndpoint`
+      when available. A usage alias can cover several sign-in routes.
 
     `fetchUsageSnapshot` returns:
 
     - `plan`: subscription or key label
     - `windows`: resettable quota windows as used percentages
     - `billing`: `balance`, `spend`, or `budget` entries; `unit` is an ISO currency or a provider unit such as `credits`
+    - `costHistory`: daily costs for the selected account. Keep organization-wide costs in the provider summary.
     - `summary`: compact context that fits none of those fields
+
+    If a provider-wide request falls back to a different login, set `usageSource` to `"provider"`
+    and omit the original account’s identity. Only use this fallback when `ctx.requiredAuthProfileId` is absent.
 
     A provider credit is not USD unless the upstream contract says so.
 

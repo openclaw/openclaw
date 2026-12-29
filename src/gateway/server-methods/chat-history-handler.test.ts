@@ -10,6 +10,7 @@ import {
 import { validateChatHistoryParams } from "../../../packages/gateway-protocol/src/index.js";
 import { ChatHistoryDeltaResultSchema } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/users.js";
+import * as markdownCodeRegions from "../../../packages/markdown-core/src/markdown-code-regions.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { loadChatHistory } from "../../../ui/src/pages/chat/chat-history.ts";
@@ -39,6 +40,7 @@ import {
 } from "../../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { registerChatAbortController } from "../chat-abort.js";
+import { requiresChannelMentionDisplayRead } from "../chat-display-projection.channel-mentions.js";
 import { withMentionInbox } from "../mention-inbox.test-support.js";
 import { serializeGatewayFrame } from "../serialized-json.js";
 import { broadcastFor, createBroadcastPeer } from "../server-broadcast.test-support.js";
@@ -1356,6 +1358,20 @@ it("projects manually linked Slack mentions for the captured account without rew
     }
     const context = await createHistoryReadContext({ mentionInbox: inbox });
     expect(getChannelPlugin("slack")).toBe(channelPlugin);
+    {
+      using spans = vi.spyOn(markdownCodeRegions, "findMarkdownCodeSpans");
+      const message = {
+        role: "user",
+        __openclaw: { transport: { channel: "slack", accountId: "work" } },
+      };
+      const content = [
+        { type: "text", text: "Run `pnpm build`." },
+        { type: "text", text: "`<@U3333333333>`" },
+      ];
+      expect(requiresChannelMentionDisplayRead({ ...message, content })).toBe(false);
+      expect(spans.mock.calls).toEqual([["`<@U3333333333>`"]]);
+      expect(requiresChannelMentionDisplayRead({ ...message, content: source })).toBe(true);
+    }
     const response = expectSuccess(
       await requestHistory("chat.history", { sessionKey: scope.sessionKey }, context, aliceClient),
     );

@@ -141,12 +141,14 @@ export function registerAgentRunContext(
   }
   existing.completionSource ??= context.completionSource;
   existing.execSourceRunId ??= context.execSourceRunId;
+  existing.resumesRunId ??= context.resumesRunId;
   existing.replyOrigin ??= context.replyOrigin;
   existing.iosCompletion ??= context.iosCompletion;
   existing.onRestartResumeSaved ??= context.onRestartResumeSaved;
   if (context.sessionEventDelivery === false) {
     existing.sessionEventDelivery = false;
   }
+  existing.privateParentCompletion ??= context.privateParentCompletion;
   existing.sessionEventScheduledOrigin ??= context.sessionEventScheduledOrigin;
   if (!existing.sessionEventRequesterOrigin) {
     existing.sessionEventRequesterOrigin = context.sessionEventRequesterOrigin;

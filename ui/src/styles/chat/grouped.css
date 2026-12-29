@@ -95,7 +95,10 @@
   > .chat-working-indicator:not(:first-child) {
     margin-block-start: calc(var(--chat-run-block-gap) - var(--chat-message-gap));
   }
-  > .chat-bubble:not(.chat-bubble--tool-shell) + .chat-working-indicator {
+  > .chat-bubble:not(.chat-bubble--tool-shell) + .chat-working-indicator,
+  > .chat-bubble:not(.chat-bubble--tool-shell)
+    + .chat-activity-group[hidden]
+    + .chat-working-indicator {
     margin-block-start: calc(
       var(--chat-run-block-gap) - var(--chat-message-gap) - var(--chat-prose-inset)
     );
@@ -624,14 +627,8 @@
   text-decoration: underline;
 }
 
-.chat-group.user:not(.chat-group--peer) .chat-group-footer .chat-steer-now {
-  order: 1;
-}
-
 .chat-message-actions-row--steer {
-  align-items: start;
   min-height: 24px;
-  margin-block: 0 4px;
 }
 
 .chat-divider {

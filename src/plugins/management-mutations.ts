@@ -582,6 +582,7 @@ export async function reloadManagedPlugin(
       ...(reloadGroups ? { reloadGroups } : {}),
       ...(params.waitForDrain ? { waitForDrain: true, drainSignal: params.signal } : {}),
       ...(expected.size ? { expectedSourceDigests: Object.fromEntries(expected) } : {}),
+      metadata,
       assertInvokerOwned: beforePersistentApply,
     });
     const applied = reloadGroups

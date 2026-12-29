@@ -423,12 +423,11 @@ final class TalkModeManager {
     private var lastSpokenText: String?
     private var lastInterruptedAtSeconds: Double?
     private var defaultVoiceId: String?
-    private var currentVoiceId: String?
+    private var voiceOverride: String?
     private var defaultModelId: String?
     private var modelOverride: String?
     private var configuredProviderModelId: String?
     private var configuredSpeechProvider: String?
-    private var voiceOverrideActive = false
     private var defaultOutputFormat: String?
     private var runtimeRoute: TalkModeRuntimeRoute = .localElevenLabs
     private var realtimeProvider: String?
@@ -485,6 +484,9 @@ final class TalkModeManager {
         systemVoice: nil)
     private var incrementalSpeechBuffer = IncrementalSpeechBuffer()
     private var incrementalSpeechContext: IncrementalSpeechContext?
+    private var incrementalConfirmedVoices: Set<String> = []
+    private var incrementalConfirmedModels: Set<String> = []
+    private var unconfirmedMP3Override: TalkSpeechOverride?
     private var incrementalSpeechPrefetch: IncrementalSpeechPrefetchState?
     private var incrementalSpeechPrefetchContext: IncrementalSpeechContext?
 
@@ -3522,7 +3524,7 @@ final class TalkModeManager {
             ])
         }
 
-        let voiceId = directive?.voiceId?.trimmedNonEmpty ?? self.currentVoiceId ?? self.defaultVoiceId
+        let voiceId = directive?.voiceId?.trimmedNonEmpty ?? self.voiceOverride ?? self.defaultVoiceId
         let modelId = directive?.modelId ?? self.modelOverride ?? self.configuredProviderModelId
         let outputFormat = directive?.outputFormat ?? self.defaultOutputFormat
         let audio = try await synthesizer.synthesize(TalkGatewaySpeechRequest(
@@ -3647,6 +3649,9 @@ final class TalkModeManager {
             let streamedInterruptedAt = self.lastPlaybackWasPCM
                 ? self.pcmPlayer?.stop()
                 : self.mp3Player.stop()
+            if streamedInterruptedAt != nil, !self.lastPlaybackWasPCM, let override = self.unconfirmedMP3Override {
+                self.confirmSpeechOverride(override)
+            }
             if storeInterruption {
                 self.lastInterruptedAtSeconds = self.bufferedPlayer.stop() ?? streamedInterruptedAt
             } else {
@@ -3656,6 +3661,8 @@ final class TalkModeManager {
                 ? self.mp3Player.stop()
                 : self.pcmPlayer?.stop()
         }
+        self.unconfirmedMP3Override = nil
+        if storeInterruption, self.incrementalSpeechActive { self.commitIncrementalOverride() }
         self.stopRecognition()
         TalkSystemSpeechSynthesizer.shared.stop()
         self.cancelIncrementalSpeech()
@@ -3687,14 +3694,9 @@ final class TalkModeManager {
     }
 
     private func applyDirective(_ directive: TalkDirective?) {
-        let usesGatewayVoiceIds = self.runtimeRoute.usesGatewayTalkSpeak
-        let resolvedVoice = usesGatewayVoiceIds
-            ? directive?.voiceId?.trimmingCharacters(in: .whitespacesAndNewlines)
-            : self.resolveElevenLabsVoiceAlias(directive?.voiceId)
-        guard directive?.once != true else { return }
-        if let voice = resolvedVoice {
-            self.currentVoiceId = voice
-            self.voiceOverrideActive = true
+        guard directive?.once != true, self.runtimeRoute.usesGatewayTalkSpeak else { return }
+        if let voice = directive?.voiceId?.trimmedNonEmpty {
+            self.voiceOverride = voice
         }
         if let model = directive?.modelId {
             self.modelOverride = model
@@ -3720,6 +3722,31 @@ final class TalkModeManager {
         self.cancelIncrementalPrefetch()
         self.incrementalSpeechActive = false
         self.incrementalSpeechContext = nil
+        self.incrementalConfirmedVoices.removeAll()
+        self.incrementalConfirmedModels.removeAll()
+    }
+
+    private func commitIncrementalOverride() {
+        guard let directive = self.incrementalSpeechBuffer.directive, directive.once != true else { return }
+        if let voice = self.resolveElevenLabsVoiceAlias(directive.voiceId),
+           self.incrementalConfirmedVoices.contains(voice)
+        {
+            self.voiceOverride = voice
+        }
+        if let model = directive.modelId, self.incrementalConfirmedModels.contains(model) {
+            self.modelOverride = model
+        }
+    }
+
+    private func confirmSpeechOverride(_ confirmed: TalkSpeechOverride) {
+        guard self.runtimeRoute == .localElevenLabs else { return }
+        if self.incrementalSpeechActive {
+            if let voice = confirmed.voice { self.incrementalConfirmedVoices.insert(voice) }
+            if let model = confirmed.model { self.incrementalConfirmedModels.insert(model) }
+        } else {
+            if let voice = confirmed.voice { self.voiceOverride = voice }
+            if let model = confirmed.model { self.modelOverride = model }
+        }
     }
 
     private func enqueueIncrementalSpeech(_ text: String) {
@@ -3896,6 +3923,7 @@ final class TalkModeManager {
         }
         await self.finishIncrementalSpeech()
         guard self.isCurrentSpeechGeneration(speechGeneration) else { return false }
+        self.commitIncrementalOverride()
         if !self.incrementalSpeechUsed {
             // A reply with no incremental segment (for example a single-line JSON reply) is spoken whole.
             let played = await self.playAssistant(text: text)
@@ -3973,7 +4001,7 @@ final class TalkModeManager {
         speechGeneration: Int) async -> IncrementalSpeechContext
     {
         let resolvedVoice = self.resolveElevenLabsVoiceAlias(directive?.voiceId)
-        let preferredVoice = resolvedVoice ?? self.currentVoiceId ?? self.defaultVoiceId
+        let preferredVoice = resolvedVoice ?? self.voiceOverride ?? self.defaultVoiceId
         let modelId = directive?.modelId ?? self.modelOverride ?? self.defaultModelId
         let outputFormat = self.resolvedElevenLabsOutputFormat(directive?.outputFormat)
 
@@ -3988,6 +4016,9 @@ final class TalkModeManager {
             apiKey: apiKey,
             baseUrl: baseUrl,
             voiceId: voiceId,
+            speechOverride: directive?.once == true && !self.incrementalSpeechActive
+                ? nil
+                : TalkSpeechOverride(voice: resolvedVoice, model: directive?.modelId),
             modelId: modelId,
             outputFormat: outputFormat,
             language: language,
@@ -3999,14 +4030,23 @@ final class TalkModeManager {
         self.pcmFormatUnavailable ? "mp3_44100_128" : "pcm_44100"
     }
 
-    private static func monitorStreamFailures(
+    private func monitorPCMStream(
         _ stream: AsyncThrowingStream<Data, Error>,
+        speechOverride: TalkSpeechOverride?,
+        generation: Int,
         failureBox: StreamFailureBox) -> AsyncThrowingStream<Data, Error>
     {
         AsyncThrowingStream { continuation in
-            let task = Task { @MainActor in
+            let task = Task { @MainActor [weak self] in
+                var pending = speechOverride
                 do {
                     for try await chunk in stream {
+                        if let confirmed = pending, chunk.count >= MemoryLayout<Int16>.size,
+                           let self, self.isCurrentSpeechGeneration(generation)
+                        {
+                            self.confirmSpeechOverride(confirmed)
+                            pending = nil
+                        }
                         continuation.yield(chunk)
                     }
                     continuation.finish()
@@ -4095,6 +4135,7 @@ final class TalkModeManager {
         let playbackFormat = prefetchedAudio?.outputFormat ?? context.outputFormat
         return await self.playElevenLabsStream(
             rawStream,
+            speechOverride: context.speechOverride,
             sampleRate: TalkTTSValidation.pcmSampleRate(from: playbackFormat))
         { mp3Format in
             var mp3Request = request
@@ -4108,15 +4149,17 @@ final class TalkModeManager {
     /// and formats reject PCM); plain mp3 streaming otherwise.
     private func playElevenLabsStream(
         _ rawStream: AsyncThrowingStream<Data, Error>,
+        speechOverride: TalkSpeechOverride?,
         sampleRate: Double?,
         makeMP3Stream: (String?) -> AsyncThrowingStream<Data, Error>) async -> StreamingPlaybackResult
     {
+        let generation = self.speechGeneration
         guard let sampleRate else {
-            self.lastPlaybackWasPCM = false
-            return await self.mp3Player.play(stream: rawStream)
+            return await self.playMP3(rawStream, speechOverride: speechOverride, generation: generation)
         }
         let streamFailure = StreamFailureBox()
-        let stream = Self.monitorStreamFailures(rawStream, failureBox: streamFailure)
+        let stream = self.monitorPCMStream(
+            rawStream, speechOverride: speechOverride, generation: generation, failureBox: streamFailure)
         self.lastPlaybackWasPCM = true
         var playback = await self.pcmPlayerForPlayback.play(
             stream: self.pcmPlaybackEnvelope.metering(stream, sampleRate: sampleRate),
@@ -4127,10 +4170,26 @@ final class TalkModeManager {
             if Self.isPCMFormatRejectedByAPI(streamFailure.value) {
                 self.pcmFormatUnavailable = true
             }
-            self.lastPlaybackWasPCM = false
             let mp3Format = ElevenLabsTTSClient.validatedOutputFormat("mp3_44100_128")
-            playback = await self.mp3Player.play(stream: makeMP3Stream(mp3Format))
+            playback = await self.playMP3(
+                makeMP3Stream(mp3Format), speechOverride: speechOverride, generation: generation)
         }
+        return playback
+    }
+
+    private func playMP3(
+        _ stream: AsyncThrowingStream<Data, Error>,
+        speechOverride: TalkSpeechOverride?,
+        generation: Int) async -> StreamingPlaybackResult
+    {
+        self.lastPlaybackWasPCM = false
+        self.unconfirmedMP3Override = speechOverride
+        let playback = await self.mp3Player.play(stream: stream)
+        guard self.isCurrentSpeechGeneration(generation) else { return playback }
+        if playback.finished, let override = self.unconfirmedMP3Override {
+            self.confirmSpeechOverride(override)
+        }
+        self.unconfirmedMP3Override = nil
         return playback
     }
 }
@@ -4169,9 +4228,6 @@ extension TalkModeManager {
             fallbackVoiceId = first.voiceId
             if self.defaultVoiceId == nil {
                 self.defaultVoiceId = first.voiceId
-            }
-            if !self.voiceOverrideActive {
-                self.currentVoiceId = first.voiceId
             }
             let name = first.name ?? "unknown"
             self.logger
@@ -4449,7 +4505,10 @@ extension TalkModeManager {
         redactedFallbackMissingScope: String?)
     {
         if self.configuredSpeechProvider != parsed.snapshot.activeProvider {
-            self.voiceOverrideActive = false
+            self.voiceOverride = nil
+            self.incrementalConfirmedVoices.removeAll()
+            self.incrementalConfirmedModels.removeAll()
+            self.unconfirmedMP3Override = nil
             self.modelOverride = nil
         }
         self.configuredSpeechProvider = parsed.snapshot.activeProvider
@@ -4461,9 +4520,6 @@ extension TalkModeManager {
         self.realtimeVoiceId = realtimeVoiceId
         self.defaultVoiceId = parsed.defaultVoiceId
         self.voiceAliases = parsed.snapshot.voiceAliases
-        if !self.voiceOverrideActive {
-            self.currentVoiceId = self.defaultVoiceId
-        }
         self.defaultModelId = parsed.defaultModelId
         self.configuredProviderModelId = parsed.configuredModelId
         self.defaultOutputFormat = parsed.defaultOutputFormat
@@ -4911,6 +4967,13 @@ extension TalkModeManager {
         return self.speechGeneration
     }
 
+    func _test_playIncrementalDelta(_ text: String) async {
+        for segment in self.incrementalSpeechBuffer.ingest(text: text, isFinal: false) {
+            self.enqueueIncrementalSpeech(segment)
+        }
+        await self.incrementalSpeechTask?.value
+    }
+
     func _test_handleIncrementalAssistantFinal(text: String, speechGeneration: Int) async -> Bool {
         await self.handleIncrementalAssistantFinal(
             text: text,
@@ -5094,10 +5157,22 @@ extension TalkModeManager {
 }
 #endif
 
+private struct TalkSpeechOverride: Equatable {
+    let voice: String?
+    let model: String?
+
+    init?(voice: String?, model: String?) {
+        guard voice != nil || model != nil else { return nil }
+        self.voice = voice
+        self.model = model
+    }
+}
+
 private struct IncrementalSpeechContext: Equatable {
     let apiKey: String?
     let baseUrl: String?
     let voiceId: String?
+    let speechOverride: TalkSpeechOverride?
     let modelId: String?
     let outputFormat: String?
     var language: String?

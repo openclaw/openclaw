@@ -88,6 +88,14 @@ export const runRespawnedChild = ({ command, args, env }) => {
     env,
     windowsHide: !stdioIsTerminal,
   });
+  const sendToChild = (message) => child.connected && child.send(message, () => {});
+  const answerForLostParent = () => sendToChild({ type: "openclaw.trial", trial: null });
+  if (process.send) {
+    process.on("message", sendToChild).once("disconnect", answerForLostParent);
+    child.on("message", (message) =>
+      process.connected ? process.send(message, () => {}) : answerForLostParent(),
+    );
+  }
   const listeners = new Map();
   // Keep signal forwarding and bounded shutdown in sync with src/entry.compile-cache.ts,
   // which drives src/process/respawn-child-runner.ts. That runner shares this escalation
@@ -110,6 +118,7 @@ export const runRespawnedChild = ({ command, args, env }) => {
   };
   const detach = () => {
     clearEscalation();
+    process.off("message", sendToChild).off("disconnect", answerForLostParent);
     for (const [signal, listener] of listeners) {
       process.off(signal, listener);
     }

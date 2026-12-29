@@ -27,6 +27,7 @@ import type {
   ProvisionCopyDetails,
 } from "./fs-safe-copy-worker-contract.js";
 import { normalizeFsSafeNativeEnv } from "./fs-safe-env.js";
+import type { SavedOutputRequest } from "./saved-output-files.js";
 import type { ScratchTreeRequest } from "./scratch-cleanup-tree.js";
 import { encodeNativeWorkerFailure } from "./worker-native-error.js";
 
@@ -138,6 +139,7 @@ if (parentPort) {
     | FsSafeCanonicalPathsCommand
     | FsSafeWorkspaceObservationCommand
     | ScratchTreeRequest
+    | SavedOutputRequest
   >(async (command, channel, control) => {
     let copyDetails: ProvisionCopyDetails | undefined;
     try {
@@ -212,6 +214,12 @@ if (parentPort) {
               progress = next;
               checkpoint();
             }),
+          );
+        }
+        case "saved-output": {
+          const { runSavedOutputRequest } = await import("./saved-output-files.js");
+          return await control.runNativeSection(() =>
+            runSavedOutputRequest(command, control.throwIfCancelled),
           );
         }
         case "create-host-file-exclusive":
