@@ -561,22 +561,39 @@ export function extractLatestToolOutput(input: ResponsesInputItem[]) {
   return stringifyFunctionCallOutput(input.findLast(isResponsesToolCallOutput)?.output);
 }
 
+// Tool diagnostics can quote earlier success text. Classify the enclosing
+// result before either matching prose or unwrapping its value.
+export function readToolOutputState(item: ResponsesInputItem | undefined, text: string) {
+  const output = parseCodeModeOutput(text);
+  if (
+    hasReceiptError(item) ||
+    hasReceiptError(item?.output) ||
+    hasReceiptError(output) ||
+    (output.status === "completed" && hasReceiptError(output.value)) ||
+    output.status === "failed" ||
+    output.status === "error" ||
+    output.status === "failure" ||
+    output.status === "aborted" ||
+    text === "aborted" ||
+    /^Script (?:failed|terminated)(?:\r?\n|$)/u.test(text)
+  ) {
+    return "failed";
+  }
+  return output.status === "waiting" || text.startsWith("Script running with cell ID ")
+    ? "waiting"
+    : "completed";
+}
+
 export function extractAllToolOutputText(input: ResponsesInputItem[], findPlan?: FindMockToolPlan) {
   return input
     .filter(isResponsesToolCallOutput)
     .map((item) => {
       const plan = findPlan?.(baseCallId(readToolOutputCallId(item)));
-      if (hasReceiptError(item) || (plan?.retired && plan.plannedToolName === "write")) {
+      if (plan?.retired && plan.plannedToolName === "write") {
         return "";
       }
-      // A failed write can quote success text inside its payload. Do not
-      // re-admit it as prose after rejecting the structured receipt.
       const text = stringifyFunctionCallOutput(item.output);
-      const output = asOptionalRecord(item.output) ?? parseToolOutputJson(text);
-      return hasReceiptError(output) ||
-        (output?.status === "completed" && hasReceiptError(output.value))
-        ? ""
-        : text;
+      return readToolOutputState(item, text) === "completed" ? text : "";
     })
     .filter(Boolean)
     .join("\n");

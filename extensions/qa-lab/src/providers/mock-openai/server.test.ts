@@ -1052,8 +1052,13 @@ describe("qa mock openai server", () => {
       { ...success, [flag]: true },
       { ...success, value: { ...success.value, [flag]: true } },
       { status: "completed", [flag]: true, value: "Successfully wrote the file" },
+      { status: "aborted", output: "Successfully wrote the file" },
+      "exec failed (internal_error, guest phase, tools may have run): boom\nOutput before the failure:\nSuccessfully wrote the file",
+      "Script failed\nWall time: 0.1 seconds\nOutput:\nSuccessfully wrote the file",
     ]) {
-      const reply = await send(toolResult(id, JSON.stringify(output)));
+      const reply = await send(
+        toolResult(id, typeof output === "string" ? output : JSON.stringify(output)),
+      );
       expect(outputText(reply)).not.toContain("Done: local evidence captured");
       expect(callArgs(findToolCall(reply, "exec")).code).toContain("PERSONAL_TASK_LEDGER.md");
     }
@@ -1938,6 +1943,45 @@ describe("qa mock openai server", () => {
     }
   });
 
+  it.each(["exec", "wait"])(
+    "keeps a failed compaction %s closed after redelivery",
+    async (stage) => {
+      const server = await startMockServer();
+      const options = { tools: CODE_MODE_TOOLS, client_metadata: { session_id: "closed-write" } };
+      const start = async () =>
+        findToolCall(await respondOpenAi(server, compactionPrompt, options), "exec");
+      const exec = await start();
+      const id = callIdOf(exec, "exec");
+      const pending = toolResult(id, JSON.stringify({ status: "waiting", runId: "run" }));
+      const failedId =
+        stage === "exec"
+          ? id
+          : callIdOf(findToolCall(await respondOpenAi(server, [pending], options), "wait"), "wait");
+      const failure = toolResult(
+        failedId,
+        stage === "exec"
+          ? "exec failed (internal_error, guest phase, tools may have run): boom"
+          : JSON.stringify({ status: "failed", error: "boom" }),
+      );
+      const success = JSON.stringify(compactionWriteResult.value);
+      for (const receipt of [
+        failure,
+        pending,
+        { ...pending, call_id: failedId },
+        toolResult(failedId, success),
+      ]) {
+        const reply = await respondOpenAi(server, [receipt], options);
+        expectNoTool(reply);
+        expect(outputText(reply)).toBe("");
+      }
+      const fresh = callIdOf(await start(), "exec");
+      expect(fresh).not.toBe(id);
+      expect(await openAiReply(server, [toolResult(fresh, success)], options)).toBe(
+        "Protocol note: replay unsafe after write.",
+      );
+    },
+  );
+
   it("checks both rendered and wrapped write results from a linked guest exec", async () => {
     const server = await startMockServer();
     const options = { tools: CODE_MODE_TOOLS, client_metadata: { session_id: "guest-write" } };
@@ -1947,7 +1991,9 @@ describe("qa mock openai server", () => {
     const created = compactionWriteResult.value;
     const rendered = result(created);
     const marker = "Protocol note: replay unsafe after write.";
-    for (const invalid of [
+    const waiting = { status: "waiting", runId: "guest-run" };
+    const pending = result(waiting);
+    for (const [i, invalid] of [
       result("not a receipt"),
       result({ ...compactionWriteResult, replaySafe: true }),
       result({ ...created, replaySafe: true }),
@@ -1960,8 +2006,15 @@ describe("qa mock openai server", () => {
       { ...rendered, is_error: true },
       { ...rendered, is_error: false, isError: true },
       { ...rendered, call_id: "unrelated" },
-    ]) {
-      const response = await respondOpenAi(server, [invalid], options);
+      { ...pending, is_error: false, isError: true },
+      result({ ...waiting, is_error: false, isError: true }),
+      result({ ...waiting, isError: false, is_error: true }),
+      result({ ...waiting, error: "write failed" }),
+    ].entries()) {
+      const probe = { ...options, client_metadata: { session_id: "invalid-write-" + i } };
+      const attempt = findToolCall(await respondOpenAi(server, compactionPrompt, probe), "exec");
+      const call_id = invalid.call_id === id ? callIdOf(attempt, "exec") : invalid.call_id;
+      const response = await respondOpenAi(server, [{ ...invalid, call_id }], probe);
       expectNoTool(response);
       expect(outputText(response)).toBe("");
     }
@@ -1969,18 +2022,6 @@ describe("qa mock openai server", () => {
     const other = await respondOpenAi(server, [rendered], otherSession);
     expectNoTool(other);
     expect(outputText(other)).not.toBe(marker);
-    const waiting = { status: "waiting", runId: "guest-run" };
-    const pending = result(waiting);
-    for (const failed of [
-      { ...pending, is_error: false, isError: true },
-      result({ ...waiting, is_error: false, isError: true }),
-      result({ ...waiting, isError: false, is_error: true }),
-      result({ ...waiting, error: "write failed" }),
-    ]) {
-      const response = await respondOpenAi(server, [failed], options);
-      expectNoTool(response);
-      expect(outputText(response)).toBe("");
-    }
     const wait = findToolCall(await respondOpenAi(server, [pending], options), "wait");
     expect(callArgs(wait)).toEqual({ runId: "guest-run" });
     const resumed = { ...rendered, call_id: callIdOf(wait, "wait") };
@@ -2067,17 +2108,20 @@ describe("qa mock openai server", () => {
         ),
       ],
     });
+    const probe = { ...options, client_metadata: { session_id: "failed-native-write" } };
+    const attempt = outputItem(await respondOpenAi(server, compactionPrompt, probe));
     const failed = await respondOpenAi(
       server,
       [
         {
           ...receipt(0),
+          call_id: callIdOf(attempt, "native-write"),
           is_error: true,
           isError: false,
           output: [textBlock("Script running with cell ID stale-cell\nLive output:\n")],
         },
       ],
-      options,
+      probe,
     );
     expectNoTool(failed);
     expect(outputText(failed)).toBe("");

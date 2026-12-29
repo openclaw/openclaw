@@ -510,10 +510,10 @@ async function buildResponsesPayload(
     return pendingWait;
   }
   if (options.completedCompactionWrite) {
-    scenarioState.task.compactionRetryActive = false;
+    scenarioState.task.compactionRetry = "idle";
     return buildAssistantEvents(QA_COMPACTION_RETRY_FINAL_MARKER);
   }
-  if (scenarioState.task.compactionRetryActive) {
+  if (scenarioState.task.compactionRetry === "active") {
     return hasCompletedToolOutput || scenarioState.task.write
       ? buildAssistantEvents("")
       : buildToolCallEventsWithArgs("write", QA_COMPACTION_RETRY_WRITE);
@@ -1869,7 +1869,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       task: {
         started: false,
         issued: new WeakSet(),
-        compactionRetryActive: false,
+        compactionRetry: "idle",
         yields: [],
         waits: [],
       },
@@ -1895,7 +1895,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     const toolOutputCallId = extractToolOutputCallId(input);
     const { echoedPlan, codeModeControlJson } = completion;
     const canonicalWrite =
-      !toolOutputStructuredError &&
+      completion.writeState === "completed" &&
       isCanonicalCompactionRetryWriteResult(completion, codeModeExecSurface);
     const rootCallId = completion.completedToolCallId;
     const matchesWrite = rootCallId !== undefined && prior.write?.plannedToolCallId === rootCallId;
@@ -1932,7 +1932,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         started: true,
         issued: new WeakSet(),
         promptDigest,
-        compactionRetryActive: compactionTask,
+        compactionRetry: compactionTask ? "active" : "idle",
         yields: [],
         waits: [],
       };
@@ -1963,13 +1963,11 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       } else if (
         (canonicalWrite && (compactionTask || activeTask.prompt === undefined)) ||
         (compactionTask &&
-          !toolOutputStructuredError &&
           isCompactionRetryWrite(completion) &&
-          codeModeControlJson?.status === "waiting" &&
-          !hasReceiptError(codeModeControlJson))
+          (completion.writeState === "failed" || codeModeControlJson?.status === "waiting"))
       ) {
         task.write = echoedPlan;
-        task.compactionRetryActive = !canonicalWrite;
+        task.compactionRetry = canonicalWrite ? "idle" : "active";
       }
     }
     const completedToolCallId = recovering
@@ -1977,6 +1975,16 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       : completion.completedToolCallId;
     const currentCompactionWrite =
       completedToolCallId !== undefined && completedToolCallId === task.write?.plannedToolCallId;
+    // A failed write ends every wait on that exec. Preserve the binding so
+    // a redelivered pending receipt cannot restart the run or claim success.
+    if (
+      currentCompactionWrite &&
+      task.compactionRetry === "active" &&
+      completion.writeState === "failed" &&
+      !completion.conflictingEcho
+    ) {
+      task.compactionRetry = "failed";
+    }
     const currentYield =
       completion.completedToolName === "sessions_yield" && completedToolCallId !== undefined
         ? task.yields.findLast((plan) => plan.plannedToolCallId === completedToolCallId)
@@ -2054,7 +2062,8 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         codeModeControlJson?.status === "waiting" &&
         task.started &&
         completedToolCallId === undefined;
-      if (!replacement && (completion.conflictingEcho || unownedWait)) {
+      const failedWrite = currentCompactionWrite && task.compactionRetry === "failed";
+      if (!replacement && (completion.conflictingEcho || unownedWait || failedWrite)) {
         events = buildAssistantEvents("");
       } else if (failedRead) {
         events = failedRead;
@@ -2107,8 +2116,8 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
           allowCodeModeWait:
             !toolOutputStructuredError &&
             (currentCompactionWrite
-              ? task.compactionRetryActive && isCompactionRetryWrite(completion)
-              : !task.compactionRetryActive && !isCompactionRetryWrite(completion)) &&
+              ? task.compactionRetry === "active" && isCompactionRetryWrite(completion)
+              : task.compactionRetry !== "active" && !isCompactionRetryWrite(completion)) &&
             (completion.completedToolName !== "sessions_yield" || Boolean(currentYield)),
         });
       }
@@ -2183,7 +2192,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
           task.yields.shift();
         }
         task.yields.push(plan);
-      } else if (plan.plannedToolName === "write" && task.compactionRetryActive) {
+      } else if (plan.plannedToolName === "write" && task.compactionRetry === "active") {
         task.write = plan;
       } else if (plan.plannedWireToolName === "exec") {
         task.exec = plan;

@@ -416,7 +416,7 @@ export type MockScenarioState = {
     started: boolean;
     promptDigest?: string;
     issued: WeakSet<MockToolPlan>;
-    compactionRetryActive: boolean;
+    compactionRetry: "idle" | "active" | "failed";
     write?: MockToolPlan;
     exec?: MockToolPlan;
     yields: MockToolPlan[];

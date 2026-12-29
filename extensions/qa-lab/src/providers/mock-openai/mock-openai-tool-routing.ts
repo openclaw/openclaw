@@ -33,6 +33,7 @@ import {
   extractLatestToolOutput,
   extractToolOutputCallId,
   extractToolOutputStructuredError,
+  readToolOutputState,
   findCurrentToolOutput,
   hasReceiptError,
   isCallInCurrentToolTurn,
@@ -630,11 +631,13 @@ export function readScenarioToolCompletion(
       ? extractLatestToolOutput(input)
       : "");
   const toolJson = parseToolOutputJson(scenarioToolOutput);
+  const writeState =
+    completedToolName === "write"
+      ? readToolOutputState(findCurrentToolOutput(input), rawToolOutput)
+      : undefined;
   const hasCompletedStructuredWrite =
-    completedToolName === "write" &&
+    writeState === "completed" &&
     (!hasCodeModeControlOutput || codeModeControlJson?.status === "completed") &&
-    extractToolOutputStructuredError(input) !== true &&
-    !hasReceiptError(codeModeControlJson) &&
     !hasReceiptError(toolJson) &&
     !hasToolErrorOutput(toolJson, "") &&
     typeof toolJson?.changed === "boolean";
@@ -703,6 +706,7 @@ export function readScenarioToolCompletion(
     completedToolArgs: linkedTarget?.args,
     scenarioToolOutput,
     toolJson,
+    writeState,
     hasCompletedStructuredWrite:
       hasCompletedStructuredWrite &&
       (currentTaskReceipt || (!plan && currentCall === true && !conflictingEcho)),
