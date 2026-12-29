@@ -15,7 +15,10 @@ import {
   resolveContextEngineBootstrapProjectionDecision,
 } from "./attempt-context.js";
 import { projectCodexModelHistory } from "./codex-model-history.js";
-import { buildCodexSelectedHistoryItems } from "./context-engine-history-items.js";
+import {
+  buildCodexSelectedHistoryItems,
+  shortenFinishedToolResults,
+} from "./context-engine-history-items.js";
 import {
   CodexContextAttachmentError,
   isCodexDurableCustomMessage,
@@ -219,7 +222,18 @@ export async function prepareCodexContextEngineHistory(params: {
         throw error;
       })) ??
       (await buildSwitchSeed(missed, false)) ??
-      (await buildSeed(missed, { attachments: false })))
+      (await buildSeed(missed, { attachments: false }).catch((error: unknown) => {
+        if (
+          error instanceof CodexContextAttachmentError &&
+          params.runtimeParams.authoredContextTokenCap === undefined
+        ) {
+          const shortened = shortenFinishedToolResults(missed);
+          if (shortened) {
+            return buildSeed(shortened, { attachments: false });
+          }
+        }
+        throw error;
+      })))
     : configured && selection?.prefixLength !== undefined && !projectionDecision.project
       ? await buildSeed(messages.slice(selection.prefixLength))
       : undefined;

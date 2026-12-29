@@ -2,8 +2,11 @@ import {
   type AgentMessage,
   type assembleHarnessContextEngine,
   estimateRenderedLlmBoundaryTokenPressure,
+  isTranscriptOnlyOpenClawAssistantMessage,
+  resolveAssistantMessagePhase,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { ImageContent } from "openclaw/plugin-sdk/llm";
+import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { projectCodexModelHistory } from "./codex-model-history.js";
 import {
   CodexContextAttachmentError,
@@ -94,6 +97,63 @@ function appendHistoryItems(items: JsonValue[], text: string, images?: ImageCont
       throw new Error("Unexpected Codex historical input type");
     }
   }
+}
+
+function isFinishedTurn(message: Extract<AgentMessage, { role: "assistant" }>) {
+  const phase = resolveAssistantMessagePhase(message);
+  return (
+    message.stopReason === "stop" &&
+    !message.errorMessage &&
+    message.provider !== "openclaw" &&
+    !isTranscriptOnlyOpenClawAssistantMessage(message) &&
+    (phase === undefined || phase === "final_answer") &&
+    Reflect.get(message, "endTurn") !== false &&
+    Reflect.get(message, "openclawStreamFallback") === undefined &&
+    Reflect.get(message, "openclawAsyncDelivery") === undefined &&
+    message.content.some((part) => part.type === "text" && part.text.trim().length > 0)
+  );
+}
+
+export function shortenFinishedToolResults(messages: AgentMessage[]): AgentMessage[] | undefined {
+  const pending = new Set<string>();
+  const candidates = new Map<number, AgentMessage>();
+  let replay: AgentMessage[] | undefined;
+  for (const [index, message] of messages.entries()) {
+    if (message.role === "toolResult") {
+      if (!pending.delete(message.toolCallId)) {
+        return undefined;
+      }
+      const full = message.content
+        .flatMap((part) => (part.type === "text" ? [part.text] : []))
+        .join("\n");
+      if (full.length > 8_000) {
+        const notice =
+          "[Text omitted to fit history. The full result is in the saved chat. Check for unfinished work before assuming there is none.]";
+        const text = `${sliceUtf16Safe(full, 0, 1_000)}\n${notice}\n${sliceUtf16Safe(full, -1_000)}`;
+        candidates.set(index, { ...message, content: [{ type: "text", text }] });
+      }
+    } else if (message.role === "assistant") {
+      for (const part of message.content) {
+        if (part.type === "toolCall") {
+          if (!part.id || pending.has(part.id)) {
+            return undefined;
+          }
+          pending.add(part.id);
+        }
+      }
+      if (candidates.size && !pending.size && isFinishedTurn(message)) {
+        replay ??= messages.slice();
+        for (const [position, shortened] of candidates) {
+          replay[position] = shortened;
+        }
+        candidates.clear();
+      }
+    } else if (message.role !== "custom") {
+      pending.clear();
+      candidates.clear();
+    }
+  }
+  return replay;
 }
 
 export async function buildCodexSelectedHistoryItems(params: {

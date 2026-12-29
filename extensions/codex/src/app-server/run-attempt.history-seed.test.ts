@@ -566,6 +566,111 @@ it("fails a resume whose missed turns fit in no form instead of dropping them", 
   );
 });
 
+it.each([
+  ["read", "finished"],
+  ["bash", "finished"],
+  ["bash", "unfinished"],
+  ["read", "commentary"],
+  ["read", "durable note"],
+] as const)(
+  "resumes after an oversized missed %s only when the turn finishes (%s)",
+  async (name, scenario) => {
+    const { params, transcript } = hostSeedParams();
+    const harness = selectedHarness();
+    await runTurn(params, harness, "codex-first");
+    const later = Date.now() + 60_000;
+    const other = (text: string, offset: number) => ({
+      ...assistantMessage(text, later + offset),
+      provider: params.provider,
+      model: params.modelId,
+    });
+    const result = `BEGIN_REPORT${"a".repeat(145_000)}END_REPORT`;
+    const pending = `BEGIN_PENDING${"p".repeat(9_000)}END_PENDING`;
+    const appendLookup = async (id: string, text: string, offset: number) => {
+      await transcript.appendMessageAsync(userMessage("OFF_THREAD_QUESTION_" + id, later + offset));
+      await transcript.appendMessageAsync({
+        ...other("", offset + 1),
+        content: [
+          {
+            type: "toolCall",
+            id,
+            name,
+            arguments: name === "read" ? { path: "report.txt" } : { command: "cat report.txt" },
+          },
+        ],
+        stopReason: "toolUse",
+      });
+      await transcript.appendMessageAsync(other("OFF_THREAD_PROGRESS", offset + 2));
+      if (scenario === "durable note") {
+        await transcript.appendCustomMessageEntryAsync(
+          "openclaw.system-note",
+          "DURABLE_NOTE",
+          false,
+          undefined,
+          later + offset + 2.5,
+        );
+      }
+      await transcript.appendMessageAsync({
+        role: "toolResult",
+        toolCallId: id,
+        toolName: name,
+        content: [{ type: "text", text }],
+        isError: false,
+        timestamp: later + offset + 3,
+      });
+    };
+    await appendLookup("lookup", result, 0);
+    const finished = scenario === "finished" || scenario === "durable note";
+    if (scenario === "commentary") {
+      await transcript.appendMessageAsync({
+        ...other("", 4),
+        content: [
+          {
+            type: "text",
+            text: "Checking the report.",
+            textSignature: JSON.stringify({ v: 1, id: "msg_progress", phase: "commentary" }),
+          },
+        ],
+      });
+    }
+    if (finished) {
+      await transcript.appendMessageAsync(other("OFF_THREAD_ANSWER", 4));
+      if (name === "bash") {
+        await appendLookup("pending", pending, 5);
+      }
+    }
+    params.contextTokenBudget = 32_000;
+    params.prompt = "What did you find?";
+    const offset = harness.requests.length;
+    const resume = runTurn(params, harness, "codex-resume");
+    if (!finished) {
+      await expect(resume).rejects.toThrow("exceed their rendered allowance");
+      expect(harness.requests.slice(offset).some(({ method }) => method === "turn/start")).toBe(
+        false,
+      );
+      return;
+    }
+    const requests = await resume;
+    expect(selectedHistoryRequests(requests)).toHaveLength(1);
+    const replay = historyText(
+      selectedItems(requests).flatMap((item) =>
+        isJsonObject(item) && Array.isArray(item.content) ? item.content : [],
+      ),
+    );
+    if (scenario === "durable note") {
+      expect(replay).toContain("DURABLE_NOTE");
+    }
+    if (name === "bash") {
+      expect(replay).toContain(pending);
+    }
+    expect(replay).toMatch(
+      /OFF_THREAD_QUESTION.*OFF_THREAD_PROGRESS.*tool result: lookup.*BEGIN_REPORT.*Text omitted.*saved chat.*unfinished work.*END_REPORT.*OFF_THREAD_ANSWER/su,
+    );
+    expect(replay).not.toContain(result);
+    expect(await fs.readFile(params.sessionFile, "utf8")).toContain(result);
+  },
+);
+
 it("delivers a missed tool result with its call to a reused host-seeded thread", async () => {
   const { params, transcript, previous } = hostSeedParams();
   const harness = selectedHarness();
