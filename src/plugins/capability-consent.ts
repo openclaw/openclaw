@@ -359,7 +359,12 @@ export function createManagedPluginArtifactConsentHandler(params: {
         const { hasWidening } = diffDeclaredSurfaceWidening(previousDeclared, declared);
         const priorAcceptanceCurrent =
           previousRecord !== undefined &&
-          resolveAcceptedSurfaceCurrent(previousRecord, previousDeclared) &&
+          (resolveAcceptedSurfaceCurrent(previousRecord, previousDeclared) ||
+            (manifest?.format === "bundle" &&
+              resolveAcceptedSurfaceCurrent(previousRecord, {
+                ...previousDeclared,
+                mcpServers: [],
+              }))) &&
           resolvePluginInstallRecordIntegrity(previousRecord) !== undefined;
         acceptanceCurrent = !hasWidening && priorAcceptanceCurrent;
       }
