@@ -3,6 +3,7 @@ import { listAgentWorkspaceDirs } from "../agents/workspace-dirs.js";
 import { prepareBundledDiscoveryMode } from "../plugins/bundled-discovery-state.js";
 import { getCompatibleProcessGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
 import { getGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
+import { isConfiguredPluginPathDiagnosticCode } from "../plugins/discovery-availability.js";
 import { adoptSharedPluginDiscovery } from "../plugins/discovery.js";
 import { hashStableJson } from "../plugins/installed-plugin-index-hash.js";
 import { loadInstalledPluginIndexInstallRecordsSync } from "../plugins/installed-plugin-index-record-reader.js";
@@ -33,20 +34,33 @@ import {
 } from "../plugins/plugin-metadata-snapshot.js";
 import { normalizePluginPolicyId } from "../plugins/plugin-policy-id.js";
 import { preparePluginRegistrySnapshotReader } from "../plugins/plugin-registry-snapshot.js";
-import { dedupeByKey } from "../shared/dedupe-by-key.js";
 import { withSynchronousArtifactPreservingStateSnapshot } from "../state/openclaw-state-db-readonly.js";
 import { cloneEnvWithPlatformSemantics } from "./config-env-vars.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
 import type { PluginInstallRecord } from "./types.plugins.js";
+
+function dedupeConfiguredPathDiagnostics(diagnostics: PluginManifestRegistry["diagnostics"]) {
+  const seen = new Set<string>();
+  return diagnostics.filter((diagnostic) => {
+    if (!isConfiguredPluginPathDiagnosticCode(diagnostic.code)) {
+      return true;
+    }
+    const key = stableStringify(diagnostic);
+    if (seen.has(key)) {
+      return false;
+    }
+    seen.add(key);
+    return true;
+  });
+}
 
 function mergeRegistries(registries: readonly PluginManifestRegistry[]): PluginManifestRegistry {
   const grouped = new Map<
     string,
     { plugin: PluginManifestRegistry["plugins"][number]; sources: Set<string> }
   >();
-  const diagnostics = dedupeByKey(
+  const diagnostics = dedupeConfiguredPathDiagnostics(
     registries.flatMap((registry) => registry.diagnostics),
-    stableStringify,
   );
   for (const registry of registries) {
     for (const plugin of registry.plugins) {
@@ -300,9 +314,8 @@ function resolveConfigWidePluginMetadataSnapshotImpl(
             ),
           ).values(),
         ],
-        diagnostics: dedupeByKey(
+        diagnostics: dedupeConfiguredPathDiagnostics(
           snapshots.flatMap((snapshot) => snapshot.discovery?.diagnostics ?? []),
-          stableStringify,
         ),
       }
     : undefined;
