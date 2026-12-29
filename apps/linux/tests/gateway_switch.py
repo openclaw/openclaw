@@ -305,7 +305,13 @@ class GatewaySwitchFixture(GatewayFixture):
 
         applications = Path(os.environ["XDG_DATA_HOME"]) / "applications"
         generated = applications / f"{binary.name}-handler.desktop"
-        expect_handler(generated.name)
+
+        def expect_current_handler():
+            expect_handler(generated.name)
+            if f'Exec="{binary}" %u' not in generated.read_text().splitlines():
+                raise RuntimeError("The link handler does not forward the URL to the current executable")
+
+        expect_current_handler()
         # A moved AppImage leaves its registration in the user cache. GIO
         # skips the missing executable and finds the installed launcher.
         installed = Path.home() / "installed"
@@ -318,7 +324,9 @@ class GatewaySwitchFixture(GatewayFixture):
             f"[Desktop Entry]\nType=Application\nName=OpenClaw\nExec={binary.name}\nMimeType={mime};\n"
         )
         self.chrome.command("update-desktop-database", launcher.parent)
-        generated.write_text(generated.read_text().replace(str(binary), str(Path.home() / "Old.AppImage")))
+        previous = Path.home() / "Previous OpenClaw.AppImage"
+        old_entry = generated.read_text().replace(str(binary), str(previous))
+        generated.write_text(old_entry)
         if self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
             raise RuntimeError("The desktop cache did not retain the old AppImage handler")
         expect_handler(launcher.name)
@@ -326,9 +334,7 @@ class GatewaySwitchFixture(GatewayFixture):
         app = restart("openclaw://dashboard")
         wait("Studio Gateway", "heading")
         wait("Selected: Studio Gateway")
-        expect_handler(generated.name)
-        if f'Exec="{binary}" %u' not in generated.read_text().splitlines():
-            raise RuntimeError("The repaired handler does not forward the URL to the current executable")
+        expect_current_handler()
         record("restart repairs a moved link handler alongside the packaged launcher")
         main = self.chrome.until(lambda: next(iter(self.windows(app)), None), "restored main window")
         self.capture("after-restart")
@@ -340,13 +346,10 @@ class GatewaySwitchFixture(GatewayFixture):
             raise RuntimeError("Restarting the app discarded the saved Gateway dashboard's origin storage")
         record("saved Gateway dashboard keeps its origin storage across restart")
 
-        handler = applications / "test-handler.desktop"
-        handler.write_text(
-            "[Desktop Entry]\nType=Application\nName=Test handler\nNoDisplay=true\n"
-            f'Exec="/usr/bin/true" %u\nMimeType={mime};\n'
-        )
-        self.chrome.command("xdg-mime", "default", handler.name, mime)
-        expect_handler(handler.name)
+        # An upgrade can also leave the previous AppImage executable.
+        previous.symlink_to(binary)
+        generated.write_text(old_entry)
+        expect_handler(generated.name)
         cli = Path.home() / ".openclaw/bin/openclaw"
         disabled_cli = cli.with_name("openclaw-disabled")
         primary_config = Path.home() / ".openclaw/openclaw.json"
@@ -365,6 +368,16 @@ class GatewaySwitchFixture(GatewayFixture):
         finally:
             primary_config.write_bytes(saved_config)
             disabled_cli.rename(cli)
+        expect_current_handler()
+        record("restart refreshes the handler when the previous copy is still available")
+
+        handler = applications / "test-handler.desktop"
+        handler.write_text(
+            "[Desktop Entry]\nType=Application\nName=Test handler\nNoDisplay=true\n"
+            f'Exec="/usr/bin/true" %u\nMimeType={mime};\n'
+        )
+        self.chrome.command("xdg-mime", "default", handler.name, mime)
+        expect_handler(handler.name)
         app = restart()
         wait("Studio Gateway", "heading")
         wait("Selected: Studio Gateway")

@@ -8,6 +8,7 @@ pub(crate) fn register_linux(
     scheme: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use gtk::gio::{prelude::AppInfoExt, AppInfo};
+    use tauri::Manager;
     use tauri_plugin_deep_link::DeepLinkExt;
 
     // Tauri sets the default unconditionally. Its is_registered() cannot
@@ -33,9 +34,20 @@ pub(crate) fn register_linux(
         let generated = format!("{}-handler.desktop", name.to_string_lossy());
         let repair = match current {
             None => default == generated,
+            Some(info) if default == generated && info.id().as_deref() == Some(default) => {
+                // A previous AppImage may still exist. Refresh only Tauri's
+                // two-argument command, keeping customized launchers intact.
+                let target = app.env().appimage.unwrap_or_else(|| exe.into_os_string());
+                let args = info
+                    .commandline()
+                    .and_then(|line| gtk::glib::shell_parse_argv(line).ok());
+                info.name().as_str() == app.package_info().name
+                    && matches!(args.as_deref(), Some([path, url])
+                        if url == "%u" && std::path::Path::new(path).is_absolute() && *path != target)
+            }
             Some(info) => {
-                // Leave working handlers alone. Only the bundled launcher's
-                // bare Exec drops the URL, including as a fallback after a move.
+                // The bundled launcher's bare Exec drops the URL, including
+                // when GIO falls back to it after an AppImage move.
                 let launcher = format!("{}.desktop", app.package_info().name);
                 (default == generated || default == launcher)
                     && info.id().as_deref() == Some(launcher.as_str())
