@@ -645,6 +645,8 @@ export function createOpenClawIdService(params: {
   };
 
   const stopRetiredWork = async (trust: NonNullable<StoredClaw["client_trust"]>) => {
+    const { clawId, generation } = trust.binding;
+    const lineage = trust.pendingReset?.lineage ?? { v: 2 as const, clawId, generation };
     const nodes = (trust.nodes ?? []).map((node) => node.peerKey);
     const cancelRemoteRuns = async () => {
       const effects = await getEffects();
