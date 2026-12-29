@@ -1517,17 +1517,19 @@ function trackSummary(
         .catch(() => {});
     },
     done,
-    end: () => {
+    end: (writer) => {
+      delete summary[writer];
+      if (summary.idle || summary.early) {
+        return;
+      }
       if (state.summaries.get(key) === summary) {
         state.summaries.delete(key);
       }
       resolve();
     },
     [Symbol.dispose]: () => {
+      summary.end("idle");
       idle?.resolve();
-      if (!summary.early) {
-        summary.end();
-      }
     },
   };
   state.summaries.set(key, summary);
@@ -1714,21 +1716,22 @@ export async function startEarlySummary(
   }
   const running = state.summaries.get(key);
   if (
-    (running && (!running.idle || running.early)) ||
+    running?.early ||
     [...state.summaries.values()].filter(({ early }) => early).length >= MAX_EARLY_SUMMARIES ||
     state.earlyPausedUntil.has(earlyPauseKey(session))
   ) {
     return undefined;
   }
   const source = { ...candidate, dueAtMs: 0 };
+  const idle = running?.idle;
   const summary = running ?? trackSummary(source, model, signal);
   summary.early = true;
   const work = AbortSignal.any([signal, summary.signal]);
   const ready = await runWithGatewayIndependentRootWorkAdmission(
     async () => {
       let latest: typeof session | undefined = session;
-      if (running?.idle) {
-        await racePromiseWithAbortSignal(running.idle, work);
+      if (idle) {
+        await racePromiseWithAbortSignal(idle, work);
         trackSummaryRequest(summary);
         summary.route = model;
         latest = state.earlyPausedUntil.has(earlyPauseKey(session))
@@ -1748,7 +1751,7 @@ export async function startEarlySummary(
       }
       return false;
     })
-    .finally(summary.end);
+    .finally(() => summary.end("early"));
   return ready && !isIdleSummaryDisabled(getRuntimeConfig()) ? compactionCount : undefined;
 }
 

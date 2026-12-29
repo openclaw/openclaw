@@ -1599,3 +1599,25 @@ it("recovers a rejected message with the idle summary that is being written", as
   expect(answers.at(-1)).toContain("Asked past the limit");
   expect(compactions(key)).toBe(1);
 }, 180_000);
+
+it("still stops an idle summary on a reset after a compaction stopped waiting for it", async () => {
+  const key = "agent:main:idle-joined-then-stopped";
+  const { idle } = await inFlightIdleSummary(key);
+  const summary = promptCacheKeepWarmState.summaries.get(`main\0${key}`);
+  const stopped = new AbortController();
+  const joined = startEarlySummary(
+    { ...promptCacheKeepWarmState.candidates.get(`main\0${key}`)! },
+    stopped.signal,
+    summary!.route,
+  );
+  await until(() => expect(summary?.early).toBe(true));
+  stopped.abort();
+  await joined;
+  expect(promptCacheKeepWarmState.summaries.get(`main\0${key}`)).toBe(summary);
+  expect(summary?.early).toBeUndefined();
+  let ended = false;
+  void idle.finally(() => (ended = true));
+  await chat.client.request("sessions.reset", { key });
+  await until(() => expect(ended).toBe(true));
+  expect(promptCacheKeepWarmState.summaries.size).toBe(0);
+}, 180_000);
