@@ -478,7 +478,10 @@ let runWindows =
   !runNodeFastOnly &&
   isCanonicalRepository;
 const runSkillsPython =
-  scopeEnabled(process.env.OPENCLAW_CI_RUN_SKILLS_PYTHON) && !docsOnly && !releaseFastLane;
+  parseCiEnvFlag(process.env.OPENCLAW_CI_HAS_SKILLS_PYTHON_TESTS) &&
+  scopeEnabled(process.env.OPENCLAW_CI_RUN_SKILLS_PYTHON) &&
+  !docsOnly &&
+  !releaseFastLane;
 const runControlUiI18n =
   scopeEnabled(process.env.OPENCLAW_CI_RUN_CONTROL_UI_I18N) && !docsOnly && !releaseFastLane;
 let runUiTests =
@@ -1718,15 +1721,19 @@ const nodeTestShards = targetNodeTestShards
       cpu_budget: capacity?.cpuBudget ?? shard.cpuBudget,
       predicted_seconds: shard.predictedTestSeconds ?? shard.predictedSeconds,
       targets: shard.targets,
-      requires_go: shardRequiresTests(shard, ["test/scripts/docs-i18n.test.ts"], (plan) => {
-        if (
-          plan.configs?.length &&
-          plan.configs.every((config) => knownToolingConfigs.has(config))
-        ) {
-          return plan.configs.includes(goToolingConfig);
-        }
-        return (plan.shard_name ?? plan.shardName).startsWith("core-tooling");
-      }),
+      requires_go: shardRequiresTests(
+        shard,
+        ["test/scripts/docs-i18n.test.ts", "test/scripts/install-smoke-candidate-payload.test.ts"],
+        (plan) => {
+          if (
+            plan.configs?.length &&
+            plan.configs.every((config) => knownToolingConfigs.has(config))
+          ) {
+            return plan.configs.includes(goToolingConfig);
+          }
+          return (plan.shard_name ?? plan.shardName).startsWith("core-tooling");
+        },
+      ),
       requires_ripgrep: shardRequiresTests(
         shard,
         [
@@ -2228,9 +2235,9 @@ const manifest = {
   ),
   run_native_i18n: runNativeI18n,
   run_skills_python_job: runSkillsPython,
-  skills_python_targets_json: resolveSkillsPythonTargets(changedPaths, {
-    full: !ordinaryPullRequest || frozenTarget,
-  }),
+  skills_python_targets_json: runSkillsPython
+    ? resolveSkillsPythonTargets(changedPaths, { full: !ordinaryPullRequest || frozenTarget })
+    : [],
   run_checks_windows: runWindows,
   checks_windows_matrix: createMatrix(windowsShards),
   run_macos_node: runMacosNode,

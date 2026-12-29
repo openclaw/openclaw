@@ -18,7 +18,7 @@ export function findMarkdownCodeRegions(
   },
 ): MarkdownCodeRegion[] {
   if (
-    !/[`~\t]| {4}/u.test(text) &&
+    !/[`\t]|~~~| {4}/u.test(text) &&
     !(options?.includeLinkResourceRegions === true && /[[<]/u.test(text))
   ) {
     return [];

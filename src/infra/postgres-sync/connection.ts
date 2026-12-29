@@ -4,6 +4,7 @@ import { receiveMessageOnPort, threadId } from "node:worker_threads";
 import { assertEngineStoreExecutionAllowed } from "../database-engine/admission-scope.js";
 import { observeDatabaseOperation } from "../database-engine/observation.js";
 import {
+  POSTGRES_BUSY_SERVER_GRACE_MS,
   POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS,
   POSTGRES_STATEMENT_TIMEOUT_MS,
 } from "../database-engine/policy.js";
@@ -18,6 +19,7 @@ import {
   finishSqliteDatabaseWrite,
 } from "../sqlite-database-admission.js";
 import { withSqlitePostCommitPublications } from "../sqlite-post-commit.js";
+import { currentSqliteOperationTiming } from "../sqlite-reader-lifecycle.js";
 import { SqliteWorkerError } from "../sqlite-worker-contract.js";
 import { recordWorkerMessage } from "../worker-message-metrics.js";
 import {
@@ -42,12 +44,23 @@ import {
   type PostgresResult,
   type PostgresBridge,
 } from "./protocol.js";
-import { runPostgresTransactionSync } from "./transaction.js";
+import { isCommittingPostgresReadSnapshot, runPostgresTransactionSync } from "./transaction.js";
+
+const MAX_TRACED_STATEMENTS_PER_REQUEST = 1024;
+
+function tracePostgresOperation() {
+  const postgres = currentSqliteOperationTiming()?.transactions.postgres;
+  if (postgres) {
+    postgres.used = true;
+  }
+  return postgres;
+}
 
 export class PostgresSyncConnection implements PostgresSqlConnection {
   isOpen = true;
   isTransaction = false;
   mutationRevision = 0;
+  traceStore?: string;
   readonly advisoryLockKey: bigint;
   private bridge?: PostgresBridge;
   private idleCheckout?: "reconnect" | "validate";
@@ -84,6 +97,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
   }
 
   private connect(): PostgresBridge {
+    tracePostgresOperation();
     const idle = this.reuseKey ? takeIdlePostgresBridge(this.reuseKey) : undefined;
     const bridge =
       idle?.bridge ??
@@ -135,14 +149,17 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
   }
 
   private loseConnection(): Error {
-    if (!this.failure && this.outcomeUnknown) {
+    const unconfirmedReadClose = this.outcomeUnknown && isCommittingPostgresReadSnapshot(this);
+    if (!this.failure && this.outcomeUnknown && !unconfirmedReadClose) {
       this.pendingWrite = true;
       beginSqliteDatabaseWrite(sqlPublicationAnchor(this), true);
     }
     this.finishWrite();
-    this.failure ??= this.outcomeUnknown
-      ? new SqliteWorkerError("PostgreSQL connection lost; outcome unknown", "outcome-unknown")
-      : new Error("PostgreSQL connection lost; transaction rolled back");
+    this.failure ??= unconfirmedReadClose
+      ? new Error("PostgreSQL connection lost; read-only transaction close unconfirmed")
+      : this.outcomeUnknown
+        ? new SqliteWorkerError("PostgreSQL connection lost; outcome unknown", "outcome-unknown")
+        : new Error("PostgreSQL connection lost; transaction rolled back");
     const bridge = this.bridge;
     if (bridge?.nextStep && !this.failure.message.includes(bridge.nextStep)) {
       this.failure.message += ` Run ${bridge.nextStep}.`;
@@ -189,6 +206,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     if (this.mainThread && request.operation !== "close" && request.operation !== "release") {
       assertEngineStoreExecutionAllowed();
     }
+    const postgres = request.operation === "connect" ? undefined : tracePostgresOperation();
     this.assertOpen();
     const bridge = this.bridge ?? this.connect();
     this.outcomeUnknown = outcomeUnknown;
@@ -211,6 +229,14 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
         (retainedIdle && Date.now() - this.lastResponseAt >= POSTGRES_IDLE_VALIDATION_MS));
     bridge.inTransaction = undefined;
     this.idleCheckout = undefined;
+    if (postgres && request.operation === "query") {
+      request.trace = {
+        ...postgres.trace,
+        store: this.traceStore,
+        remaining: MAX_TRACED_STATEMENTS_PER_REQUEST - postgres.batch.statements.length,
+      };
+    }
+    Atomics.store(bridge.control, 1, 0);
     bridge.port.postMessage(
       {
         ...request,
@@ -218,6 +244,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
         ...(validateIfIdle ? { validateIfIdle } : {}),
         id,
         deadlineMs,
+        ...(this.mainThread ? {} : { busyServerGraceMs: POSTGRES_BUSY_SERVER_GRACE_MS }),
       },
       [],
     );
@@ -230,7 +257,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
       if (Atomics.load(bridge.service, 1)) {
         throw this.loseConnection();
       }
-      const remaining = deadline - performance.now();
+      const remaining = deadline + Atomics.load(bridge.control, 1) - performance.now();
       if (remaining <= 0) {
         Atomics.store(bridge.service, 1, 1);
         Atomics.notify(bridge.service, 1);
@@ -245,6 +272,10 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     if (!reply || reply.id !== id) {
       throw this.loseConnection();
     }
+    if (postgres && reply.batch) {
+      postgres.batch.statements.push(...reply.batch.statements);
+      postgres.batch.dropped += reply.batch.dropped;
+    }
     if ("error" in reply) {
       if (request.operation === "connect") {
         throw decodePostgresError(reply.error);
@@ -254,6 +285,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
       }
       if (request.operation === "query" && /^\s*COMMIT\b/i.test(request.sql)) {
         this.isTransaction = false;
+        this.readOnlyTransaction = false;
         this.finishWrite();
       }
       throw decodePostgresError(reply.error);

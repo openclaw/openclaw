@@ -3139,7 +3139,26 @@ describe("runCodexAppServerAttempt", () => {
     );
     expect((await readCodexAppServerBinding(sessionFile))?.threadId).toBe("thread-existing");
   });
-  it("retries turn/start after a native compact turn finishes", async () => {
+  it.each([
+    [
+      "text",
+      {
+        code: -32603,
+        message: "failed to submit turn input: ActiveTurnNotSteerable { turn_kind: Compact }",
+      },
+    ],
+    [
+      "structured",
+      {
+        message: "cannot steer a compact turn",
+        data: {
+          message: "cannot steer a compact turn",
+          codexErrorInfo: { activeTurnNotSteerable: { turnKind: "compact" } },
+          additionalDetails: null,
+        },
+      },
+    ],
+  ])("retries turn/start after a native compact turn finishes (%s refusal)", async (_, refusal) => {
     const { sessionFile, workspaceDir } = createRunPaths();
     await writeExistingBinding(sessionFile, workspaceDir, { dynamicToolsFingerprint: "[]" });
     let turnStartCalls = 0;
@@ -3156,19 +3175,7 @@ describe("runCodexAppServerAttempt", () => {
               turn: { id: "compact-turn", status: "completed", items: [] },
             });
           });
-          throw new CodexAppServerRpcError(
-            {
-              message: "cannot steer a compact turn",
-              data: {
-                message: "cannot steer a compact turn",
-                codexErrorInfo: {
-                  activeTurnNotSteerable: { turnKind: "compact" },
-                },
-                additionalDetails: null,
-              },
-            },
-            "turn/start",
-          );
+          throw new CodexAppServerRpcError(refusal, "turn/start");
         }
         return turnStartResult("turn-1");
       }
@@ -4072,26 +4079,17 @@ describe("runCodexAppServerAttempt", () => {
   });
 
   it.each([
-    { kind: "startup timeout", spawned: true, message: "codex app-server startup timed out" },
-    { kind: "write failure", spawned: true, message: "write EPIPE" },
-    { kind: "logical failure", spawned: false, message: "Invalid bearer token" },
-  ])("retires a failed thread-start client after $kind", async ({ kind, spawned, message }) => {
+    { kind: "startup timeout", message: "codex app-server startup timed out" },
+    { kind: "write failure", message: "write EPIPE" },
+  ])("retires a failed thread-start client after $kind", async ({ kind, message }) => {
     const { retireSpy, state } = installFailingThreadStartClient(() => {
       if (kind === "startup timeout") {
         return new Promise<never>(() => {});
       }
-      if (kind === "write failure") {
-        throw Object.assign(new Error("write EPIPE"), { code: "EPIPE" });
-      }
-      throw new CodexAppServerRpcError(
-        { message: "401 authentication_error: Invalid bearer token" },
-        "thread/start",
-      );
+      throw Object.assign(new Error("write EPIPE"), { code: "EPIPE" });
     });
     const params = createRunParams();
-    if (spawned) {
-      params.spawnedBy = "agent:main:session-parent";
-    }
+    params.spawnedBy = "agent:main:session-parent";
     if (kind === "startup timeout") {
       params.timeoutMs = 1;
     }

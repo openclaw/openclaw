@@ -189,7 +189,17 @@ export const agentsHandlers: GatewayRequestHandlers = {
         application.attach({}),
       );
       if (result.status === "error") {
-        respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, result.message));
+        respond(
+          false,
+          undefined,
+          errorShape(
+            ErrorCodes.INVALID_REQUEST,
+            result.message,
+            result.reason === "invalid-workspace"
+              ? { details: { mutationAccepted: false } }
+              : undefined,
+          ),
+        );
         return;
       }
       diagnostics?.mark("reviveDatabases");

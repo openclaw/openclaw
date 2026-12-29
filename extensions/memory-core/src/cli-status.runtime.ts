@@ -77,7 +77,14 @@ function formatMemoryIndexIdentityWarning(
   return {
     reason: `${diagnostic.reason} (owner: ${diagnostic.owner}, code: ${diagnostic.code})`,
     fix: `Run: ${formatMemoryIndexRebuildGuidance(status, agentId)}`,
-    paused: diagnostic.owner === "configuration" ? "paused until memory is rebuilt" : "paused",
+    paused:
+      diagnostic.status === "mismatched" &&
+      diagnostic.owner === "configuration" &&
+      diagnostic.scopeOnly === true
+        ? "the Gateway searches notes already indexed in the current folders while it rebuilds"
+        : diagnostic.owner === "configuration"
+          ? "paused until memory is rebuilt"
+          : "paused",
   };
 }
 async function runSelectedMemoryProviderStatus(

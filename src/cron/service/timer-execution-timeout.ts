@@ -26,6 +26,7 @@ export type CronExecutionSettlement = Pick<
 >;
 
 export type TimedCronRunOutcome = CronJobExecutionResult & {
+  ifEnabledRun?: boolean;
   remainingTimeoutMs?: number;
   jobId: string;
   job: CronJob;
@@ -43,6 +44,7 @@ export type TimedCronRunOutcome = CronJobExecutionResult & {
     preserveCadence: boolean;
     onExitWatcherCompletion?: boolean;
     scheduleOwnershipAtMs: number;
+    releasedRetryAtMs?: number;
     runId?: string;
     terminalTracker?: { emitted: boolean };
   };

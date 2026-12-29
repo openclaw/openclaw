@@ -69,7 +69,10 @@ export function createAttemptCarryover() {
 }
 
 export type EmbeddedRunAttemptWithReceiptEvidence = EmbeddedRunAttemptResult & {
+  toolVoiceMediaUrls?: readonly string[];
+  toolCreatedMediaUrls?: readonly string[];
   answerSegments?: EmbeddedAttemptSubscription["answerSegments"];
+  lastAssistantMessageStartIndex?: number;
   keptAnswer?: CompletedAssistantAnswer;
   successfulNestedToolNames?: string[];
   ultrafastFallback?: UltrafastFallback;
@@ -154,6 +157,7 @@ export function completeEmbeddedAttemptResult(
     terminal: input.state.terminal,
     requestBoundaryCompacted: prompt.requestBoundaryCompacted,
     engineCompactionRequested: prompt.engineCompactionRequested,
+    boundarySummaryFailure: prompt.boundarySummaryFailure,
     sessionIdUsed: prompt.sessionIdUsed,
     sessionFileUsed: prompt.sessionFileUsed,
     diagnosticTrace: input.diagnostics.diagnosticTrace,
@@ -358,6 +362,7 @@ export function completeEmbeddedAttemptResult(
     bootstrapPromptWarningSignaturesSeen: bootstrapPromptWarning.warningSignaturesSeen,
     bootstrapPromptWarningSignature: bootstrapPromptWarning.signature,
     answerSegments: subscription.answerSegments,
+    lastAssistantMessageStartIndex: subscription.getLastAssistantMessageStartIndex(),
     latestMcpAppChannelView: subscription.getLatestMcpAppChannelView(),
     latestMcpConnectAction: subscription.getLatestMcpConnectAction(),
     lastAssistantTextMessageIndex: subscription.getLastAssistantTextMessageIndex(),

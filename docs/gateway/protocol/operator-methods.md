@@ -37,7 +37,7 @@ Methods a client calls on behalf of a person: commands, tools, skills, models, e
 | `sessionKey`  | Uses the skills pinned to that session. Without it, the list previews the caller's enabled personal and shared Library defaults.                                                                |
 | `projectId`   | Without `sessionKey` only. Previews a registered project's `skills/` and `.agents/skills/` if the client can create a session there for this agent. Otherwise the agent's own list is returned. |
 | `scope`       | Which surface `name` targets. `text` returns the text command without the leading `/`. `native` and the default `both` return native names when available.                                      |
-| `provider`    | Affects native names and native plugin commands only.                                                                                                                                           |
+| `provider`    | Native names and native plugin commands. For `text`, the channel whose plugin commands hide shadowed bundle commands; defaults to `webchat`.                                                    |
 | `includeArgs` | `false` omits argument metadata.                                                                                                                                                                |
 
 Each command can include `textAliases` (exact slash aliases such as `/model` and `/m`) and
@@ -53,6 +53,7 @@ as Memory; use `pluginId` to see which plugin provides it.
 settings. `source` is `core`, `plugin`, `channel`, or `mcp`.
 
 - It is a preview, not proof of access. A run can offer different tools. See [Codex pre-turn verification](/plugins/codex-harness/commands#verify-tool-access-before-a-codex-turn).
+- For an agent's main session that has no messages yet, callers who can start it see the tools its first message would get. Any other session must already exist.
 - Recent changes may not appear immediately.
 - It does not connect to MCP servers. If their tools are not loaded yet, the response includes a notice: `mcp-not-yet-connected`, `mcp-not-yet-listed`, or `mcp-stale-catalog`.
 - GitHub tools can appear before credentials are checked. Seeing them does not grant publish or merge rights.

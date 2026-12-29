@@ -44,7 +44,15 @@ valid only while its source is. Never relabel source-bound input as ordinary inp
 - If you batch input, keep each item's own assertion. Drop revoked items without
   cancelling the others.
 - Call `options.onQueueSettled()` once, after the input commits, is canceled, or is
-  finally rejected. `onQueueAccepted(true)` only reports admission.
+  finally rejected. `onQueueAccepted(true)` only reports admission. The callback
+  accepts optional `(error, closeReason)` arguments; the built-in runner supplies
+  its settlement error and steering-close reason. Existing no-argument callbacks
+  and backend calls remain supported. Missing arguments do not establish whether
+  an input was read or withdrawn. Observing settlement does not request a wait
+  for transcript commit.
+- If the provider confirms reading later than it receives the input, call
+  `options.onInputSubmitted()` once it has the input. A waiting sender then knows it was
+  sent, and the next queued input can follow.
 - If your runtime cannot check the assertion at the point of dispatch, do not
   implement V2.
 
@@ -188,10 +196,11 @@ intentional silent replies such as `NO_REPLY` are not classified.
 
 ## Live output-token usage
 
-Call `params.hostCapabilities.reportOutputTokens?.(outputTokens)` once per
-completed model response. Pass that response's output tokens, not a
-thread-lifetime or cumulative attempt total. Deduplicate native response
-notifications before calling it.
+Call `params.hostCapabilities.reportOutputTokens?.(outputTokens, totalTokens)` once per
+completed model response. Pass that response's output tokens and, when known, its
+total tokens including input and cached tokens, not a thread-lifetime or cumulative
+attempt total. Automation token budgets use the total to stop a run before its next
+step. Deduplicate native response notifications before calling it.
 
 OpenClaw adds the response to the run total, including across retries, and publishes the
 `usage` event. Do not emit a second one. Invalid or nonpositive counts are ignored. The

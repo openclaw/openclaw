@@ -1,5 +1,7 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
+import type { AgentRunTerminalReplySnapshot } from "../../agent-run-terminal-reply.types.js";
+import type { ProcessSession } from "../../bash-process-registry.js";
 import {
   matchesSubagentChildSessionOwner,
   resolveSubagentChildAgentId,
@@ -13,6 +15,7 @@ import {
   resetRequesterSettleWakeRetry,
 } from "./subagent-delivery-state.js";
 import { SUBAGENT_ENDED_REASON_KILLED } from "./subagent-lifecycle-events.js";
+import { capFrozenResultText, FROZEN_RESULT_TEXT_MAX_BYTES } from "./subagent-registry-helpers.js";
 import { mutateSubagentRuns, SubagentRegistryWriteError } from "./subagent-registry-persistence.js";
 import type { SubagentCompletionRequest, SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
@@ -192,8 +195,42 @@ export async function claimSubagentYieldInRuns(params: {
   return claim;
 }
 
+export function getHeldSubagentReply(entry: SubagentRunRecord): string | undefined {
+  return entry.execution.outcome === undefined &&
+    (entry.execution.status === "running" || isSubagentPausedByYield(entry)) &&
+    !entry.completion?.terminalReply
+    ? entry.completion?.resultText?.trim() || undefined
+    : undefined;
+}
+
+const HELD_REPLY_MIN_BYTES = 1024;
+export const plainReplyPauses = new WeakMap<object, ProcessSession[]>();
+
+export function readHeldReplyText(
+  reply: AgentRunTerminalReplySnapshot | undefined,
+  finalAnswer: string | undefined,
+): string | undefined {
+  return reply?.disposition === "visible" ? (finalAnswer ?? reply.text) : undefined;
+}
+
+export function joinHeldSubagentReply(held: string | undefined, reply: string | undefined) {
+  const answer = reply?.trim();
+  if (!held || !answer || answer === held) {
+    return capFrozenResultText(held || answer || "");
+  }
+  const joined = `${held}\n\n${answer}`;
+  if (Buffer.byteLength(joined, "utf8") <= FROZEN_RESULT_TEXT_MAX_BYTES) {
+    return joined;
+  }
+  const reserved = Math.min(HELD_REPLY_MIN_BYTES, Buffer.byteLength(held, "utf8")) + 2;
+  const latest = capFrozenResultText(answer, FROZEN_RESULT_TEXT_MAX_BYTES - reserved);
+  const room = FROZEN_RESULT_TEXT_MAX_BYTES - Buffer.byteLength(`\n\n${latest}`, "utf8");
+  return `${capFrozenResultText(held, room)}\n\n${latest}`;
+}
+
 export function markSubagentRunPausedAfterYield(params: {
   entry: SubagentRunRecord;
+  heldReply?: string;
   startedAt?: number;
   endedAt?: number;
 }): boolean {
@@ -209,6 +246,10 @@ export function markSubagentRunPausedAfterYield(params: {
   ) {
     return false;
   }
+  const previousReply = getHeldSubagentReply(entry);
+  const heldReply = isSubagentPausedByYield(entry)
+    ? previousReply
+    : joinHeldSubagentReply(previousReply, params.heldReply) || undefined;
   let mutated = false;
   if (typeof params.startedAt === "number" && entry.execution.startedAt !== params.startedAt) {
     entry.execution = { ...entry.execution, startedAt: params.startedAt };
@@ -250,9 +291,9 @@ export function markSubagentRunPausedAfterYield(params: {
     mutated = true;
   }
   const completion = ensureCompletionState(entry);
-  if (completion.resultText !== undefined) {
-    completion.resultText = undefined;
-    completion.capturedAt = undefined;
+  if (completion.resultText !== heldReply) {
+    completion.resultText = heldReply;
+    completion.capturedAt = heldReply === undefined ? undefined : endedAt;
     completion.terminalReply = undefined;
     mutated = true;
   }

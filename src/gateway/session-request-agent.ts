@@ -153,11 +153,10 @@ export function resolveRequestedSessionAgentInput(
     : ok(agent?.value);
 }
 
-export function resolveRequestedSessionAgentId(
+export function selectRequestedSessionAgentId(
   cfg: OpenClawConfig,
   key: string | undefined,
   explicitAgentId?: string,
-  admission: RequestedSessionAgentAdmission = "write",
 ): RequestedSessionAgentIdResolution {
   const input = resolveRequestedSessionAgentInput(key, explicitAgentId);
   if (!input.ok) {
@@ -184,7 +183,7 @@ export function resolveRequestedSessionAgentId(
       );
     }
     if (!keyIsGlobalMainAlias || !normalizedRequestedAgentId) {
-      return admitRequestedAgent(keyAgentId, admission);
+      return { ok: true, agentId: keyAgentId };
     }
     ownerKey = "global";
   }
@@ -204,17 +203,27 @@ export function resolveRequestedSessionAgentId(
         `agent "${explicitAgentId}" does not match session key agent "${persistedStoreOwner.agentId}"`,
       );
     }
-    return admitRequestedAgent(normalizedRequestedAgentId, admission);
+    return { ok: true, agentId: normalizedRequestedAgentId };
   }
   const inferredAgentId = tryResolveSessionCompatibilityOwnerAgentId(cfg, key);
   if (inferredAgentId) {
-    return admitRequestedAgent(inferredAgentId, admission);
+    return { ok: true, agentId: inferredAgentId };
   }
   const selectionError = new AgentSelectionRequiredError(configuredAgentIds, {
     surface: `session key "${key}"`,
     hint: "Pass agentId or use an agent-prefixed session key.",
   });
   return invalidSessionRequest(selectionError.message);
+}
+
+export function resolveRequestedSessionAgentId(
+  cfg: OpenClawConfig,
+  key: string | undefined,
+  explicitAgentId?: string,
+  admission: RequestedSessionAgentAdmission = "write",
+): RequestedSessionAgentIdResolution {
+  const selected = selectRequestedSessionAgentId(cfg, key, explicitAgentId);
+  return selected.ok ? admitRequestedAgent(selected.agentId, admission) : selected;
 }
 
 export function resolveSessionCreateAgentId(

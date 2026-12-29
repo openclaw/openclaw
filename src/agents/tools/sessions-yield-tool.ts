@@ -122,7 +122,17 @@ const SessionsYieldToolSchema = Type.Object({
   ),
 });
 
+const OrchestratorYieldSchema = Type.Object({
+  message: SessionsYieldToolSchema.properties.message,
+  acknowledgment: Type.Optional(
+    Type.String({
+      description: "Optional brief waiting status shown to the user as your message.",
+    }),
+  ),
+});
+
 export function createSessionsYieldTool(opts?: {
+  orchestrator?: boolean;
   sessionId?: string;
   claimYield?: (
     intent?: SessionsYieldIntent,
@@ -136,8 +146,12 @@ export function createSessionsYieldTool(opts?: {
     catalogMode: "direct-only",
     async: false,
     description:
-      'End this turn only to await registered child completions or wake-armed background commands (their exit resumes this session). If nothing can resume you, reply to the user now; this tool will keep your turn open. Return completed work normally. Does not message other sessions. Omit waitFor when yielding for your own children. Set waitFor:"message" only for an active subagent task waiting for its requester, not a new human conversation in a kept child session. For background tools, follow their continuation instructions. Automation turns end here; the scheduler delivers child output under the job delivery policy. Collector runs require explicit collection instead.',
-    parameters: SessionsYieldToolSchema,
+      "End this turn only to await registered child completions or wake-armed background commands (their exit resumes this session). If nothing can resume you, reply to the user now; this tool will keep your turn open. Return completed work normally. Does not message other sessions." +
+      (opts?.orchestrator
+        ? ""
+        : ' Omit waitFor when yielding for your own children. Set waitFor:"message" only for an active subagent task waiting for its requester, not a new human conversation in a kept child session.') +
+      " For background tools, follow their continuation instructions. Automation turns end here; the scheduler delivers child output under the job delivery policy. Collector runs require explicit collection instead.",
+    parameters: opts?.orchestrator ? OrchestratorYieldSchema : SessionsYieldToolSchema,
     execute: async (_toolCallId, args) => {
       const params = args as Record<string, unknown>;
       const message = readToolStringParam(params, "message") || "Turn yielded.";
