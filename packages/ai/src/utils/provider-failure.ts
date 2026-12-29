@@ -3,7 +3,11 @@ import { safeParseJson, safeParseJsonRecord } from "@openclaw/normalization-core
 import { asOptionalRecord, readStringField } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { providerAttemptList } from "../internal/retry-after.js";
+import {
+  createProviderAttemptSelector,
+  lastProviderAttempt,
+  providerAttemptList,
+} from "../internal/retry-after.js";
 import type { ProviderErrorProjection } from "./provider-error.js";
 
 export const PROVIDER_TRUNCATION_SUFFIX = "... [truncated]";
@@ -80,13 +84,13 @@ function cleanDiagnostic(
     return prose;
   };
   try {
-    const histories = timing ? new Set<unknown>() : undefined;
+    const selector = timing ? createProviderAttemptSelector() : undefined;
     const cleaned = JSON.stringify(envelope, function (this: unknown, key, field: unknown) {
-      if (histories && asOptionalRecord(field)) {
-        histories.add(providerAttemptList(field, key));
+      if (selector && asOptionalRecord(field)) {
+        selector.select(field, key);
       }
-      if (histories && key === "attempts" && Array.isArray(field)) {
-        if (!histories.has(field)) {
+      if (selector && key === "attempts" && Array.isArray(field)) {
+        if (!selector.histories.has(field)) {
           changed = true;
           return undefined;
         }
@@ -333,8 +337,6 @@ export type ProxyDiagnostic = {
   type?: string;
 };
 
-// An empty list leaves an independent HTTP error's own status and fields
-// intact. A populated or unreadable list can hide another selected failure.
 function independentAttemptList(envelope: unknown) {
   const attempts = providerAttemptList(envelope);
   return Array.isArray(attempts) && attempts.length === 0 ? undefined : attempts;
@@ -515,7 +517,7 @@ export function apiErrorInfo(
         : source === "independent" && depth === 0
           ? independentAttemptList(payload)
           : providerAttemptList(payload);
-    const finalAttempt = Array.isArray(attempts) ? asOptionalRecord(attempts.at(-1)) : undefined;
+    const finalAttempt = asOptionalRecord(lastProviderAttempt(attempts));
     if (!finalAttempt || depth === maxDepth) {
       // Display can use a wrapper. A retry cannot borrow its offer when
       // a depth or redaction limit hid the list or its last attempt.

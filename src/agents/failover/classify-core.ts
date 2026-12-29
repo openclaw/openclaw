@@ -385,8 +385,6 @@ function classifySelectedProxyFailure(
   ) {
     return toReasonClassification("format");
   }
-  // Filtering an unrelated diagnostic must not let a wrapper's generic
-  // headline displace the selected attempt's independent outage.
   if (isServerFailure(currentReason) && !echoedValue) {
     return null;
   }

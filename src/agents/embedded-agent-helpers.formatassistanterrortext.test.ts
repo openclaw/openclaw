@@ -1554,6 +1554,12 @@ describe("formatAssistantErrorText", () => {
       details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: `${seconds}s` }],
     });
     for (const [attempts, detail, expected] of [
+      [[{ attempts: [wait(75)], ...wait(6) }], {}, 6000],
+      [[{ attempts: [wait(75)] }], {}, 2000],
+      [[{ error: { attempts: [wait(75)] }, ...wait(6) }], {}, 6000],
+      [[{ attempts: [wait(85)], details: { error: { attempts: [wait(95), wait(6)] } } }], {}, 6000],
+      [[{ attempts: [wait(85)], ...wait(6), detail: wait(12) }], {}, 12000],
+      [[{ attempts: [wait(85)], ...wait(6) }], wait(75), 75000],
       [[], {}, 2000],
       [[{}], {}, 2000],
       [[wait(95), {}], {}, 2000],
@@ -1582,6 +1588,14 @@ describe("formatAssistantErrorText", () => {
         }
       }
     }
+    const body = JSON.stringify({
+      attempts: [{ attempts: [wait(75)], ...wait(6) }],
+      details: Array.from({ length: 65 }, () => ({})),
+      detail: { attempts: [wait(95), wait(85)] },
+    });
+    expect(
+      projectProviderError({ status: 429, message: "Too many requests", body }).retryAfterMs,
+    ).toBe(85000);
   });
 
   it("honors independent provider waits beside a proxy attempt list before clipping", () => {

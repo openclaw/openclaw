@@ -315,18 +315,39 @@ function googleStatusRetryDelaySeconds(status: unknown): number | undefined {
   return floor;
 }
 
-export function providerAttemptList(envelope: unknown, key?: string): unknown {
-  // The error object shares its parent's history. Visiting it for sibling
-  // diagnostics must not select a second, deeper list of attempts.
-  if (key === "error") {
-    return undefined;
-  }
+export function providerAttemptList(envelope: unknown): unknown {
   return (
     ownDataValue(ownDataValue(envelope, "error"), "attempts") ?? ownDataValue(envelope, "attempts")
   );
 }
 
+export function lastProviderAttempt(attempts: unknown): unknown {
+  return Array.isArray(attempts) && attempts.length
+    ? ownDataValue(attempts, String(attempts.length - 1))
+    : undefined;
+}
+
+export function createProviderAttemptSelector() {
+  const histories = new Set<unknown>();
+  const selected = new Set<unknown>();
+  function select(envelope: unknown, key?: string) {
+    if (key === "error" || selected.has(envelope)) {
+      return undefined;
+    }
+    const attempts = providerAttemptList(envelope);
+    if (!Array.isArray(attempts)) {
+      return undefined;
+    }
+    histories.add(attempts);
+    const last = lastProviderAttempt(attempts);
+    selected.add(last);
+    return last;
+  }
+  return { histories, select };
+}
+
 export function nestedRetryInfoSeconds(snapshot: unknown): number | undefined {
+  const { select } = createProviderAttemptSelector();
   const seen = new Set<object>();
   let floor: number | undefined;
   function visit(value: unknown, parentKey?: string) {
@@ -343,9 +364,10 @@ export function nestedRetryInfoSeconds(snapshot: unknown): number | undefined {
       return;
     }
     floor = maxDefined(floor, retryInfoSeconds(value));
-    const attempts = providerAttemptList(value, parentKey);
-    if (Array.isArray(attempts) && attempts.length) {
-      visit(ownDataValue(attempts, String(attempts.length - 1)));
+    const attempt = select(value, parentKey);
+    if (attempt) {
+      visit(ownDataValue(attempt, "details"));
+      visit(attempt);
     }
     for (const child of ["error", "body", "errorBody", "detail", "details"]) {
       visit(ownDataValue(value, child), child);
