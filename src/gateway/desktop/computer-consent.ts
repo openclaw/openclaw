@@ -43,19 +43,29 @@ if ($id -ne [guid]::Empty -and $sid) {
   return value && /^[a-f0-9]{64}$/u.test(value) ? value : null;
 }
 
-async function localKey(configPath: string, create: boolean) {
+export type PassiveComputerProfile = {
+  target?: string;
+  signal?: AbortSignal;
+  observe: (binding: string) => void;
+};
+
+async function localKey(configPath: string, create: boolean, passive?: PassiveComputerProfile) {
   const identity = create
     ? await loadOrCreateDeviceIdentityAsync()
     : await loadDeviceIdentityIfPresentAsync();
   if (!identity) {
     return null;
   }
-  const profile = await resolveIdentityPathViaExistingAncestor(configPath);
+  const profile = passive?.target ?? (await resolveIdentityPathViaExistingAncestor(configPath));
   return "desktop.computer." + sha256Hex(JSON.stringify([identity.deviceId, profile]));
 }
 
-export async function captureComputerConsent(selection: string, configPath = resolveConfigPath()) {
-  const key = await localKey(configPath, false);
+export async function captureComputerConsent(
+  selection: string,
+  configPath = resolveConfigPath(),
+  passive?: PassiveComputerProfile,
+) {
+  const key = await localKey(configPath, false, passive);
   if (!key) {
     return undefined;
   }
@@ -64,6 +74,7 @@ export async function captureComputerConsent(selection: string, configPath = res
     throw new Error("Could not verify this computer and account. Retry the desktop check.");
   }
   const expected = sha256Hex(binding + selection);
+  passive?.observe(key + expected);
   const context = captureOpenClawStateReadWorkerContext();
   const options = { path: context.admission.databasePath, env: context.environment };
   return async (signal?: AbortSignal) => {
@@ -81,9 +92,24 @@ export async function hasComputerConsent(selection: string, configPath = resolve
   return current ? current() : false;
 }
 
-export async function hasStoredComputerConsent(configPath: string) {
-  const key = await localKey(configPath, false);
-  return key !== null && typeof (await readConfigMachineStateAsync<unknown>(key)) === "string";
+export async function hasStoredComputerConsent(
+  configPath: string,
+  passive?: PassiveComputerProfile,
+) {
+  const key = await localKey(configPath, false, passive);
+  if (!key) {
+    return false;
+  }
+  if (!passive) {
+    return typeof (await readConfigMachineStateAsync<unknown>(key)) === "string";
+  }
+  passive.observe(key);
+  const result = await executeExistingOpenClawStateRead(
+    {},
+    { type: "machineState.read", input: { key } },
+    { live: true, signal: passive.signal },
+  );
+  return result?.row !== undefined && typeof JSON.parse(result.row.value_json) === "string";
 }
 
 export async function saveComputerConsent<T>(

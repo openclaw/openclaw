@@ -66,6 +66,7 @@ export function createConfigFileStability(onChange: () => void, onError: (error:
       });
   };
   return {
+    isSettled: () => !stopped && !failure && files.size === 0,
     whenSettled(): Promise<void> {
       if (stopped || failure || (!timer && !checking && files.size === 0)) {
         return Promise.resolve();

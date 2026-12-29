@@ -59,6 +59,8 @@ export function createConfigSource(opts: {
     get observation() {
       return observation;
     },
+    getProfile: () =>
+      !stopped && observation.revision === acceptedRevision ? files.getProfile() : undefined,
     start: files.start,
     whenSettled: files.whenSettled,
     observe,

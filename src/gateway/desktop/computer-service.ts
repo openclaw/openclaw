@@ -24,7 +24,10 @@ import type {
 import { createDeferredCore } from "../../shared/deferred.js";
 import { monotonicDeadlineAfter, remainingMonotonicMs } from "../../shared/monotonic-time.js";
 import { parseNodeWorkerComputerInput } from "../../worker/node-computer-protocol.js";
-import type { AcceptedGatewaySource } from "../config-reload-status.types.js";
+import type {
+  AcceptedGatewaySource,
+  GatewayConfigReloader,
+} from "../config-reload-status.types.js";
 import { computerRunOwner } from "./computer-owner.js";
 import { computerInvokeTimeoutMs } from "./computer-process-timeout.js";
 import { startComputerHostProcess, type ComputerHostProcess } from "./computer-process.js";
@@ -82,10 +85,16 @@ type HostRuntime = {
 export function createGatewayComputerService(options: {
   getConfig(): OpenClawConfig;
   getAcceptedSource?(): AcceptedGatewaySource | null | undefined;
+  getProfile?: GatewayConfigReloader["getProfile"];
   getPluginRegistry(): PluginRegistry;
   hostDesktopService?: HostDesktopService;
 }) {
   const desktopTests = createDesktopTestFacts();
+  const pendingStatus = new Set<{
+    source: AcceptedGatewaySource | undefined;
+    path: string;
+    newer?: string;
+  }>();
   let current: HostRuntime | undefined;
   const admissions = new Map<string, Promise<void>>();
   const reload = Symbol("provider reload");
@@ -496,39 +505,71 @@ export function createGatewayComputerService(options: {
           !paused &&
           !stopped,
         );
-        const desktop = await readDesktopSetupStatus(
-          source?.config ?? config,
-          config,
-          path,
-          desktopTests,
-          ready,
-          signal,
-          command !== undefined,
-        );
-        signal?.throwIfAborted();
-        if (
-          config !== options.getConfig() ||
-          command !== configuredProvider()?.command ||
-          path !== resolveConfigPath() ||
-          source !== options.getAcceptedSource?.()
-        ) {
-          throw new Error("Gateway desktop settings changed. Refresh status.");
+        const profile = source && options.getProfile?.();
+        const pending: { source: typeof source; path: string; newer?: string } = { source, path };
+        pendingStatus.add(pending);
+        let binding: string | undefined;
+        try {
+          const desktop = await readDesktopSetupStatus(
+            source?.config ?? config,
+            config,
+            path,
+            desktopTests,
+            ready,
+            signal,
+            command !== undefined,
+            options.getProfile
+              ? {
+                  target: profile?.target,
+                  signal,
+                  observe: (value) => {
+                    binding = value;
+                  },
+                }
+              : undefined,
+          );
+          signal?.throwIfAborted();
+          const observation = JSON.stringify([
+            binding,
+            desktop.approval,
+            desktop.actions.includes("off"),
+          ]);
+          if (
+            config !== options.getConfig() ||
+            command !== configuredProvider()?.command ||
+            path !== resolveConfigPath() ||
+            source !== options.getAcceptedSource?.() ||
+            (profile && profile !== options.getProfile?.()) ||
+            (pending.newer !== undefined && pending.newer !== observation)
+          ) {
+            throw new Error("Gateway desktop settings changed. Refresh status.");
+          }
+          for (const earlier of pendingStatus) {
+            if (earlier === pending) {
+              break;
+            }
+            if (earlier.source === source && earlier.path === path) {
+              earlier.newer = observation;
+            }
+          }
+          if (
+            runtime !== current ||
+            runtime?.closed ||
+            paused ||
+            stopped ||
+            runtime?.process?.isCurrent() === false
+          ) {
+            desktop.availability = "unknown";
+          }
+          return {
+            configured:
+              command !== undefined || (source?.config ?? config).desktop?.computer !== undefined,
+            available: desktop.availability === "available",
+            desktop,
+          };
+        } finally {
+          pendingStatus.delete(pending);
         }
-        if (
-          runtime !== current ||
-          runtime?.closed ||
-          paused ||
-          stopped ||
-          runtime?.process?.isCurrent() === false
-        ) {
-          desktop.availability = "unknown";
-        }
-        return {
-          configured:
-            command !== undefined || (source?.config ?? config).desktop?.computer !== undefined,
-          available: desktop.availability === "available",
-          desktop,
-        };
       }
       const result: GatewayComputerStatus = { configured: false, available: false };
       try {

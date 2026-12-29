@@ -153,6 +153,10 @@ export async function prepareGatewayKernelState(params: {
   ).createGatewayComputerService({
     getConfig: getRuntimeConfig,
     getAcceptedSource: () => runtimeStateRef.current?.configReloader.getAcceptedSource?.(),
+    getProfile: () => {
+      const reloader = runtimeStateRef.current?.configReloader;
+      return reloader?.isConfigReloadSettled() ? reloader.getProfile?.() : undefined;
+    },
     getPluginRegistry: () => pluginRuntime.registry,
     hostDesktopService,
   });

@@ -435,6 +435,74 @@ describe("Gateway computer service", () => {
     expect(startHost).not.toHaveBeenCalled();
   });
 
+  it("reuses only the admitted profile while reading the device and cleanup row live", async () => {
+    const { resolveConfigPath } = await import("../../config/paths.js");
+    const identity = await import("../../infra/device-identity-async.js");
+    const paths = await import("../../infra/path-existence.js");
+    const state = await import("../../state/openclaw-state-db-readonly.js");
+    const path = resolveConfigPath();
+    const source = { path, hash: null, config: { desktop: { computer: "off" } } };
+    let profile: { target: string } | undefined;
+    const service = createGatewayComputerService({
+      getConfig: () => source.config,
+      getAcceptedSource: () => source,
+      getProfile: () => profile,
+      getPluginRegistry: () => f.registry,
+    });
+    using device = vi.spyOn(identity, "loadDeviceIdentityIfPresentAsync").mockResolvedValue({
+      deviceId: "fixture",
+      publicKeyPem: "",
+      privateKeyPem: "",
+    });
+    using resolve = vi
+      .spyOn(paths, "resolveIdentityPathViaExistingAncestor")
+      .mockResolvedValue("first");
+    using read = vi.spyOn(state, "executeExistingOpenClawStateRead").mockResolvedValue(undefined);
+    try {
+      for (const target of [undefined, "first", "second", "first"]) {
+        profile = target ? { target } : undefined;
+        await service.status({ probe: false, includeDesktop: true });
+      }
+      expect(resolve).toHaveBeenCalledExactlyOnceWith(path);
+      expect(device).toHaveBeenCalledTimes(4);
+      expect(read).toHaveBeenCalledTimes(4);
+      const commands = read.mock.calls.map(([, command, options]) => {
+        expect(options?.live).toBe(true);
+        return command;
+      });
+      expect(commands[1]).toEqual(commands[0]);
+      expect(commands[2]).not.toEqual(commands[0]);
+      expect(commands[3]).toEqual(commands[0]);
+    } finally {
+      await service.close();
+    }
+  });
+
+  it("rejects only conflicting late cleanup results for overlapping passive reads", async () => {
+    f.config.desktop = { computer: "off" };
+    using stored = vi.spyOn(consent, "hasStoredComputerConsent").mockResolvedValue(false);
+    const passive = () => f.service.status({ probe: false, includeDesktop: true });
+    for (const previous of [false, true]) {
+      const entered = createDeferredCore();
+      const held = createDeferredCore<boolean>();
+      stored.mockImplementationOnce(() => {
+        entered.resolve();
+        return held.promise;
+      });
+      const earlier = passive();
+      await entered.promise;
+      const fresh = await passive();
+      expect(fresh.desktop?.actions).not.toContain("off");
+      held.resolve(previous);
+      if (previous) {
+        await expect(earlier).rejects.toThrow("settings changed");
+      } else {
+        expect(await earlier).toEqual(fresh);
+      }
+    }
+    expect(stored).toHaveBeenCalledTimes(4);
+  });
+
   it("offers only local revocation with an external endpoint and reports uncertain cleanup", async () => {
     selectInteractive();
     using stored = vi.spyOn(consent, "hasStoredComputerConsent").mockResolvedValue(false);

@@ -8,6 +8,7 @@ import { resolveConfigPath, resolveIsConfigReadOnly } from "../../config/paths.j
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { pluginEnablementBlockReason } from "../../plugins/config-state.js";
+import type { PassiveComputerProfile } from "./computer-consent.js";
 import { hasManagedComputerOverride, resolveGatewayComputerTarget } from "./computer-target.js";
 
 function targetKey(config: OpenClawConfig, path: string) {
@@ -45,6 +46,7 @@ export async function readDesktopSetupStatus(
   ready: boolean,
   signal?: AbortSignal,
   hasProvider = false,
+  passive?: PassiveComputerProfile,
 ): Promise<GatewayDesktopStatus> {
   const computer = config.desktop?.computer;
   const selection = computer === "off" ? "off" : computer ? "on" : "unset";
@@ -82,7 +84,10 @@ export async function readDesktopSetupStatus(
     signal?.throwIfAborted();
     if (computer && computer !== "off" && process.platform !== "win32") {
       const current = await racePromiseWithAbortSignal(
-        () => consent.captureComputerConsent(computer, path),
+        () =>
+          passive
+            ? consent.captureComputerConsent(computer, path, passive)
+            : consent.captureComputerConsent(computer, path),
         signal,
       );
       if (current) {
@@ -95,7 +100,10 @@ export async function readDesktopSetupStatus(
     } else if (selection !== "on" && (selection !== "off" || writable)) {
       if (writable && !canTurnOff) {
         canTurnOff = await racePromiseWithAbortSignal(
-          () => consent.hasStoredComputerConsent(path),
+          () =>
+            passive
+              ? consent.hasStoredComputerConsent(path, passive)
+              : consent.hasStoredComputerConsent(path),
           signal,
         );
       }

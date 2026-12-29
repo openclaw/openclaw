@@ -172,15 +172,23 @@ describe("config file observation", () => {
     });
     expect(events).toHaveBeenCalledTimes(1);
     const reconcile = vi.spyOn(h.sources[0]!.subscription, "reconcile");
+    const original = h.adapter.getProfile();
+    expect(original?.target).toBe(h.p("openclaw.json"));
+    expect(h.adapter.getProfile()).toBe(original);
     await h.write("replacement.json");
     await fs.rename(h.p("replacement.json"), h.p("openclaw.json"));
     events.mock.calls[0]![1]("openclaw.json", "rename");
     await reconcile.mock.results.at(-1)!.value;
+    expect(h.adapter.getProfile()).toBeUndefined();
     await h.settle();
     expect(h.onChange).toHaveBeenCalledOnce();
+    await h.adapter.acceptPaths([h.p("accepted.json")]);
+    expect(h.adapter.getProfile()).toEqual(original);
+    expect(h.adapter.getProfile()).not.toBe(original);
     const close = events.mock.results[0]!.value.close;
     await h.adapter.stop();
     expect(close).toHaveBeenCalledOnce();
+    expect(h.adapter.getProfile()).toBeUndefined();
   });
 
   it("ignores inaccessible unused roots, then admits them when selected", async () => {

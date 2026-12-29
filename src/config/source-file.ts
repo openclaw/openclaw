@@ -48,6 +48,8 @@ export function createConfigFileAdapter(opts: {
     sources: Map<string, Source>;
     work: Promise<void>;
     ready: boolean;
+    profile?: { readonly target: string };
+    revision: number;
     replacement: boolean;
     stability: ReturnType<typeof createConfigFileStability>;
     close(): Promise<void>;
@@ -235,6 +237,8 @@ export function createConfigFileAdapter(opts: {
               if (!source.ready && hint.reason === "reconcile" && !hint.changes?.length) {
                 return;
               }
+              next.profile = undefined;
+              next.revision++;
               const indirect = source.scopes.filter(
                 (scope) => !source.entries.has(nodePath.normalize(scope.path)),
               );
@@ -311,6 +315,7 @@ export function createConfigFileAdapter(opts: {
       work: Promise.resolve(),
       ready: false,
       replacement,
+      revision: 0,
       stability: stability(),
       close() {
         if (!closing) {
@@ -404,6 +409,10 @@ export function createConfigFileAdapter(opts: {
     ) {
       return;
     }
+    if (watcher) {
+      watcher.profile = undefined;
+      watcher.revision++;
+    }
     watchedPaths = nextPaths;
     primaryTarget = nextPrimary;
     roots = undefined;
@@ -417,13 +426,28 @@ export function createConfigFileAdapter(opts: {
       if (!started && !stopped) {
         started = true;
         await createWatcher(false);
+        if (watcher?.ready && !watcher.replacement && watcher.revision === 0 && primaryTarget) {
+          watcher.profile = { target: primaryTarget };
+        }
       }
     },
     whenSettled: () => watcher?.stability.whenSettled() ?? Promise.resolve(),
     observePaths: (paths: readonly string[]) => reconcilePaths([...acceptedPaths, ...paths]),
-    acceptPaths: (paths: readonly string[]) => {
+    getProfile: () =>
+      watcher?.ready &&
+      status === "active" &&
+      watcher.mode !== "poll" &&
+      watcher.stability.isSettled()
+        ? watcher.profile
+        : undefined,
+    acceptPaths: async (paths: readonly string[]) => {
       acceptedPaths = [...paths];
-      return reconcilePaths(acceptedPaths);
+      const current = watcher;
+      const revision = current?.revision;
+      await reconcilePaths(acceptedPaths);
+      if (current?.ready && isCurrent(current) && current.revision === revision && primaryTarget) {
+        current.profile ??= { target: primaryTarget };
+      }
     },
     async stop() {
       stopped = true;

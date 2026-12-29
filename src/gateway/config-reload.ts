@@ -1420,6 +1420,10 @@ export function startGatewayConfigReloader(
   return {
     ready,
     isReady: () => readyCompleted,
+    getProfile: () =>
+      readyCompleted && !stopped && settings.mode !== "off" && !activeReloads.size
+        ? source.getProfile()
+        : undefined,
     getAcceptedSource: () => {
       const candidate = pendingInProcessConfig ?? activeConfigCandidate ?? retryCandidate;
       if (

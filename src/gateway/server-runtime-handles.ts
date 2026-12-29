@@ -22,6 +22,7 @@ export type GatewayConfigReloaderHandle = {
   hotReloadStatus?: () => GatewayHotReloadStatus | undefined;
   getDeferredChannelReloads?: () => readonly GatewayDeferredChannelReload[];
   getAcceptedSource?: GatewayConfigReloader["getAcceptedSource"];
+  getProfile?: GatewayConfigReloader["getProfile"];
   getCommittedRuntimeConfig?: () => import("../config/types.openclaw.js").OpenClawConfig;
   applyPluginLifecycleChange: import("../plugins/lifecycle.js").PluginLifecycleRuntimeApply;
   isConfigReloadSettled: () => boolean;

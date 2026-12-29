@@ -22,6 +22,7 @@ export type AcceptedGatewaySource = {
 
 export type GatewayConfigReloader = {
   getAcceptedSource: () => AcceptedGatewaySource | null;
+  getProfile: () => { readonly target: string } | undefined;
   ready: Promise<void>;
   isReady: () => boolean;
   stop: () => Promise<void>;

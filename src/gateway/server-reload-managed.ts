@@ -428,6 +428,7 @@ export function startManagedGatewayConfigReloader(
   return {
     ready: configReloader.ready,
     getAcceptedSource: configReloader.getAcceptedSource,
+    getProfile: configReloader.getProfile,
     getCommittedRuntimeConfig: () => committedRuntimeConfig,
     stop: async () => {
       lifecycle.abort(new GatewayConfigReloadSupersededError());
