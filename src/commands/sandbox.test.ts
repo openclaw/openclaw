@@ -239,7 +239,11 @@ describe("sandboxRecreateCommand", () => {
     },
   );
 
-  it("reports terminal Ctrl-D as missing confirmation", async () => {
+  it.each([
+    { label: "Ctrl-D", keys: "\u0004", missing: true },
+    { label: "Ctrl-D followed by y", keys: "\u0004y", missing: true },
+    { label: "Ctrl-C", keys: "\u0003", missing: false },
+  ])("handles terminal $label before removing a runtime", async ({ keys, missing }) => {
     const { confirm } = await vi.importActual<typeof import("@clack/prompts")>("@clack/prompts");
     clackConfirm.mockImplementation(confirm);
     mocks.listSandboxContainers.mockResolvedValue([createContainer()]);
@@ -249,10 +253,15 @@ describe("sandboxRecreateCommand", () => {
     output.mockImplementation(() => true);
     const attempt = recreate({ all: true });
     await vi.waitFor(() => expect(terminal.listenerCount("keypress")).toBeGreaterThan(0));
-    terminal.write("\u0004");
+    terminal.write(keys);
     await attempt;
-    expectOutput("error", "needs a confirmation answer", "--force");
-    expect(process.exitCode).toBe(1);
+    if (missing) {
+      expectOutput("error", "needs a confirmation answer", "--force");
+      expect(process.exitCode).toBe(1);
+    } else {
+      expectOutput("log", "Cancelled.");
+      expect(process.exitCode).toBeUndefined();
+    }
     expect(mocks.removeSandboxContainer).not.toHaveBeenCalled();
   });
 

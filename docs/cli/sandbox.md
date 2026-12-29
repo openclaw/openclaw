@@ -45,8 +45,8 @@ Stop the Gateway first. Pass exactly one of `--all`, `--session`, or `--agent`.
 | `--force`         | Skip the confirmation.                                    |
 
 Without `--force`, recreate asks for confirmation. Scripts can pipe an answer (`y` or `n`) or use
-`--force` after checking the selected runtimes. A missing or unrecognized answer exits with an error
-and keeps the runtimes.
+`--force` after checking the selected runtimes. Ctrl-C cancels removal. A missing or unrecognized
+answer exits with an error and keeps the runtimes.
 
 <Warning>
 For `ssh` and OpenShell `remote`, this deletes the remote workspace. Changes that exist only there are lost. The

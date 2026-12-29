@@ -75,7 +75,7 @@ async function confirmRecreate(): Promise<boolean | symbol | undefined> {
   };
   const onKeypress = (text: string | undefined, key: Key | undefined) => {
     if (text === "\u0004" || (key?.ctrl === true && key.name === "d")) {
-      inputClosed();
+      eof.abort();
     }
   };
   input.once("end", inputClosed);
