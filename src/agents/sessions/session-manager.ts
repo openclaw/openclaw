@@ -3,7 +3,10 @@ import { buildSessionContext as buildCoreSessionContext } from "../../../package
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.js";
 import { prepareTranscriptRewriteSync } from "../../config/sessions/session-accessor.sqlite-branch-rewrite.js";
-import type { SessionTranscriptContextVersion } from "../../config/sessions/session-accessor.sqlite-contract.js";
+import type {
+  SessionTranscriptBoundedActiveContext,
+  SessionTranscriptContextVersion,
+} from "../../config/sessions/session-accessor.sqlite-contract.js";
 import {
   readSessionTranscriptContextMessages,
   readSessionTranscriptModelContext,
@@ -130,6 +133,27 @@ export function findInheritedBranchEnd(
     branch.slice(end + 1).some((e) => e.type === "compaction" || e.type === "reset")
     ? -1
     : end;
+}
+
+function loadedModelWindow(
+  branch: readonly SessionEntry[],
+  context: SessionTranscriptBoundedActiveContext,
+): boolean {
+  const loaded = context.events.length - (findSessionTranscriptHeader(context.events) ? 1 : 0);
+  if (branch.length !== loaded) {
+    return false;
+  }
+  const boundary = branch.findLast(
+    (entry) => entry.type === "compaction" || entry.type === "reset",
+  );
+  if (boundary?.type !== "compaction") {
+    const skipped = context.skippedPromptCheckpoints?.length ?? 0;
+    return boundary
+      ? context.completeActivePath === true && loaded + skipped === context.totalEvents
+      : !context.truncated;
+  }
+  const kept = context.firstKeptRanges.get(boundary.id);
+  return !context.omittedAfterBoundary && kept !== undefined && !kept.truncated;
 }
 
 export class SessionManager extends SessionManagerBranching {
@@ -595,14 +619,16 @@ export class SessionManager extends SessionManagerBranching {
       (cwd, captured, context, limits) => {
         const manager = new SessionManager(cwd, captured, context.events, { ...context, limits });
         const branch = manager[sessionManagerReadTranscriptBranch]();
-        const reader = context.completeActivePath && getOwnedSessionTranscriptReader(captured);
+        const reader =
+          !resolveSessionTranscriptReadFence(captured) &&
+          loadedModelWindow(branch, context) &&
+          getOwnedSessionTranscriptReader(captured);
         const writeToken =
           reader &&
           readScopedWriteToken(reader.database.path, [
             sqliteSessionIdWriteScope(captured.sessionId),
           ]);
-        const skipped = context.skippedPromptCheckpoints?.length ?? 0;
-        if (writeToken && !manager.migrated && branch.length + skipped === context.totalEvents) {
+        if (writeToken && !manager.migrated) {
           const projectedBranch = projectSessionModelContextEntries(
             branch,
             manager.pendingWritableTranscriptEntries,

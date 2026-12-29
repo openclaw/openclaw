@@ -415,6 +415,85 @@ it("reads history once and keeps its messages while each turn saves a new system
     });
   }));
 
+it.each([
+  ["old messages past the limit", 0],
+  ["a kept reply before the summary", 0],
+  ["a hidden first kept entry", 0],
+  ["kept messages past the limit", 1],
+  ["a waiting background result", 0],
+  ["a placed background result", 0],
+  ["more messages than the limit since the summary", 1],
+  ["a hidden message without a summary", 0],
+] as const)("loads a chat once with %s", (kind, expectedReads) =>
+  withTranscriptState("load-once", async ({ scope: target }) => {
+    const { source } = await seedUser(target);
+    const summarized = kind !== "a hidden message without a summary";
+    const oldIds: (string | undefined)[] = [];
+    for (let index = 0; index < (summarized ? 30 : 3); index++) {
+      oldIds.push(await source.appendMessageAsync(userMessage(`old ${index}`, index + 2)));
+    }
+    const hidden = (text: string, pending = false) =>
+      Object.assign(assistantText(text), {
+        provider: "openclaw",
+        model: "automation-result",
+        excludeFromContext: true,
+        ...(pending ? { openclawModelPlacement: "pending" as const } : {}),
+      });
+    let keptId = await source.appendMessageAsync(assistantText("last old answer"));
+    assert(keptId);
+    let resultId: string | undefined;
+    if (kind === "a hidden first kept entry") {
+      keptId = await source.appendMessageAsync(hidden("hidden kept entry"));
+      await source.appendMessageAsync(assistantText("kept after the hidden entry"));
+    } else if (kind === "kept messages past the limit") {
+      keptId = oldIds[5];
+    } else if (kind === "a kept reply before the summary") {
+      await source.appendMessageAsync(userMessage("kept question", 40));
+    } else if (kind.endsWith("background result")) {
+      resultId = await source.appendMessageAsync(hidden("background result", true));
+      keptId = await source.appendMessageAsync(assistantText("answer after the result"));
+    } else if (!summarized) {
+      await source.appendMessageAsync(hidden("hidden message"));
+    }
+    if (summarized) {
+      assert(keptId);
+      await source.appendCompactionAsync("Earlier work summarized", keptId, 100);
+    }
+    if (kind === "a placed background result") {
+      await source.appendCustomEntryAsync("openclaw.background-result-placement", {
+        afterEntryId: source.getLeafId(),
+        resultEntryIds: [resultId],
+      });
+    }
+    const since = kind === "more messages than the limit since the summary" ? 25 : 3;
+    for (let index = 0; index < since; index++) {
+      await source.appendMessageAsync(userMessage(`new ${index}`, index + 50));
+    }
+    await withActor(target, async () => {
+      const manager = await openCohort(target);
+      const read = vi.spyOn(contextWorker, "readSessionTranscriptModelContextInWorker");
+      const { messages } = await withRestoredMocks([read], async () => {
+        const context = await manager[sessionManagerReadInitialContext]();
+        expect(read).toHaveBeenCalledTimes(expectedReads);
+        return context;
+      });
+      expect(messages).toEqual(await readMessages(target, { limits: contextLimits }));
+      expect(JSON.stringify(messages)).toContain("new 2");
+      if (kind === "a hidden first kept entry") {
+        expect(JSON.stringify(messages)).toContain("kept after the hidden entry");
+      }
+      expect(JSON.stringify(messages).includes("background result")).toBe(
+        kind === "a placed background result",
+      );
+      if (kind === "a waiting background result") {
+        expect(manager[sessionManagerReadTranscriptBranch]().map((entry) => entry.id)).toContain(
+          resultId,
+        );
+      }
+    });
+  }),
+);
+
 it("reloads a durable sibling transcript under the parent writer without borrowing its actor", () =>
   withOpenClawTestState({ label: "sibling-transcript-reload" }, async (state) => {
     const parent = sessionScope(state.statePath("transcript.sqlite"), "parent");
