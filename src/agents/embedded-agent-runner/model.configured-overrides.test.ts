@@ -38,6 +38,62 @@ function resolveRoute(baseUrl: string) {
 }
 
 describe("configured model proxy routing", () => {
+  it("keeps ChatGPT catalog capabilities unless the configured row overrides them", () => {
+    const id = "gpt-6.2-astra";
+    const route = {
+      api: "openai-chatgpt-responses",
+      baseUrl: "https://chatgpt.com/backend-api/codex",
+    } as const;
+    const model = {
+      ...catalogModel,
+      provider: "openai",
+      id,
+      name: id,
+      reasoning: true,
+      contextWindow: 32000,
+    };
+    const compat = {
+      cachesInstructions: false,
+      codeMode: "preferred",
+      supportsTemperature: false,
+    } as const;
+    const resolve = (baseUrl: string, override?: { cachesInstructions: boolean }) =>
+      applyConfiguredProviderOverrides({
+        provider: "openai",
+        modelId: id,
+        discoveredModel: { ...model, ...route, baseUrl, maxTokensSource: "configured", compat },
+        providerConfig: {
+          ...route,
+          baseUrl,
+          models: [
+            {
+              id,
+              name: id,
+              reasoning: true,
+              input: ["text"],
+              cost: model.cost,
+              maxTokens: 512,
+              compat: override,
+            },
+          ],
+        },
+        manifestAlias: { provider: "openai" },
+        preferDiscoveredModelMetadata: true,
+        getStaticCatalogModel: () => ({
+          ...model,
+          api: "openai-responses",
+          baseUrl: "https://api.openai.com/v1",
+        }),
+        runtimeHooks: createProviderRuntimeTestMock({ handledDynamicProviders: [] }),
+      });
+    expect(resolve(route.baseUrl)).toMatchObject({ maxTokens: 512, compat });
+    expect(resolve(route.baseUrl, { cachesInstructions: true })?.compat).toMatchObject({
+      ...compat,
+      cachesInstructions: true,
+    });
+    expect(resolve("https://relay.example.test/backend-api/codex")?.compat).toBeUndefined();
+  });
+
   it.each([
     ["https://api.anthropic.com", "preferred"],
     ["https://proxy.example.com", undefined],

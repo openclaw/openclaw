@@ -225,6 +225,37 @@ describe("OpenAI dynamic model capabilities", () => {
     });
   });
 
+  it("fills missing ChatGPT request defaults only on the subscription endpoint", () => {
+    const provider = buildOpenAIProvider();
+    const model = {
+      id: "gpt-6.2-astra",
+      name: "Astra",
+      provider: "openai",
+      api: "openai-chatgpt-responses",
+      baseUrl: "https://chatgpt.com/backend-api/codex",
+      reasoning: true,
+      input: ["text", "image"],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 32_000,
+      maxTokens: 512,
+      maxTokensSource: "configured",
+      compat: { supportsDeveloperRole: false },
+    } satisfies ProviderRuntimeModel;
+    const normalize = (row: ProviderRuntimeModel) =>
+      provider.normalizeResolvedModel?.({ provider: row.provider, modelId: row.id, model: row }) ??
+      row;
+    expect(normalize(model).compat).toEqual({
+      ...model.compat,
+      cachesInstructions: false,
+      codeMode: "preferred",
+    });
+    expect(
+      normalize({ ...model, baseUrl: "https://relay.example.test/backend-api/codex" }).compat,
+    ).toEqual(model.compat);
+    const override = { cachesInstructions: true, codeMode: "capable" } as const;
+    expect(normalize({ ...model, compat: override }).compat).toEqual(override);
+  });
+
   it.each([128_000, 272_000, 700_000])(
     "preserves GPT-6.1 Sol subscription context override %s",
     (contextTokens) => {

@@ -2,7 +2,10 @@ import type { ResponseCreateParamsStreaming } from "openai/resources/responses/r
 import type { BaseOpenAIStreamOptions } from "../provider-options.js";
 import { PROVIDER_MODEL_INPUT, type ProviderContext } from "../provider-types.js";
 import { resolveCodexEndpointPolicy } from "../transports/openai-completions-compat.js";
-import { resolveResponsesAudioHandoff } from "../transports/openai-responses-replay-messages-internal.js";
+import {
+  resolveResponsesAudioHandoff,
+  resolveResponsesInstructionRole,
+} from "../transports/openai-responses-replay-messages-internal.js";
 import { inlineOpenAIResponsesAudio } from "../transports/openai-transport-shared.js";
 import { awaitProviderLifecycleCallback } from "../transports/transport-stream-shared.js";
 import type { Context, Model } from "../types.js";
@@ -35,10 +38,13 @@ function buildRequestBody(
   allowedToolCallProviders: ReadonlySet<string>,
   options?: OpenAICodexResponsesOptions,
 ): RequestBody {
-  const cachesInstructions = model.compat?.cachesInstructions !== false;
+  const usesInstructionsField =
+    model.compat?.cachesInstructions !== false ||
+    (resolveCodexEndpointPolicy(model.baseUrl).native &&
+      resolveResponsesInstructionRole(model) === "system");
   const messages = convertResponsesMessages(model, context, allowedToolCallProviders, {
     providerInput: options?.[PROVIDER_MODEL_INPUT],
-    includeSystemPrompt: !cachesInstructions,
+    includeSystemPrompt: !usesInstructionsField,
     replayResponsesItemIds: false,
     sessionId: options?.sessionId,
     mutableInput: Boolean(options?.onPayload),
@@ -48,7 +54,7 @@ function buildRequestBody(
     model: model.id,
     store: false,
     stream: true,
-    ...(cachesInstructions
+    ...(usesInstructionsField
       ? {
           instructions:
             prepareSystemPrompt(context.systemPrompt ?? "", context.preparedSystemPrompt)

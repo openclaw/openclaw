@@ -33,7 +33,10 @@ import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.
 import { configuredModelKey } from "../configured-provider-model.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
 import { mergeConfiguredRequestThinking } from "../model-catalog-metadata.js";
-import { modelTransportRoutesMatch } from "../model-compat-catalog.js";
+import {
+  modelTransportRoutesMatch,
+  modelTransportRoutesPhysicallyMatch,
+} from "../model-compat-catalog.js";
 import { normalizeStaticProviderModelId } from "../model-selection-normalize.js";
 import {
   resolveBuiltInModelSuppressionFromManifest,
@@ -547,7 +550,7 @@ export function applyConfiguredProviderOverrides(params: {
     thinkingLevelMap: _discoveredMap,
     ...discoveredSizing
   } = discoveredModel ?? {};
-  const matchingDiscovery =
+  let matchingDiscovery =
     discoveredModel && modelTransportRoutesMatch(discoveredModel, resolvedTransport)
       ? discoveredModel
       : undefined;
@@ -573,6 +576,28 @@ export function applyConfiguredProviderOverrides(params: {
     const staticCatalogModel = configuredStaticCatalogModel ?? params.getStaticCatalogModel?.();
     if (staticCatalogModel && modelTransportRoutesMatch(staticCatalogModel, resolvedTransport)) {
       catalogModel = staticCatalogModel;
+      hasCatalogOwnedModel = true;
+    }
+  }
+  if (
+    configuredModel &&
+    params.preferDiscoveredModelMetadata &&
+    discoveredModel?.maxTokensSource === "configured" &&
+    discoveredModel.api === "openai-chatgpt-responses" &&
+    discoveredModel.compat &&
+    (!catalogModel || !modelTransportRoutesMatch(catalogModel, resolvedTransport)) &&
+    modelTransportRoutesPhysicallyMatch(discoveredModel, resolvedTransport)
+  ) {
+    const routes = resolveProviderModelRoutes({ provider: params.provider, modelId, env: {} });
+    if (
+      routes?.kind === "routes" &&
+      routes.routes.some((route) => modelTransportRoutesPhysicallyMatch(route, discoveredModel))
+    ) {
+      catalogModel = {
+        ...discoveredModel,
+        compat: { ...discoveredModel.compat, ...metadataOverrideModel?.compat },
+      };
+      matchingDiscovery = catalogModel;
       hasCatalogOwnedModel = true;
     }
   }

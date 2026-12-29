@@ -994,6 +994,34 @@ describe("streamOpenAICodexResponses transport", () => {
     );
   });
 
+  it.each([{ reasoning: false }, { reasoning: true, supportsDeveloperRole: false }])(
+    "keeps the prompt out of system input on ChatGPT with %o",
+    async ({ reasoning, supportsDeveloperRole }) => {
+      const requestModel = {
+        ...model,
+        baseUrl: "https://chatgpt.com/backend-api/codex",
+        reasoning,
+        compat: { cachesInstructions: false, supportsDeveloperRole },
+      };
+      const requestContext: Context = {
+        systemPrompt: "Use the project guide.",
+        messages: [{ role: "user", content: "hello", timestamp: 1 }],
+      };
+      const native = await capturePayload(requestContext, {}, requestModel);
+      expect(native).toMatchObject({
+        instructions: requestContext.systemPrompt,
+        input: [{ role: "user" }],
+      });
+      const relay = await capturePayload(
+        requestContext,
+        {},
+        { ...requestModel, baseUrl: "https://relay.example.test/backend-api/codex" },
+      );
+      expect(relay).not.toHaveProperty("instructions");
+      expect(relay.input).toMatchObject([{ role: "system" }, { role: "user" }]);
+    },
+  );
+
   it("reuses websocket continuation across turns when cachesInstructions is false", async () => {
     const payloads: Array<Record<string, unknown>> = [];
     installWebSocket((socket, rawPayload) => {
