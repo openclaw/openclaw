@@ -1123,6 +1123,10 @@ textarea,
 }
 
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  :where(span.text-shimmer) {
+    display: inline-block;
+  }
+
   .text-shimmer.text-shimmer {
     position: relative;
     -webkit-text-fill-color: var(--muted);

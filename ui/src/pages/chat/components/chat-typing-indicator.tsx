@@ -227,11 +227,7 @@ export function ChatTypingIndicator(props: {
                   </span>
                 </Show>
                 <span class="agent-chat__typing-summary">
-                  <span
-                    class="agent-chat__typing-text text-shimmer"
-                    data-typing=""
-                    style="display:inline-block"
-                  >
+                  <span class="agent-chat__typing-text text-shimmer" data-typing="">
                     {groupLabel()?.content()}
                     <ShimmerLight active>{groupLabel()?.content()}</ShimmerLight>
                   </span>
