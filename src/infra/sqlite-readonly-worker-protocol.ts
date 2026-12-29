@@ -63,14 +63,17 @@ export type SqliteReadOnlyWorkerResult =
   | { ok: true; contentVersion: string }
   | { ok: true; generation: string }
   | { ok: true; taskDeliveryRecovery: PreservedOrphanTaskDelivery }
-  | { ok: false; message: string; errcode?: number; cleanup?: { messages: string[] } };
+  | {
+      ok: false;
+      message: string;
+      errcode?: number;
+      cleanup?: { messages: string[] };
+      capacity?: true;
+      contention?: true;
+      allocationRefused?: true;
+    };
 
 export class SqliteReadOnlyInspectionContentionError extends Error {}
-
-export const SQLITE_INSPECTION_CONTENTION_PREFIX = "Retryable SQLite inspection contention: ";
-export const SQLITE_SNAPSHOT_ALLOCATION_REFUSED_PREFIX =
-  "SQLite snapshot directory creation refused: ";
-export const SQLITE_SNAPSHOT_CAPACITY_PREFIX = "SQLite snapshot capacity unavailable: ";
 
 export type SqliteAuthProfileRows = { store: unknown; state: unknown; cacheable: boolean };
 export type SqliteAuthProfileReadOptions = {
@@ -234,13 +237,26 @@ export function isSqliteReadOnlyWorkerResult(value: unknown): value is SqliteRea
     return (
       Object.hasOwn(value, "ok") &&
       Object.hasOwn(value, "message") &&
-      Object.keys(value).every((key) => ["ok", "message", "errcode", "cleanup"].includes(key)) &&
+      Object.keys(value).every((key) =>
+        [
+          "ok",
+          "message",
+          "errcode",
+          "cleanup",
+          "capacity",
+          "contention",
+          "allocationRefused",
+        ].includes(key),
+      ) &&
       (!("errcode" in value) ||
         (typeof value.errcode === "number" &&
           Number.isInteger(value.errcode) &&
           value.errcode >= 0 &&
           value.errcode <= 0x7fff_ffff)) &&
-      (!("cleanup" in value) || isCleanupFailure(value.cleanup))
+      (!("cleanup" in value) || isCleanupFailure(value.cleanup)) &&
+      (!("capacity" in value) || value.capacity === true) &&
+      (!("contention" in value) || value.contention === true) &&
+      (!("allocationRefused" in value) || value.allocationRefused === true)
     );
   }
   if (Object.keys(value).length !== 2 || !("ok" in value)) {
@@ -364,28 +380,17 @@ export function readSqliteReadOnlyWorkerValue(
   }
   if (params.status !== 0 || params.failure || !result.ok) {
     const capacity =
-      !result.ok &&
-      (params.status === 0 || params.status === 1) &&
-      result.message.startsWith(SQLITE_SNAPSHOT_CAPACITY_PREFIX);
-    const failureMessage = !result.ok
-      ? capacity
-        ? result.message.slice(SQLITE_SNAPSHOT_CAPACITY_PREFIX.length)
-        : result.message
+      !result.ok && (params.status === 0 || params.status === 1) && result.capacity === true;
+    const message = !result.ok
+      ? result.message
       : (params.failure ?? `exited with code ${params.status}`);
-    const contention = !result.ok && failureMessage.startsWith(SQLITE_INSPECTION_CONTENTION_PREFIX);
-    const message = contention
-      ? failureMessage.slice(SQLITE_INSPECTION_CONTENTION_PREFIX.length)
-      : failureMessage;
+    const contention = !result.ok && result.contention === true && (!result.capacity || capacity);
     const allocationRefused =
       params.failure === undefined &&
       !result.ok &&
       (mode === "staging-create" || mode === "staging-create-legacy") &&
-      message.startsWith(SQLITE_SNAPSHOT_ALLOCATION_REFUSED_PREFIX);
-    const error = createSqliteReadOnlyWorkerError(
-      allocationRefused ? message.slice(SQLITE_SNAPSHOT_ALLOCATION_REFUSED_PREFIX.length) : message,
-      params.stderr,
-      { cause: params.cause },
-    );
+      result.allocationRefused === true;
+    const error = createSqliteReadOnlyWorkerError(message, params.stderr, { cause: params.cause });
     if (
       !result.ok &&
       result.errcode !== undefined &&

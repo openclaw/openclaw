@@ -111,14 +111,13 @@ async function expectWorkerFailure(
   }
   await import("./sqlite-readonly-location.worker.js");
   await vi.dynamicImportSettled();
-  const prefix =
-    (capacity ? "SQLite snapshot capacity unavailable: " : "") +
-    (contention ? "Retryable SQLite inspection contention: " : "") +
-    (allocationRefused ? "SQLite snapshot directory creation refused: " : "");
   const stdout = JSON.stringify({
     ok: false,
-    message: `${prefix}${message}`,
+    message,
     ...(cleanupMessages ? { cleanup: { messages: cleanupMessages } } : {}),
+    ...(capacity ? { capacity: true } : {}),
+    ...(contention ? { contention: true } : {}),
+    ...(allocationRefused ? { allocationRefused: true } : {}),
   });
   expect(write).toHaveBeenCalledExactlyOnceWith(stdout, expect.any(Function));
   expect(process.exitCode).toBe(1);
@@ -166,6 +165,19 @@ function deepFailure() {
 }
 
 it.each<[unknown, string, FailureOptions?]>([
+  [
+    new Error("SQLite snapshot capacity unavailable: ordinary"),
+    "SQLite snapshot capacity unavailable: ordinary",
+  ],
+  [
+    new Error("Retryable SQLite inspection contention: ordinary"),
+    "Retryable SQLite inspection contention: ordinary",
+  ],
+  [
+    new Error("SQLite snapshot directory creation refused: ordinary"),
+    "SQLite snapshot directory creation refused: ordinary",
+    { mode: "staging-create" },
+  ],
   [new SqliteSnapshotCapacityError("full"), "full", { capacity: true }],
   [new SqliteSnapshotCapacityError("full"), "full", { mode: "sync", capacity: true }],
   [new SqliteSnapshotCapacityError("full"), "full", { mode: "staging-create", capacity: true }],
@@ -212,9 +224,9 @@ it.each([
   async (kind, contention, mode, failure) => {
     const stdout = JSON.stringify({
       ok: false,
-      message:
-        (contention ? "Retryable SQLite inspection contention: " : "") +
-        "SQLite snapshot directory creation refused: root unavailable",
+      message: "root unavailable",
+      ...(contention ? { contention: true } : {}),
+      allocationRefused: true,
       ...(kind === "malformed-result" ? { unexpected: true } : {}),
     });
     const received = await readFailure(stdout, mode, failure);
@@ -225,7 +237,8 @@ it.each([
 it.each([null, 137])("does not accept a capacity receipt after child status %s", async (status) => {
   const stdout = JSON.stringify({
     ok: false,
-    message: "SQLite snapshot capacity unavailable: full",
+    message: "full",
+    capacity: true,
   });
   expect(await readFailure(stdout, "async", "child did not complete", status)).toMatchObject({
     capacity: false,
@@ -304,3 +317,63 @@ it("preserves cleanup classification through the actual inspection failure path"
     cleanupMessages: ["read and cleanup failed", "cleanup denied", "read failed"],
   });
 });
+
+it.each(["capacity", "contention", "allocationRefused"])(
+  "rejects malformed %s facts at the host boundary",
+  async (field) => {
+    const { readSqliteReadOnlyWorkerValue } = await import("./sqlite-readonly-worker-protocol.js");
+    for (const value of [false, "true", 1, null, {}]) {
+      expect(() =>
+        readSqliteReadOnlyWorkerValue(
+          {
+            kind: "launched",
+            stdout: JSON.stringify({ ok: false, message: "failure", [field]: value }),
+            stderr: "",
+            status: 0,
+          },
+          "async",
+        ),
+      ).toThrow("returned an invalid result");
+    }
+  },
+);
+
+it.each([
+  [0, false, "capacity"],
+  [1, false, "capacity"],
+  [0, true, "cleanup"],
+  [137, false, "ordinary"],
+] as const)(
+  "preserves failure priority for status %s and cleanup %s",
+  async (status, cleanup, expected) => {
+    const { readSqliteReadOnlyWorkerValue, SqliteReadOnlyInspectionContentionError } =
+      await import("./sqlite-readonly-worker-protocol.js");
+    const { SqliteSnapshotCleanupError } = await import("./sqlite-lifecycle-errors.js");
+    const { isSqliteSnapshotCapacityError } = await import("./sqlite-snapshot-capacity-error.js");
+    let received: unknown;
+    try {
+      readSqliteReadOnlyWorkerValue(
+        {
+          kind: "launched",
+          status,
+          stderr: "",
+          stdout: JSON.stringify({
+            ok: false,
+            message: "failure",
+            capacity: true,
+            contention: true,
+            allocationRefused: true,
+            ...(cleanup ? { cleanup: { messages: ["cleanup denied"] } } : {}),
+          }),
+        },
+        "staging-create",
+      );
+    } catch (error) {
+      received = error;
+    }
+    expect(received).toBeInstanceOf(Error);
+    expect(received instanceof SqliteSnapshotCleanupError).toBe(expected === "cleanup");
+    expect(isSqliteSnapshotCapacityError(received)).toBe(expected === "capacity");
+    expect(received).not.toBeInstanceOf(SqliteReadOnlyInspectionContentionError);
+  },
+);

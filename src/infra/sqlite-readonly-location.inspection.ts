@@ -26,9 +26,6 @@ import {
 import type { PreparedSqliteReadOnlyLocation } from "./sqlite-readonly-location.types.js";
 import {
   createSqliteReadOnlyWorkerFailure,
-  SQLITE_INSPECTION_CONTENTION_PREFIX,
-  SQLITE_SNAPSHOT_ALLOCATION_REFUSED_PREFIX,
-  SQLITE_SNAPSHOT_CAPACITY_PREFIX,
   isSqliteSnapshotStagingMode,
   type SqliteReadOnlyWorkerResult,
 } from "./sqlite-readonly-worker-protocol.js";
@@ -237,10 +234,6 @@ export async function inspectSqliteReadOnlyLocation(
     const allocationRefused =
       (mode === "staging-create" || mode === "staging-create-legacy") &&
       isPrivateDirectoryCreationRefused(error);
-    const prefix =
-      (isSqliteSnapshotCapacityError(error) ? SQLITE_SNAPSHOT_CAPACITY_PREFIX : "") +
-      (contention ? SQLITE_INSPECTION_CONTENTION_PREFIX : "") +
-      (allocationRefused ? SQLITE_SNAPSHOT_ALLOCATION_REFUSED_PREFIX : "");
     const errcode =
       mode === "backup-engine" ||
       mode === "backup-engine-preserving" ||
@@ -248,10 +241,10 @@ export async function inspectSqliteReadOnlyLocation(
         ? sqliteExtendedResultCode(error)
         : undefined;
     return {
-      ...createSqliteReadOnlyWorkerFailure(
-        error,
-        `${prefix}${formatSqliteReadOnlyInspectionFailure(error)}`,
-      ),
+      ...createSqliteReadOnlyWorkerFailure(error, formatSqliteReadOnlyInspectionFailure(error)),
+      ...(isSqliteSnapshotCapacityError(error) ? { capacity: true as const } : {}),
+      ...(contention ? { contention: true as const } : {}),
+      ...(allocationRefused ? { allocationRefused: true as const } : {}),
       ...(errcode === undefined ? {} : { errcode }),
     };
   }

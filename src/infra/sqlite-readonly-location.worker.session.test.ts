@@ -322,3 +322,78 @@ it.each([false, true])(
     }
   },
 );
+
+it.each([
+  ["capacity", "SQLite snapshot capacity unavailable: ordinary"],
+  ["contention", "Retryable SQLite inspection contention: ordinary"],
+] as const)(
+  "does not classify diagnostic text as %s through session IPC",
+  async (_kind, message) => {
+    const { readSqliteReadOnlyWorkerValue, SqliteReadOnlyInspectionContentionError } =
+      await import("./sqlite-readonly-worker-protocol.js");
+    const { isSqliteSnapshotCapacityError } = await import("./sqlite-snapshot-capacity-error.js");
+    owners.prepareCopy.mockRejectedValueOnce(new Error(message));
+    const session = await openSession();
+    session.events.emit("message", { id: 1, args: ["sync", "/source.sqlite"] });
+    const [reply] = await session.sent;
+    let failure: unknown;
+    try {
+      readSqliteReadOnlyWorkerValue(
+        { kind: "launched", stdout: JSON.stringify(reply.result), stderr: "", status: 0 },
+        "sync",
+      );
+    } catch (error) {
+      failure = error;
+    } finally {
+      session.events.emit("message", "close");
+      await session.disconnected;
+    }
+    expect(failure).toBeInstanceOf(Error);
+    expect(failure).not.toBeInstanceOf(SqliteReadOnlyInspectionContentionError);
+    expect(isSqliteSnapshotCapacityError(failure)).toBe(false);
+    expect(failure).toHaveProperty("message", `SQLite read-only worker ${message}`);
+  },
+);
+
+it.each(["capacity", "contention", "allocation-refusal"] as const)(
+  "preserves %s classification through session IPC",
+  async (kind) => {
+    const { readSqliteReadOnlyWorkerValue, SqliteReadOnlyInspectionContentionError } =
+      await import("./sqlite-readonly-worker-protocol.js");
+    const { SqliteSnapshotCapacityError, isSqliteSnapshotCapacityError } =
+      await import("./sqlite-snapshot-capacity-error.js");
+    const { markPrivateDirectoryCreationRefused, isPrivateDirectoryCreationRefused } =
+      await import("./private-directory-creation.js");
+    const mode = kind === "allocation-refusal" ? "staging-create" : "sync";
+    const error =
+      kind === "capacity"
+        ? new SqliteSnapshotCapacityError("failure")
+        : Object.assign(new Error("failure"), { errcode: 5 });
+    if (kind === "allocation-refusal") {
+      markPrivateDirectoryCreationRefused(error);
+      owners.createToken.mockImplementationOnce(() => {
+        throw error;
+      });
+    } else {
+      owners.prepareCopy.mockRejectedValueOnce(error);
+    }
+    const session = await openSession();
+    session.events.emit("message", { id: 1, args: [mode, "/source.sqlite"] });
+    const [reply] = await session.sent;
+    let failure: unknown;
+    try {
+      readSqliteReadOnlyWorkerValue(
+        { kind: "launched", stdout: JSON.stringify(reply.result), stderr: "", status: 0 },
+        mode,
+      );
+    } catch (caught) {
+      failure = caught;
+    } finally {
+      session.events.emit("message", "close");
+      await session.disconnected;
+    }
+    expect(isSqliteSnapshotCapacityError(failure)).toBe(kind === "capacity");
+    expect(failure instanceof SqliteReadOnlyInspectionContentionError).toBe(kind !== "capacity");
+    expect(isPrivateDirectoryCreationRefused(failure)).toBe(kind === "allocation-refusal");
+  },
+);
