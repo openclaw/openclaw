@@ -229,6 +229,23 @@ function findToolCallByCallId(input: ResponsesInputItem[], callId: string) {
   );
 }
 
+export function selectReplacementTaskInput(
+  input: ResponsesInputItem[],
+  user: ResponsesInputItem,
+  findPlan: FindMockToolPlan,
+) {
+  // A late poll can follow the new prompt's read result. Keep unpaired
+  // results after that prompt without importing a previous call or its reply.
+  const results = input.slice(input.lastIndexOf(user) + 1).filter((item) => {
+    if (!isResponsesToolCallOutput(item)) {
+      return false;
+    }
+    const id = readToolOutputCallId(item);
+    return !findPlan(baseCallId(id)) && !findToolCallByCallId(input, id);
+  });
+  return [user, ...results];
+}
+
 function findGeneratedCodeModeWaitTarget(
   input: ResponsesInputItem[],
   toolCall: ResponsesInputItem,

@@ -2213,23 +2213,35 @@ describe("qa mock openai server", () => {
     findToolCall(await respondOpenAi(server, [poll], options), "wait");
   });
 
-  it("keeps a new task's read result while retiring the previous poll", async () => {
-    const server = await startMockServer();
-    const options = { tools: CODE_MODE_TOOLS, client_metadata: { session_id: "next-read" } };
-    const exec = findToolCall(await respondOpenAi(server, emptyRecoveryPrompt, options), "exec");
-    const pending = toolResult(
-      callIdOf(exec, "exec"),
-      JSON.stringify({ status: "waiting", runId: "old" }),
-    );
-    findToolCall(await respondOpenAi(server, [pending], options), "wait");
+  it.each(["alone", "late", "echoed"])(
+    "keeps a new task's read result while retiring the previous poll (%s)",
+    async (order) => {
+      const server = await startMockServer();
+      const options = { tools: CODE_MODE_TOOLS, client_metadata: { session_id: "next-read" } };
+      const exec = findToolCall(await respondOpenAi(server, emptyRecoveryPrompt, options), "exec");
+      const pending = toolResult(
+        callIdOf(exec, "exec"),
+        JSON.stringify({ status: "waiting", runId: "old" }),
+      );
+      findToolCall(await respondOpenAi(server, [pending], options), "wait");
 
-    const input = userInputs(
-      "Tool continuity check: reread QA_MODEL_SWITCH.md and include the previous read code.",
-      makeToolOutput("Read code: aaaaaaaa-2222\nQA mission: read source and docs."),
-    );
-    expect(await openAiReply(server, input, options)).toContain("aaaaaaaa-2222");
-    expectNoTool(await respondOpenAi(server, [pending], options));
-  });
+      const input = userInputs(
+        "Tool continuity check: reread QA_MODEL_SWITCH.md and include the previous read code.",
+        makeToolOutput("Read code: aaaaaaaa-2222\nQA mission: read source and docs."),
+      );
+      if (order === "echoed") {
+        input.unshift({ type: "function_call", name: "read", call_id: "older", arguments: "{}" });
+        input.push(toolResult("older", "Read code: bbbbbbbb-3333"));
+      }
+      if (order !== "alone") {
+        input.push(pending);
+      }
+      const reply = await openAiReply(server, input, options);
+      expect(reply).toContain("aaaaaaaa-2222");
+      expect(reply).not.toContain("bbbbbbbb-3333");
+      expectNoTool(await respondOpenAi(server, [pending], options));
+    },
+  );
 
   it.each(["echo", "omitted", "conflict", "unknown"])(
     "retires ordinary read waits on a replacement (%s)",

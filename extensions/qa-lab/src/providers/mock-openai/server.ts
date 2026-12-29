@@ -203,6 +203,7 @@ import {
   buildFailedReadScenarioEvents,
   readScenarioToolCompletion,
   resolveCurrentToolDeclarationSurface,
+  selectReplacementTaskInput,
   readRestartCheckpointProgress,
   buildScenarioToolCallEvents,
   extractScenarioPlannedTool,
@@ -1917,6 +1918,14 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       (activeTask.startsTask ||
         replacesUnanchoredCall ||
         (requestKind === "agent-initial" && !prior.started));
+    // Resolve ownership against the previous task before retiring its plans.
+    const replacement =
+      startsTask &&
+      requestKind === "tool-continuation" &&
+      (activeTask.startsTask || rootCallId !== undefined) &&
+      activeTask.userItem
+        ? selectReplacementTaskInput(input, activeTask.userItem, findPlan)
+        : undefined;
     if (startsTask) {
       scenarioState.task = {
         started: true,
@@ -1927,20 +1936,11 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         waits: [],
       };
     }
-    // A different prompt retires the old task, but a result without its call
-    // can belong to the new one. Drop it only when ordering or a known plan
-    // ties it to the previous task.
-    const replacement =
-      startsTask &&
-      requestKind === "tool-continuation" &&
-      (activeTask.startsTask || rootCallId !== undefined)
-        ? activeTask.userItem
-        : undefined;
     const failedRead =
       requestKind === "compaction-summary"
         ? undefined
         : buildFailedReadScenarioEvents(
-            replacement ? [replacement] : input,
+            replacement ?? input,
             taskPrompt,
             toolDeclarationBody,
             activeTask.projectedReadError,
@@ -2086,16 +2086,18 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       } else if (uxStream) {
         events = uxStream.events;
       } else {
-        // Keep the receipt on the original request snapshot, never on the new prompt.
-        const responseBody = replacement ? { ...toolDeclarationBody, input: [replacement] } : body;
+        // The request log keeps the wire input, including the late poll.
+        const responseBody = replacement ? { ...toolDeclarationBody, input: replacement } : body;
         events = await buildResponsesPayload(responseBody, scenarioState, {
           requestsImage: activeTask.requestsImage,
           subagentTurn,
           waitForTerminalRequesterSettled: terminalRequesterSettleGate.waitUntilSettled,
-          requestKind: replacement ? "agent-initial" : requestKind,
+          requestKind: replacement
+            ? classifyMockOpenAiRequest(replacement, responseBody)
+            : requestKind,
           compactionSummaryFaultMode,
           completion: replacement
-            ? readScenarioToolCompletion(toolDeclarationBody, [replacement], taskPrompt)
+            ? readScenarioToolCompletion(toolDeclarationBody, replacement, taskPrompt)
             : completion,
           completedCompactionWrite: currentCompactionWrite && canonicalWrite,
           hasCompletedYield: Boolean(currentYield),
