@@ -73,14 +73,14 @@ openclaw doctor
 
   </Accordion>
   <Accordion title="Authority refusal turned the job off">
-    The job uses the sign-in that created or last authorized it, not the Gateway's authority. OpenClaw checks before each run. If that authority no longer holds, it turns the job off but keeps the job and history.
+    The job uses its creator's or last authorizer's sign-in, not the Gateway's authority. OpenClaw rechecks it before every run. Refusal turns the job off but preserves its history.
 
     - `The operator authority that created this automation was refused (device, access grant, role or definition changed); recreate it from an authenticated turn. Cause: <reason>`: read the `Cause` in the Control UI under **Activity history** → **Show details** or run `openclaw automations runs <jobId> --limit 1`. Fix the cause, then try enabling the job in **Automations** or the CLI as the saved requester. A signed-in administrator can also resume it once the owner's grant is valid again.
-    - `OpenClaw's sign-in token or password changed`: the saved requester must sign in with the new Gateway token or password, then enable the job.
-    - `Choose Edit to review and save it on this device.`: if resuming the job gives this message, the owner can choose **Edit** in **Automations**, review and save the paused job, then turn it on. Enabling alone cannot restore a removed device's authority.
-    - `The original authenticated authority could not be retained for this automation.`: OpenClaw could not retain your sign-in when you tried to create or enable a job or change what it runs. This can happen in an automation run or an incognito, ACP, plugin-owned, or agent-harness conversation. The change is not saved: a new job is not created, and a stopped job stays off. From a conversation, retry in **Automations** while signed in. For existing jobs, sign in as the saved requester, including in the CLI. If the error appears on **Automations**, reconnect with a supported sign-in and retry. If it persists, ask the Gateway administrator to check your sign-in and access.
+    - `OpenClaw's sign-in token or password changed`: sign in as the saved requester with the new token or password, then enable the job. If the paired device was also removed, enabling won't restore its authority. Use the reviewed save below if offered, or recreate the job if access cannot be restored.
+    - `Choose Edit to review and save it on this device.`: when resuming shows this message, the owner selects **Edit** in **Automations**, reviews and saves the paused job on this device, then turns it on.
+    - `The original authenticated authority could not be retained for this automation.`: OpenClaw could not save your sign-in for a new job, an enable, or an execution change. This can happen in an automation run or an incognito, ACP, plugin-owned, or agent-harness conversation. New jobs are not created; stopped jobs stay off. From a conversation, retry in **Automations** while signed in. For existing jobs, sign in as the saved requester, including in the CLI. If already there, reconnect with a supported sign-in and retry. If the error persists, ask the Gateway administrator to check your access.
 
-    After enabling, check the next run in history: enabling can succeed even if the run is refused. If a one-time job has no next run, use **Run now** or set a new time and check that run. Recreate the job from an authorized sign-in only if its saved authority cannot be restored.
+    Check the next run in history: enabling can succeed even if the run is refused. If a one-time job has no next run, use **Run now** or reschedule it, then check that run. Recreate the job from an authorized sign-in only if its saved authority cannot be restored.
 
   </Accordion>
   <Accordion title="Job fired but no delivery">
