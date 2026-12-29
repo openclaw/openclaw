@@ -1605,7 +1605,7 @@ struct GatewayProcessManagerTests {
             GatewayLaunchAgentManager.setTestingInterceptDaemonCommands(true) { args in
                 if args.first == "status" {
                     GatewayLaunchAgentManager.setTestingDaemonStatusPayload("""
-                    {"ok":false,"error":"\(refusal)"}
+                    {"ok":false,"action":"install","error":"\(refusal)"}
                     """)
                 } else if args.first == "install" {
                     #expect(args.contains("--expected-runtime-pin"))

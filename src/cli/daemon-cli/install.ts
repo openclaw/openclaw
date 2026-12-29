@@ -88,7 +88,11 @@ import { defaultRuntime } from "../../runtime.js";
 import { createLazyPromise } from "../../shared/lazy-promise.js";
 import { formatCliCommand } from "../command-format.js";
 import { formatInvalidConfigPort, formatInvalidPortOption } from "../error-format.js";
-import { assertExpectedRuntimePin, resolveRestoreServiceCli } from "./install-restore-cli.js";
+import {
+  assertExpectedRuntimePin,
+  resolveRestoreServiceCli,
+  RuntimePinSelectionChangedError,
+} from "./install-restore-cli.js";
 import { buildDaemonServiceSnapshot, installDaemonServiceAndEmit } from "./response.js";
 import { createDaemonInstallActionContext, resolveDaemonInstallBlockMessage } from "./shared.js";
 import type { DaemonInstallOptions } from "./types.js";
@@ -304,7 +308,11 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     try {
       assertExpectedRuntimePin(opts.expectedRuntimePin, pinSnapshot, "Gateway");
     } catch (error) {
-      fail(error instanceof Error ? error.message : String(error));
+      fail(
+        error instanceof Error ? error.message : String(error),
+        undefined,
+        error instanceof RuntimePinSelectionChangedError ? "runtime-selection-changed" : undefined,
+      );
       return;
     }
   }

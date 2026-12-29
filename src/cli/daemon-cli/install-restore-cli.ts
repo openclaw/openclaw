@@ -16,6 +16,15 @@ const expectedRuntimePinSchema = z.strictObject({
   definition: z.string().nullable(),
 });
 
+export class RuntimePinSelectionChangedError extends Error {
+  constructor(service: "Gateway" | "Node") {
+    super(
+      `${service} service or runtime pin changed before installation. The newer selection was preserved; inspect it before retrying.`,
+    );
+    this.name = "RuntimePinSelectionChangedError";
+  }
+}
+
 export function assertExpectedRuntimePin(
   raw: string,
   current: DaemonRuntimePinSnapshot,
@@ -29,9 +38,7 @@ export function assertExpectedRuntimePin(
     expected.revision !== current.revision ||
     expected.definition !== (current.definition ?? null)
   ) {
-    throw new Error(
-      `${service} service or runtime pin changed before installation. The newer selection was preserved; inspect it before retrying.`,
-    );
+    throw new RuntimePinSelectionChangedError(service);
   }
 }
 

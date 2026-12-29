@@ -113,7 +113,11 @@ export function createDaemonActionContext(params: {
   const fail = (
     message: string,
     hints?: string[],
-    result?: "restart-health-failed" | "still-starting" | "container-shares-host-manager",
+    result?:
+      | "restart-health-failed"
+      | "still-starting"
+      | "container-shares-host-manager"
+      | "runtime-selection-changed",
   ) => {
     if (params.json) {
       emit({

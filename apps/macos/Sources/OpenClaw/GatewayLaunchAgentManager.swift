@@ -977,6 +977,23 @@ extension GatewayLaunchAgentManager {
         return result
     }
 
+    private static func daemonCommandFailure(
+        object: [String: Any]?,
+        detail: String?,
+        args: [String],
+        supportsExpectedRuntimePin: Bool) -> GatewayHostingError?
+    {
+        guard let detail else { return nil }
+        let expectedInstall = supportsExpectedRuntimePin && args.first == "install" &&
+            args.contains("--expected-runtime-pin")
+        let isInstallFailure = object?["ok"] as? Bool == false && object?["action"] as? String == "install"
+        let result = object?["result"] as? String
+        let selectionChanged = expectedInstall && isInstallFailure &&
+            (result == "runtime-selection-changed" ||
+                (object?["result"] == nil && object?["error"] as? String == self.runtimePinSelectionChanged))
+        return GatewayHostingError(message: detail, reason: selectionChanged ? .runtimeSelectionChanged : nil)
+    }
+
     private static func executeDaemonCommand(
         _ args: [String],
         invocation: DaemonInvocation,
@@ -1007,7 +1024,11 @@ extension GatewayLaunchAgentManager {
             let parsed = JSONObjectExtractionSupport.extract(from: payload)
             return (parsed?.object["ok"] as? Bool) ?? true
                 ? .success(Data(payload.utf8)) :
-                .failure(parsed?.message.map { GatewayHostingError(message: $0) })
+                .failure(self.daemonCommandFailure(
+                    object: parsed?.object,
+                    detail: parsed?.message,
+                    args: args,
+                    supportsExpectedRuntimePin: invocation.supportsExpectedRuntimePin))
         }
         if ProcessInfo.processInfo.isRunningTests {
             return .failure(
@@ -1036,7 +1057,11 @@ extension GatewayLaunchAgentManager {
                 ?? "Gateway daemon command failed (\(exit))"
             self.logger.error("\(fullMessage, privacy: .public)")
         }
-        return .failure(detail.map { GatewayHostingError(message: $0) })
+        return .failure(self.daemonCommandFailure(
+            object: parsed?.object,
+            detail: detail,
+            args: args,
+            supportsExpectedRuntimePin: invocation.supportsExpectedRuntimePin))
     }
 
     private static func daemonInvocation(

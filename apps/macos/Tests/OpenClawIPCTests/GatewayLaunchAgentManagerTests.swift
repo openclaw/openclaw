@@ -136,6 +136,38 @@ struct GatewayLaunchAgentManagerTests {
         }
     }
 
+    @Test(arguments: ["typed", "legacy", "ordinary", "unknown-result", "wrong-action", "unfenced"])
+    func `installer contract preserves only runtime selection refusals`(scenario: String) async throws {
+        let home = try makeTempDirForTests()
+        defer { try? FileManager.default.removeItem(at: home) }
+        try await TestIsolation.withIsolatedState(launchAgentHomeDirectory: home) {
+            GatewayLaunchAgentManager.setTestingInterceptDaemonCommands(true)
+            GatewayLaunchAgentManager.setTestingDaemonStatusPayload(
+                #"{"service":{"runtimeIntent":{"status":"known","revision":"observed","definition":null}}}"#)
+            let message = scenario == "typed" ? "Selection moved; refresh." :
+                (scenario == "ordinary" ? "Unrelated: " : "") + GatewayLaunchAgentManager.runtimePinSelectionChanged
+            var payload: [String: Any] = ["ok": false, "action": "install", "error": message]
+            if scenario == "typed" { payload["result"] = "runtime-selection-changed" }
+            if scenario == "unknown-result" { payload["result"] = "other-failure" }
+            if scenario == "wrong-action" { payload["action"] = "restart" }
+            let response = try #require(String(data: JSONSerialization.data(withJSONObject: payload), encoding: .utf8))
+            GatewayLaunchAgentManager.setTestingInterceptDaemonCommands(true, beforeReturning: { args in
+                if args.first == "status" { GatewayLaunchAgentManager.setTestingDaemonStatusPayload(response) }
+            })
+            if scenario == "unfenced" { GatewayLaunchAgentManager.setTestingDaemonStatusPayload(response) }
+            defer {
+                GatewayLaunchAgentManager.setTestingInterceptDaemonCommands(false)
+                GatewayLaunchAgentManager.setTestingDaemonStatusPayload(nil)
+            }
+            let error = await GatewayLaunchAgentManager.runDaemonCommandFailure(
+                ["install", "--force"],
+                runtime: scenario == "unfenced" ? nil :
+                    BundledRuntime(root: home.appendingPathComponent("runtime/build")))
+            #expect(error?.message == message)
+            #expect((error?.reason == .runtimeSelectionChanged) == ["typed", "legacy"].contains(scenario))
+        }
+    }
+
     @Test func `pending runtime migration reaches the daemon owner without a fabricated revision`() async throws {
         let home = try makeTempDirForTests()
         defer { try? FileManager.default.removeItem(at: home) }
