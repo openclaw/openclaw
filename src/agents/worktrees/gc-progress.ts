@@ -2,7 +2,11 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { OpenClawStateLeaseError } from "../../state/openclaw-state-lease.js";
 import { WorktreeRemovalContentionError } from "./errors.js";
-import { gitMaintenanceDeferrals, retainedCreationIssues } from "./gc-result.js";
+import {
+  gitMaintenanceDeferrals,
+  retainedCreationFailures,
+  retainedCreationIssues,
+} from "./gc-result.js";
 import { classifyWorktreeRemovalError, WorktreeBranchMovedError } from "./removal-errors.js";
 import type { ManagedWorktreeGcResult } from "./types.js";
 
@@ -72,6 +76,12 @@ export class WorktreeGcProgress {
       this.result.failedCount += 1;
       const failures = (this.result.failuresByStage ??= {});
       failures[stage] = (failures[stage] ?? 0) + 1;
+      if (source === "retained-creation") {
+        retainedCreationFailures.set(
+          this.result,
+          (retainedCreationFailures.get(this.result) ?? 0) + 1,
+        );
+      }
     } else if (outcome === "deferred") {
       this.result.deferredCount += 1;
       if (stage === "git-maintenance") {

@@ -125,7 +125,7 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 describe("connect cli", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.runNodeHost.mockResolvedValue(undefined);
+    mocks.runNodeHost.mockResolvedValue({ connected: true });
     mocks.runNodeDaemonInstall.mockResolvedValue(undefined);
     mocks.mutateConfigFileWithRetry.mockResolvedValue(undefined);
     mocks.runtime.exit.mockImplementation(() => {});
@@ -490,6 +490,20 @@ describe("connect cli", () => {
     expect(mocks.mutateConfigFileWithRetry).toHaveBeenCalledTimes(mutationCalls);
     expect(failureOutput()).toContain(error);
     expect(mocks.runtime.exit).toHaveBeenCalledWith(1);
+    expect(mocks.runNodeDaemonInstall).not.toHaveBeenCalled();
+  });
+
+  it("does not install the service when the first connection ends without pairing", async () => {
+    mocks.runNodeHost.mockResolvedValueOnce(undefined);
+
+    await runConnect([setupCode(), "--service", "--session-host"]);
+
+    expectBootstrap();
+    expect(failureOutput()).toContain(
+      "Node did not complete its first connection; service was not installed.",
+    );
+    expect(mocks.runtime.exit).toHaveBeenCalledWith(1);
+    expect(mocks.mutateConfigFileWithRetry).not.toHaveBeenCalled();
     expect(mocks.runNodeDaemonInstall).not.toHaveBeenCalled();
   });
 

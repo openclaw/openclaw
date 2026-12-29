@@ -59,10 +59,13 @@ available. When all are present, the export skips the temporary index and leaves
 no extra tree objects in the repository. If any are missing or Git lacks
 `--no-lazy-fetch`, a disposable index lets Git fetch the selected blobs in one
 batch through its configured promisor remote. The working index stays intact.
-Exports preserve raw blob bytes, executable modes,
-and symlinks without applying archive attributes or checkout filters. The
-bootstrap exporter itself comes directly from the authenticated main revision;
-the existing verification still checks extracted helpers before execution.
+Bash passes literal POSIX path bytes to Git. Node.js writes the original blob
+bytes, executable modes, and symlink targets without applying archive attributes
+or checkout filters. The bootstrap authenticates the exporter against its recorded
+main revision before use and verifies the extracted helpers before execution.
+It also stages `export-tree.py` for older wrappers that still select it.
+When the authoritative main revision itself predates the native exporter,
+the wrapper uses the authenticated Python exporter from that revision.
 Frozen dependency installation uses the same exporter for its required full
 source tree. This avoids `git archive` building an index and fetching unrelated
 promisor blobs even when only a few wrapper files were requested.
@@ -70,6 +73,20 @@ promisor blobs even when only a few wrapper files were requested.
 - Supervised PR operations disable automatic Git maintenance through inherited process configuration, preserving repository settings. Explicit maintenance must still join before completion. PR source fetches also disable automatic maintenance: fetching one PR does not authorize repository-wide pruning of unrelated worktree metadata.
 
 - `scripts/pr` serializes review, prepare, and merge operations per PR across linked worktrees; `scripts/pr gc` skips active or indeterminate locks. Its subcommand classification table is the canonical wrapper trust boundary: a mismatched local wrapper may run only a classified `advisory` subcommand with `--dev-wrapper` or `OPENCLAW_PR_DEV_WRAPPER=1`; classified `landing` subcommands always require canonical/origin-main wrapper code. A worktree whose wrapper differs from origin/main (stale base or wrapper-editing branch) loudly substitutes the canonical checkout's wrapper when that checkout is clean and byte-identical to fetched `refs/remotes/origin/main`; it refuses only when no anchor-matching wrapper is available. A successful command return is the trusted synchronous-completion contract: every PR-state-mutating child must be joined before returning, and such work must never daemonize or explicitly escape both the operation group and lock-notification FD. Release on clean exit requires the leader's completion marker; an escaped descendant that merely holds the notify pipe then produces a loud warned release instead of retention. A failed command auto-releases while its explicit pre-side-effect validation marker remains active, or after side effects when it exits on its own (status 1-127, no signal) and the full drain observes its group dead and every notification-pipe holder gone; that leaves only the fd-closing escapee residual a clean exit already accepts. Interruptions, lingering group work, a still-open pipe, and controller loss stay locked because detached children cannot be disproved. After verifying no child tools remain, use the reported exact-OID `scripts/pr lock-recover` command. Never bypass or delete these refs manually.
+- For a canary on a registered native review checkout, run
+  `scripts/pr review-setup <PR> --existing-only` from a current qualified wrapper.
+  Both the invoking launcher and the verified selected workflow must support
+  the flag to skip dependency preparation. An older launcher can materialize
+  runtime packages before handing off to a workflow that accepts the flag.
+  With both wrappers qualified, setup verifies checkout identity under the PR
+  operation lock before workflow admission and again when entering review setup.
+  Setup reuses the registered checkout and skips runtime package materialization.
+  A missing checkout or unsupported selected workflow triggers a preflight refusal.
+  Use the selected workflow's regular setup only after confirming the refusal
+  occurred before workflow admission and checkout changes. If setup cannot
+  verify the checkout remained unchanged after qualification, inspect the
+  operation state before continuing. Historical workflows and ordinary
+  `review-setup` retain their existing dependency policy.
 - Materialized wrappers pin selective third-party dependencies to their installed real package directories before handoff, not mutable top-level `node_modules` aliases. The anchored `pr-lib/materialize-dependencies.mjs` owns that set; the child completes it on handoff too, because an older parent may pin fewer packages. Reentry preserves already pinned installations. For anchors predating that helper, the parent performs the same setup against the extracted manifest; older anchors without a manifest retain their original four tooling dependencies. When installed packages are missing or differ from the anchored manifest, the current wrapper prepares the anchor’s own frozen installation before lock acquisition. It never installs into the canonical checkout, a selected tooling checkout, or another anchor’s installation; only selective third-party package directories are pinned. Keep the resolved package installation intact until the supervised command finishes; pinning paths does not copy or freeze package contents. `test/scripts/eager-import-closure.test.ts` checks archived eager imports against copied sources and pinned package exports; keep `pr-lib/wrapper-components.txt` current when that source closure changes. Run `pnpm test test/scripts/eager-import-closure.test.ts -t "PR wrapper inventory"` for the source-side inventory check before exercising extraction. It names missing eager runtime imports, forked children named through `resolveRuntimeProcessEntrypointUrl`, and stale deleted paths; existing shell-launched helpers, workers, and data assets remain explicit inventory roots.
 
 Materialized anchors use `openclaw-pr-anchor-v3.<creator-pid>.<suffix>` directories.
@@ -133,6 +150,35 @@ started with after the selection moves. Never remove the installation named by
 `git worktree remove --force <path>` only after confirming no running consumer uses them, for
 example in a quiet maintenance window. Environment overrides are replaced for that launch
 only; changed lockfiles still need an independent install.
+
+When no tooling root is explicitly selected, a new materialized wrapper can reuse
+an existing published sibling after the canonical installation fails its version
+check. A ready private installation for the verified dependency key takes precedence,
+with its durable hold acquired before projection. The sibling must belong to the same canonical checkout, remain registered
+and full, and match the frozen lockfile and current Node version, ABI, platform
+and architecture. A runtime receipt records the Node selected by pnpm after
+installation. It does not attest earlier build hooks.
+The pnpm-selected Node path must resolve to the current physical executable.
+Matching symlinks qualify. Forwarding scripts are not executed or qualified.
+Empty markers from older publications remain usable by the existing tooling consumers,
+but do not qualify for automatic wrapper reuse. A missing or incompatible sibling
+keeps the private frozen-install path. Explicit selections and inherited package
+pins are unchanged. Discovery never creates or upgrades a shared installation.
+Automatic reuse requires the selected Git's `--no-lazy-fetch` support and a
+selected materializer matching the authenticated bootstrap helper. It checks the
+bounded selected package closure, including transitive and executable links,
+inside the published store before writing pins. If package versions drift, the wrapper
+can try another qualified sibling. A lifetime error or a changed destination stops
+the operation. Selected pins must also match their package names. Without a local
+exports boundary, exact same-name ancestor or global candidates prevent automatic
+reuse. These outside checks inspect metadata only and never read or execute packages.
+Consulted relative search paths prevent automatic reuse because execution can change directories.
+All automatic candidate attempts share a 30-second budget, with a
+10-second limit per package check. An unavailable worktree roster skips optional
+discovery and retains the private installation path. A failed canonical anchor
+read or capability launch stops the operation. Expired automatic Git and package
+checks kill their direct child, while package checks retain an earlier cooperative deadline.
+
 The wrapper still selects and verifies code against the existing trust anchor.
 Installed package versions must exactly match the anchor manifest. On mismatch,
 the current wrapper extracts the authenticated anchor commit into a private
@@ -190,10 +236,73 @@ read set. SQL schemas are executable inputs too: the generator passes them to
 SQLite. To renew an audit, trace the root/workspace hooks and allowed dependency
 builds, update the read set, then set `auditSha256` to SHA-256 of the selected
 `git ls-tree -r -z <revision>` rows (without the final NUL).
-The current audit qualifies Darwin arm64 and its recorded Node ABI; other
-platforms retain full-tree isolation until their dependency builds are audited.
+The audit records Darwin arm64 and a Node ABI. Other runtime combinations retain
+full-tree isolation until their dependency builds are audited.
+
+Changing a manifest always changes the installation key. Some edits leave the
+set of files read during installation unchanged. For example, after editing an
+existing test command, the first PR operation can build a new installation.
+Later source-only revisions can reuse it. Recovery still compares the original
+Git entries and refuses a plan sealed against a different manifest.
+
+`manifestMetadata` lists the exact manifest paths and Git blobs checked during
+the audit. Only those paths qualify. `testCommands` covers the string values of
+existing `test` and `test:*` commands. `staticAssets` covers the
+`openclaw.build.staticAssets` list of source and output string pairs used during
+packaging. The wrapper checks the original audit digest with the pinned blobs,
+then verifies both versions of each changed manifest locally. The comparison
+requires both blobs to be available, at most 1 MiB each and formatted as
+canonical JSON. Changed script names, other field changes and changed modes
+keep full-tree isolation.
+
+When renewing the audit, refresh each pin from the traced revision. Retain a
+field only if the package manager, lifecycle scripts and generators still select
+the same files regardless of its value. A hook that starts running tests or
+copying plugin assets during installation requires a new trace and review.
+
+When a frozen installation must be created, its existing install message names
+the key scope. `audited-inputs` permits reuse across source-only revisions.
+`full-tree` keeps each source tree isolated. The full-tree reason distinguishes
+`audit-missing`, `runtime-mismatch`, `audit-inputs-changed`, and `tracked-dist`.
+Installation validation remains required. A tracked `dist/` tree keeps full-tree
+isolation. Use an audited source-only installation for cross-revision reuse.
+Cache hits and direct tooling-root reuse do not add a diagnostic.
+
+Repeated full-tree installations can consume more disk as source revisions
+advance. Before renewing the audit, trace the complete lifecycle read set,
+including child generators, runtime loaders, data files, workspace hooks, and
+allowed dependency builds. For example, a prepare hook that starts a protocol
+validator generator also brings that generator's inputs and TSX loader into the
+audit. Updating only the digest does not prove that the read set is complete.
+Keep full-tree isolation until that review and runtime qualification are complete.
+
+Cold dependency preparation requires at least 8 GiB available on the destination
+volume. The 8 GiB minimum combines the managed setup policy's 4 GiB setup allowance
+and 4 GiB reserve. Frozen installs check before exporting a stage and again
+immediately before pnpm. At each checkpoint the wrapper first tries to hold
+the matching entry under the metadata lock. If another wrapper published it
+during export, the caller discards its own stage and uses the held entry.
+Shared-tooling replacements check before creating their checkout and again
+before pnpm. After qualifying the staging checkout, the resolver checks the
+keyed and numbered installations again. If a peer published a matching
+installation, the resolver uses it and removes only its own staging checkout.
+If either capacity check refuses a new install, the resolver checks once
+more for a matching publication before reporting the refusal.
+Matching installed donors and existing cache hits skip both capacity checks.
+Unavailable or invalid capacity readings refuse a new installation.
+A late shared-tooling refusal uses the staging cleanup path. Any cleanup failure
+reports the retained path for inspection.
+
+Each check measures the space available at that moment. Another writer can still
+consume space afterward. Lifecycle hooks and a pnpm store on another volume can
+also require additional space. Collection limits, dependency keys, and cache
+ownership remain unchanged.
+
 The current wrapper can prepare dependencies for older retained workflows without
 changing their binding or executing newer workflow code in their place.
+If the authenticated helper predates capacity checks, the launcher measures
+available space itself on a miss at either checkpoint. It never loads an
+alternate helper from the calling checkout.
 
 Each acquisition records an anchor hold in SQLite and marks the installation
 unsettled. Additive tables in the same ledger record operation lifetimes and
@@ -203,17 +312,88 @@ installation, and hold identities before releasing that anchor's holds in SQLite
 The installation becomes settled only when no holds remain. Failed settlement
 retains the recorded holds even if the anchor is already absent.
 
-By default, each ordinary invocation collects before acquiring dependencies, including when
-an installed checkout can supply them. Discovery and explicit recovery commands
+By default, ordinary wrappers collect once per Bash process. Frozen dependency
+bootstrap excludes its requested installation from idle eviction and acquires its
+hold under the same metadata lock. Interrupted transitions can finish first, and
+an older matching install remains reusable when space is too low for a new one.
+If the authenticated helper cannot collect and hold together, the wrapper
+reports its revision when available and skips collection before checking any
+existing projection, installed donor, or private installation. Ordinary holds and
+cold installs still work, but interrupted records cannot be replayed safely
+with that helper. If they block reuse, refresh the owner's qualified
+`origin/main` to a revision supporting safe replay and start a fresh
+invocation, or select a matching installed `OPENCLAW_PR_TOOLING_ROOT`.
+
+The launcher checks a retained workflow's collection policy before preparing
+dependencies. A qualified parent can still replay an interrupted publication
+and hold the requested installation. When the selected helper lacks combined
+collection and hold, automatic deferral starts at dispatch and continues through
+supervised children. Explicit operator deferral also covers the parent.
+Six authenticated legacy helper blobs from
+`7ea78eb47719` through `7f961d1da26f` honor that flag. Six earlier helper
+versions starting at `39b3d94413ba` require a materialized workflow even when
+the canonical checkout matches. These workflows call the authenticated parent
+bootstrap before any local collection. The launcher verifies that the bootstrap
+supports deferral and passes the flag through supervised reentry. It keeps the
+original workflow binding, dependency pins and holds.
+
+The launcher checks the selected Git inventory and extracted bytes directly so
+shallow checkouts need no extra history. A workflow predating the helper can
+still run. Missing expected helpers, shadow files and unknown legacy collectors
+fail verification. If the bootstrap lacks deferral support, keep the binding,
+refresh the owner's qualified `origin/main` and retry from a current trusted
+wrapper. Remove these compatibility checks once retained workflows all support
+combined collection and hold.
+
+Installed checkouts and matching donors also collect. Same-process anchor handoff
+keeps the collection marker. Supervised reentry uses its own process marker while
+the existing installation hold protects reuse. Discovery and explicit recovery commands
 retain their independent bootstrap behavior. Collection keeps the four most recently used
 settled installations with no holds. Reuse order comes from the ledger's
 sequence, not filesystem modification times. Held or unsettled installations
 remain protected until their lifetime evidence permits settlement. Collection
-retires at most four anchor, stage, or entry directories per invocation; subsequent
-invocations drain a larger backlog. This bounds deletion count, not the time to
-inspect or remove one directory. It rechecks physical identities and never follows
-aliases. The metadata critical section also has an inherited kernel lock, so a
+retires at most four anchor, stage, or entry directories per sweep. Subsequent
+sweeps drain a larger backlog.
+
+If an interrupted rename leaves the requested directory without an installation
+record, the collector prioritizes its recorded transition, including any publisher
+lifetimes and competing stages for that key. Recovery can use all four slots.
+It retires eligible competing stages before resolving an interrupted publication,
+regardless of filename order. The installer receives a stage only after its
+directory identity is recorded. An intent with no recorded identity, no stage
+and a verified lease cannot own a published directory or block its recovery.
+The collector clears that intent only after its lease settles. If the private
+stage already exists, it must also be empty. A nonempty stage triggers a
+warning and retains its lease and transition. The collector leaves any
+competing publication in place and continues unrelated evictions.
+
+Lookup and standalone collection recheck ownership under the lock after
+settlement. A failed installer can remove its stage, so exactly one missing
+stage must match a published directory. The collector clears other recorded
+stages only after verifying distinct identities and settled leases. A stale
+eviction cannot claim a pending publication even if an inode was reused.
+If only an interrupted eviction matches, it can detach the old directory
+without claiming a different installer's stage or a legacy record.
+Ambiguous identities and live publishers still protect their directories.
+When more than four settled, unheld, noncurrent installations are eligible at
+the start and recovery leaves a slot, the collector reserves one for eviction.
+It reselects under the same lock after settlement to preserve the four newest
+eligible installations and the requested entry.
+
+After successful lock release, the collector rechecks and removes directories
+whose detach completed, even when a later transition or removal failed.
+Failed unlocks and identity changes retain the affected directories. The
+collector reports cleanup failures without masking a refused hold.
+Reclaimed bytes and removal time depend on the selected entries.
+The collector rechecks physical identities and never follows aliases.
+The metadata critical section also has an inherited kernel lock, so a
 killed owner cannot strand its mutex or abandon a still-running deletion helper.
+
+Wrappers wait up to one second for cache metadata. While the lock has a live
+owner, they allow up to 60 seconds total from the first attempt, the time
+allowed for one lifetime inspection. If that owner dies or disappears, they wait
+at most one more second unless another live owner takes over, which does not
+restart the 60 seconds. If the cache stays busy, leave the lock in place.
 
 Stage intent commits before directory creation. Publication keeps that intent
 until the installation and hold commit; eviction records detach intent in the
@@ -781,8 +961,8 @@ and that no retained `tooling-recover` obligation remains. Evidence alone grants
 no release authority. Preserve this exclusion until the outcome is reconciled.
 
 The dry run scans processes once; release rescans immediately before each anchor.
-Scans run outside the metadata mutex, which other wrappers wait on for at most one
-second. Each checks creator PIDs, process groups, command lines, and open files.
+Scans run outside the metadata mutex. Each checks creator PIDs, process groups,
+command lines, and open files.
 A live same-user creator or process in its group blocks release;
 PID reuse by the same user intentionally delays it, while a foreign-user PID is
 recorded separately. Any process referencing an anchor basename or one of its

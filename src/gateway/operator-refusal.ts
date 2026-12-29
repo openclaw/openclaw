@@ -132,6 +132,10 @@ const refusalCauses = {
     why: "Running, enabling, or changing a host command requires administrator access.",
     nextStep: "Ask an administrator with operator.admin to perform this action.",
   },
+  "automation-owner-account-run": {
+    why: "This automation runs on its owner's personal account.",
+    nextStep: "Ask its owner or an administrator to run it.",
+  },
   "automation-shared-owner-required": {
     why: "Only the OpenClaw ID owner signed in as Shared owner with administrator access can take ownership this way.",
     nextStep: "Select an available personal profile instead.",
@@ -275,6 +279,15 @@ const automationEditMessages = {
     "This automation is paused until the new owner accepts it. Ask them to choose “Accept and use my account”.",
   changed:
     "This automation changed after it was approved. Create a new one with the instructions you want.",
+  owner: "Only this automation’s owner or an administrator can change it.",
+  takeOwnership:
+    "To change what this automation does, take ownership of it on the Automations page first.",
+  separately: "Change this automation’s owner and what it does in separate saves.",
+  enableSeparately: "Save this change first, then turn the automation on.",
+  ownerApproval:
+    "This automation changed after its owner approved it. Ask the owner to review and save it again.",
+  ownAuthorization:
+    "This automation has its own script, app or process authorization, so only its owner can change what it does. Make your own copy instead.",
   device:
     "You can’t save this automation on this device. Open it on a device signed in to the owner’s account.",
 };
@@ -309,6 +322,12 @@ export class GatewaySecretChangedRefusal extends OperatorRefusalError {
 }
 
 export class CronPermissionRefusal extends OperatorRefusalError {}
+
+export function refuseCronOwnerAccountRun(): CronPermissionRefusal {
+  return new CronPermissionRefusal("automation-owner-account-run", {
+    action: "run this automation",
+  });
+}
 
 export function refuseMissingCronPinnedAccount(cause: unknown): OperatorRefusalError {
   return new OperatorRefusalError("automation-account-missing", {

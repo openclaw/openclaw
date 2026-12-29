@@ -17,10 +17,7 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../../test-utils/openclaw-test-state.js";
-import {
-  InactiveAdmittedRunError,
-  prepareSystemAgentRunAdmission,
-} from "../../admitted-run-context.js";
+import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
 import { createEmbeddedModelState } from "../../embedded-agent-subscribe.model-state.js";
 import {
   createAssistant,
@@ -378,7 +375,6 @@ describe("runEmbeddedAttemptExecutionPhase", () => {
           await work.toBe(cancelled);
         } else {
           await work.toThrow("active admitted run");
-          await work.toBeInstanceOf(InactiveAdmittedRunError);
         }
         expect(fixture.setContextReplacementHook).not.toHaveBeenCalled();
         expect(mocks.installStreamGuards).not.toHaveBeenCalled();

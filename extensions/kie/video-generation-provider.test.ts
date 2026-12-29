@@ -146,6 +146,17 @@ it.each([
   expect(result.ignoredOverrides).toEqual([{ key: "durationSeconds", value: 10 }]);
 });
 
+it("keeps the completed task ID after both download attempts fail", async () => {
+  vi.useFakeTimers();
+  postResponse({ code: 200, data: { taskId: "task-1" } });
+  taskResponse({ state: "success", response: RESULT });
+  fetchWithTimeoutMock.mockImplementation(async () => new Response(null, { status: 503 }));
+  const outcome = expect(generate()).rejects.toThrow(/503.*task-1/);
+  await Promise.all([outcome, vi.runAllTimersAsync()]);
+  expect(postJsonRequestMock).toHaveBeenCalledOnce();
+  expect(fetchWithTimeoutMock).toHaveBeenCalledTimes(3);
+});
+
 it.each<{ error: string; request: Request; data?: unknown }>([
   { error: "does not support video or audio", request: { inputVideos: [{ url: OUTPUT }] } },
   { error: "at most one input image", request: { inputImages: [{ url: IMAGE }, { url: IMAGE }] } },

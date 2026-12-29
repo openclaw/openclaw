@@ -38,6 +38,8 @@ const findVerifiedGatewayListenerPidsOnPortSync = vi.fn<
 >(() => []);
 const signalVerifiedGatewayPidSync =
   vi.fn<typeof import("../../infra/gateway-processes.js").signalVerifiedGatewayPidSync>();
+const stopVerifiedGatewayPid =
+  vi.fn<typeof import("../../infra/gateway-processes.js").stopVerifiedGatewayPid>();
 const gatewayProcessChecks = createGatewayProcessExpectations(
   findVerifiedGatewayListenerPidsOnPortSync,
   signalVerifiedGatewayPidSync,
@@ -104,6 +106,7 @@ vi.mock("../../infra/gateway-processes.js", () => ({
     ...args: Parameters<typeof findVerifiedGatewayListenerPidsOnPortSync>
   ) => findVerifiedGatewayListenerPidsOnPortSync(...args),
   signalVerifiedGatewayPidSync,
+  stopVerifiedGatewayPid,
   formatGatewayPidList: (pids: number[]) => formatGatewayPidList(pids),
 }));
 
@@ -240,6 +243,10 @@ describe("runDaemonRestart health checks", () => {
     delete process.env.OPENCLAW_CONTAINER_HINT;
     delete process.env.OPENCLAW_SUPERVISOR_MODE;
     vi.resetAllMocks();
+    stopVerifiedGatewayPid.mockImplementation(async (pid, context) => {
+      signalVerifiedGatewayPidSync(pid, "SIGTERM", context);
+      return pid;
+    });
     readActiveGatewayLockPort.mockResolvedValue(undefined);
     service.readRuntime.mockResolvedValue({ status: "stopped" });
     service.restart.mockResolvedValue({ outcome: "completed" });
@@ -576,6 +583,26 @@ describe("runDaemonRestart health checks", () => {
       stopWhenNotLoaded: true,
     });
     expectNoCalls(service.readCommand, loadConfig, resolveGatewayPort);
+  });
+
+  it("reports and audits the release launcher it stopped instead of the listener", async () => {
+    findVerifiedGatewayListenerPidsOnPortSync.mockReturnValue([4300]);
+    stopVerifiedGatewayPid.mockResolvedValueOnce(9300);
+
+    const outcome = await runDaemonStop({ json: true });
+
+    expect(stopVerifiedGatewayPid).toHaveBeenCalledExactlyOnceWith(4300, {
+      env: process.env,
+      port: 18789,
+    });
+    expect(outcome).toEqual({
+      result: "stopped",
+      message: "Gateway stop signal sent to unmanaged process on port 18789: 9300.",
+    });
+    expect(appendGatewayLifecycleAuditLog).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ action: "stop", mode: "sigterm", pid: 9300 }),
+    );
   });
 
   it("stops the active lock port when the configured port has drifted", async () => {

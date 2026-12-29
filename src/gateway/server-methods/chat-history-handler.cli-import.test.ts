@@ -607,6 +607,21 @@ it("makes room for a proven pre-tool prefix on a packed tail without losing back
           expect(page.inFlightRun).toEqual({ runId, text: "", events: [] });
         }
       }
+      context.chatRunState.clearRun(runId);
+      const wake = { phase: "start", continuation: { source: "exec" } };
+      context.chatRunState.recordProgressEvent(runId, {
+        runId,
+        seq: 1,
+        ts: timestamp + 3,
+        stream: "lifecycle",
+        data: wake,
+      });
+      const woken = await read({ maxBytes });
+      expect(pageBytes(woken) + bytes(woken.inFlightRun)).toBeLessThanOrEqual(maxBytes);
+      expect(woken.inFlightRun?.events).toMatchObject([{ data: wake }]);
+      expect(woken.messages.length).toBeGreaterThan(0);
+      expect(woken.messages).toEqual(all.messages.slice(-woken.messages.length));
+      expect(woken.hasMore).toBe(true);
     } finally {
       release();
       registration.cleanup();

@@ -82,10 +82,6 @@ flow:
                 params: [candidate]
                 expr: "candidate.conversation.id === 'qa-operator' && candidate.text.includes(config.expectedReply)"
             - expr: liveTurnTimeoutMs(env, 30000)
-        - assert:
-            expr: "outbound.text.includes(config.expectedReply)"
-            message:
-              expr: "`missing empty-response recovery marker: ${outbound.text}`"
         - call: sleep
           args:
             - 300

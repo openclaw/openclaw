@@ -98,9 +98,16 @@ it.skipIf(process.platform === "win32")(
       }
     };
     const queued = () =>
-      queuedRows().map(({ key, message }) =>
-        message.includes(SAVED) ? "saved" : key.split(":")[0],
+      queuedRows().flatMap(({ key, message }) =>
+        message.includes(SAVED)
+          ? ["saved"]
+          : (message.match(/COMMAND-[\w-]+/g) ?? [""]).map(
+              (output) => `${key.split(":")[0]} ${output}`,
+            ),
       );
+    const finished = RESULTS.slice(0, commands)
+      .map(({ output }) => `exec ${output}`)
+      .toSorted();
     let client: GatewayClient | undefined;
     const send = (message: string) =>
       client!.request("chat.send", {
@@ -119,13 +126,18 @@ it.skipIf(process.platform === "win32")(
       });
       await send("Start three background commands.");
       await vi.waitUntil(() => requests.length === 1, { timeout: 90_000 });
-      await vi.waitFor(() => expect(queued()).toEqual(["exec", "exec", "exec"]), {
+      await vi.waitFor(() => expect(queued().toSorted()).toEqual(finished), {
         timeout: 60_000,
       });
       await send(SAVED);
-      await vi.waitFor(() => expect(queued()).toEqual(["exec", "exec", "exec", "saved"]), {
-        timeout: 30_000,
-      });
+      await vi.waitFor(
+        () => {
+          const entries = queued();
+          expect(entries.pop()).toBe("saved");
+          expect(entries.toSorted()).toEqual(finished);
+        },
+        { timeout: 30_000 },
+      );
 
       // One more command finishes while the saved ones are still waiting.
       commands = RESULTS.length;

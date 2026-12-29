@@ -205,6 +205,24 @@ describe("mergeAttemptToolMediaPayloads", () => {
     },
   );
 
+  it.each([undefined, [{ text: "Ready.", mediaUrls: ["/tmp/explicit.png"] }]])(
+    "remembers which file a tool created when another tool returned a web image",
+    (payloads) => {
+      const [voice] = voiceBatch.toolMediaUrls;
+      const batch = { toolMediaUrls: [voice!, imageUrl], toolCreatedMediaUrls: [voice!] };
+      for (const replies of [
+        mergeAttemptToolMediaPayloads({ ...batch, payloads }) ?? [],
+        pending(batch).merge({ payloads }) ?? [],
+      ]) {
+        const owner = replies.find((reply) => reply.mediaUrls?.includes(voice!));
+        expect(owner?.trustedLocalMedia).toBeFalsy();
+        expect(
+          replies.map((reply) => getReplyPayloadMetadata(reply)?.toolCreatedMediaUrls),
+        ).toEqual(replies.map((reply) => (reply === owner ? [voice] : undefined)));
+      }
+    },
+  );
+
   it("keeps unmatched local Markdown visible without selecting it", () => {
     const input = "Caption\n\n![not tool media](/tmp/unrelated.png)";
 

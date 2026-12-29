@@ -982,6 +982,27 @@ describe("notification intents", () => {
     expect(intents.map((intent) => intent.category)).toEqual(["agent-finished", "agent-finished"]);
   });
 
+  it("announces a hidden helper only once a person has written to it", () => {
+    const { intents, destination } = recordingDestination();
+    const delivery = createNotificationDelivery([destination]);
+    const sessionKey = "agent:main:subagent:helper";
+    registered("run-helper", { sessionKey, hiddenHelper: true });
+    const finish = () =>
+      delivery.handleEvent(
+        "chat",
+        { state: "final", runId: "run-helper", sessionKey, message: reply },
+        { agentId: "main", sessionKeys: [sessionKey], ...run("run-helper") },
+      );
+    finish();
+    expect(intents).toHaveLength(0);
+
+    const { replyOperation } = createMockReplyOperation();
+    markReplyOperationUserReplyAccepted(replyOperation, "required");
+    mocks.operationByRunId.mockReturnValueOnce(replyOperation);
+    finish();
+    expect(intents.map((intent) => intent.category)).toEqual(["agent-finished"]);
+  });
+
   it("announces agent finished as session news, only for a run that replied", () => {
     const { intents, destination } = recordingDestination();
     const delivery = createNotificationDelivery([destination]);

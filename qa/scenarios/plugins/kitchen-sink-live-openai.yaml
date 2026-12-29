@@ -389,13 +389,6 @@ flow:
                 params: [candidate]
                 expr: "candidate.conversation.id === 'qa-operator' && (candidate.text.includes('KITCHEN-SINK-OPENAI-OK') || normalizeLowercaseStringOrEmpty(candidate.text).includes(config.blockedReplyNeedle))"
             - expr: liveTurnTimeoutMs(env, config.outboundTimeoutMs)
-        - set: normalizedOpenAiReply
-          value:
-            expr: "normalizeLowercaseStringOrEmpty(openaiReply.text)"
-        - assert:
-            expr: "openaiReply.text.includes('KITCHEN-SINK-OPENAI-OK') || normalizedOpenAiReply.includes(config.blockedReplyNeedle)"
-            message:
-              expr: "`Kitchen Sink live turn neither completed nor surfaced the plugin block: ${openaiReply.text}`"
       detailsExpr: "{ openaiReply: openaiReply.text }"
 
     - name: records gateway CPU evidence and checks RSS/log anomalies

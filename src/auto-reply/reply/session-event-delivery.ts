@@ -72,6 +72,18 @@ export function createSessionEventReplyDelivery(params: {
   const job = params.options.scheduledAutomation?.job;
   const runStartedAt = job?.state.runningAtMs ?? Date.now();
   let labeled = false;
+  const conversation = () => {
+    const target = params.target();
+    if (
+      params.options.deliver === false ||
+      params.options.execDelivery !== undefined ||
+      target?.deliver === false
+    ) {
+      return undefined;
+    }
+    const route = params.route() ?? target?.deliveryContext;
+    return { route: route?.channel === INTERNAL_MESSAGE_CHANNEL ? undefined : route };
+  };
   const state: {
     delivered: boolean;
     deliveredRoutes: DeliveryContext[];
@@ -81,6 +93,7 @@ export function createSessionEventReplyDelivery(params: {
     deliveryError?: string;
     summary?: string;
     readonly channelRoute: DeliveryContext | undefined;
+    readonly shownInSession: boolean;
     deliver: (payload: ReplyPayload, kind: "tool" | "block" | "final") => Promise<void>;
   } = {
     delivered: false,
@@ -88,15 +101,12 @@ export function createSessionEventReplyDelivery(params: {
     deliveryAttempted: false,
     deliveryAmbiguous: false,
     get channelRoute() {
-      const target = params.target();
-      const route = params.route() ?? target?.deliveryContext;
-      return params.options.deliver === false ||
-        params.options.execDelivery !== undefined ||
-        target?.deliver === false ||
-        !route?.channel ||
-        route.channel === INTERNAL_MESSAGE_CHANNEL
-        ? undefined
-        : route;
+      const route = conversation()?.route;
+      return route?.channel ? route : undefined;
+    },
+    get shownInSession() {
+      const current = conversation();
+      return current !== undefined && !current.route?.channel;
     },
     async deliver(payload, kind) {
       await params.prepareCurrent();

@@ -54,6 +54,7 @@ function offsetOwner(
     releaseAnchor: () => {},
     motionSettled: () => {},
     canFollowEnd: () => false,
+    followEnd: () => {},
     isProgrammaticScroll: () => isTranscriptProgrammaticScroll(state, element),
     cancelScroll: () => {},
     onLayoutCorrection: () => {},
@@ -288,6 +289,51 @@ it("keeps maintenance and active commands owned until the committed viewport set
   element.scrollTop = 800;
   expect(isTranscriptProgrammaticScroll(state, element)).toBe(false);
 });
+
+it.each(["arrival", "travelling", "interrupted"] as const)(
+  "renews a smooth Latest request only at its former end after row growth (%s)",
+  (phase) => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const element = document.createElement("div");
+    let height = 1000;
+    Object.defineProperties(element, {
+      clientHeight: { value: 200 },
+      scrollHeight: { get: () => height },
+    });
+    const state = new TranscriptOffsetState();
+    const issued = element.scrollHeight - element.clientHeight;
+    const command = { target: "end", behavior: "smooth", offset: issued } as const;
+    state.scrollCommand = command;
+    const virtualizer = offsetVirtualizer(element, 40);
+    virtualizer.targetWindow = window;
+    const followEnd = vi.fn();
+    const cancelScroll = vi.fn(() => {
+      state.scrollCommand = null;
+    });
+    onTestFinished(
+      observeTranscriptOffset(
+        offsetOwner(state, element, { canFollowEnd: () => true, followEnd, cancelScroll }),
+        virtualizer,
+        vi.fn(),
+      ),
+    );
+
+    height += 40;
+    element.scrollTop = phase === "travelling" ? issued - 2 : issued;
+    element.dispatchEvent(new Event("scroll"));
+    expect(followEnd).not.toHaveBeenCalled();
+    if (phase === "interrupted") {
+      element.dispatchEvent(new WheelEvent("wheel", { deltaY: -40 }));
+    }
+    vi.advanceTimersByTime(virtualizer.options.isScrollingResetDelay);
+    expect(followEnd).toHaveBeenCalledTimes(phase === "arrival" ? 1 : 0);
+    expect(state.scrollCommand).toBe(phase === "interrupted" ? null : command);
+    expect(cancelScroll).not.toHaveBeenCalledWith(true);
+  },
+);
 
 it.each([undefined, 1000])(
   "keeps latest through a temporary native end clamp (issued target: %s)",

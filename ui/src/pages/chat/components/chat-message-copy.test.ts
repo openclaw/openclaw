@@ -14,6 +14,30 @@ afterEach(() => {
 
 describe("message copy actions", () => {
   it.each(["user", "assistant"])(
+    "keeps Copy on a shortened %s row without a recovery path",
+    (role) => {
+      const container = document.createElement("div");
+      mountSolid(
+        MessageGroup,
+        {
+          group: createMessageGroup(
+            {
+              role,
+              content: "First line\n...(truncated)...",
+              __openclaw: { id: "message-1", truncated: true, reason: "display-cap" },
+            },
+            role,
+          ),
+          options: { showReasoning: true, showToolCalls: true },
+        },
+        container,
+      );
+      expect(container.textContent).toContain("First line");
+      expect(container.querySelector('button[aria-label="Copy as markdown"]')).not.toBeNull();
+    },
+  );
+
+  it.each(["user", "assistant"])(
     "copies each %s message's full markdown without Reply enabled",
     (role) => {
       vi.useFakeTimers();
