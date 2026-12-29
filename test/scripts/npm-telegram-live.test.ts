@@ -139,11 +139,16 @@ ${hotpath}`,
     expect(calls).toEqual([["plugins", "install", "--help"]]);
     throw result.error ?? new Error(result.stderr);
   }
-  expect(calls.some(([command]) => command === "onboard")).toBe(true);
-  return calls.filter(
+  const onboard = calls.findIndex(([command]) => command === "onboard");
+  expect(onboard).toBeGreaterThan(-1);
+  const installs = calls.filter(
     ([command, action, ...args]) =>
       command === "plugins" && action === "install" && !(args.length === 1 && args[0] === "--help"),
   );
+  for (const install of installs) {
+    expect(calls.indexOf(install)).toBeLessThan(onboard);
+  }
+  return installs;
 }
 
 it("keeps bounded installation and redacted runtime logging", () => {
@@ -280,18 +285,21 @@ it.each(["packed-tarball", "prepared-package-set"])(
   },
 );
 
-it("installs the exact sealed Codex companion for mounted candidates", () => {
-  expect(
-    runHotpathCandidate({
-      candidateVersion: "2026.11.10",
-      sourceKind: "packed-tarball",
-      packageSpec: "openclaw@2026.11.9",
-      installedVersion: "2026.11.10",
-    }),
-  ).toEqual([
-    ["plugins", "install", "npm:@openclaw/codex@2026.11.10", "--pin", "--accept-capabilities"],
-  ]);
-});
+it.each(["packed-tarball", "npm-package"])(
+  "uses the sealed Codex companion ahead of the npm spec for %s",
+  (sourceKind) => {
+    expect(
+      runHotpathCandidate({
+        candidateVersion: "2026.11.10",
+        sourceKind,
+        packageSpec: "openclaw@2026.11.9",
+        installedVersion: "2026.11.10",
+      }),
+    ).toEqual([
+      ["plugins", "install", "npm:@openclaw/codex@2026.11.10", "--pin", "--accept-capabilities"],
+    ]);
+  },
+);
 
 it("adds loadable private SDK exports without replacing existing harness exports", () => {
   const root = mkTempRoot();
