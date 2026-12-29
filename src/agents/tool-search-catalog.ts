@@ -30,6 +30,7 @@ import { participationToolMatcher } from "./participation-ceiling.js";
 import { readToolInputHint, readToolOutputHint } from "./published-tool-schema-hints.js";
 import type { ToolDefinition } from "./sessions/index.js";
 import { isCoreCodingSurfaceToolName } from "./tool-catalog.js";
+import { toolPolicyNames } from "./tool-operation-identity.js";
 import { filterToolEntries } from "./tool-operation-policy.js";
 import { createToolExecutionMatcher, normalizeToolPolicyName } from "./tool-policy-shared.js";
 import { createFamilyVisibility, dispatchRepeatable } from "./tool-search-catalog-visibility.js";
@@ -736,8 +737,9 @@ export function applyToolCatalogCompaction(
         }
         return (
           unique.has(tool.name) &&
+          !catalogRef.clientToolNames?.has(normalizeToolPolicyName(tool.name)) &&
           isAgentToolExecutionAvailable(tool) &&
-          (!allowed || allowed(tool.name))
+          (!allowed || toolPolicyNames(tool).some(allowed))
         );
       });
       pluginDefaults = new Set(params.selectPluginTools(eligible, direct));

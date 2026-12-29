@@ -104,7 +104,9 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       }
       if (
         deferredBySelector &&
-        (search.include || getPluginToolMeta(match)?.alwaysLoadedRank === undefined) &&
+        (!definitions ||
+          search.include ||
+          getPluginToolMeta(match)?.alwaysLoadedRank === undefined) &&
         getPluginToolMeta(match)?.mcp &&
         deferredBySelector({ source: "mcp", name })
       ) {
@@ -167,6 +169,16 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       toolsEnabled,
     } = preparedToolBase;
     const { clientTools, uncompactedEffectiveTools: currentTools } = input.bundleTools;
+    if (
+      catalogRef &&
+      search.exclude &&
+      !search.include &&
+      !input.preparedToolBase.codeModeControlsEnabledForRun
+    ) {
+      catalogRef.clientToolNames = clientTools?.length
+        ? new Set(clientTools.map((tool) => normalizeToolPolicyName(tool.function.name)))
+        : undefined;
+    }
     if (refreshListing && readToolPin) {
       const { names } = restorePinPlacement(currentTools);
       if (catalogRef && names) {
@@ -518,13 +530,12 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
           next = first;
         }
         catalogRef.sessionPinnedToolNames = next;
-        if (!catalogChanged) {
-          const pinnedMcp = next && selectDirectMcpToolNames(tools, next, toolSearchConfig);
+        if (!catalogChanged && next) {
+          const pinnedMcp = selectDirectMcpToolNames(tools, next, toolSearchConfig);
           catalogChanged = entries.some((entry) =>
             entry.source === "mcp"
-              ? Boolean(entry.directVisible) !== (pinnedMcp?.has(entry.name) === true)
-              : next !== undefined &&
-                !TOOL_SEARCH_CONTROL_TOOL_NAMES.has(entry.name) &&
+              ? Boolean(entry.directVisible) !== pinnedMcp.has(entry.name)
+              : !TOOL_SEARCH_CONTROL_TOOL_NAMES.has(entry.name) &&
                 (next.has(entry.name)
                   ? !entry.directVisible
                   : entry.directVisible &&
