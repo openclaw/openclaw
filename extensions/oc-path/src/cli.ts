@@ -1,5 +1,5 @@
 import { isUtf8 } from "node:buffer";
-import nodeFs, { constants as fsConstants, promises as fs } from "node:fs";
+import { constants as fsConstants, promises as fs } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 import { resolve as resolvePath } from "node:path";
 import { overwriteFileHandle } from "@openclaw/fs-safe/advanced";
@@ -221,7 +221,7 @@ function formatUnifiedDiff(oldBytes: string, newBytes: string, fsPath: string): 
 
 type OcPathWriteFailure = {
   readonly error: unknown;
-  readonly original: "untouched" | "kept" | "unconfirmed" | "unsaved";
+  readonly original: "untouched" | "kept" | "unconfirmed";
 };
 
 const SYNC_UNSUPPORTED_CODES = new Set(["EINVAL", "ENOSYS", "ENOTSUP", "EOPNOTSUPP", "EPERM"]);
@@ -236,6 +236,31 @@ async function syncOcPathFile(handle: FileHandle): Promise<void> {
   }
 }
 
+async function checkOcPathFileCanGrow(handle: FileHandle, nextSize: number): Promise<void> {
+  const { size } = await handle.stat();
+  if (nextSize <= size) {
+    return;
+  }
+  try {
+    await handle.truncate(nextSize);
+  } finally {
+    await handle.truncate(size);
+  }
+}
+
+async function restoreOcPathFile(handle: FileHandle, original: Buffer): Promise<boolean> {
+  const holdsOriginal = async () => {
+    const length = original.length + 1;
+    const { buffer, bytesRead } = await handle.read(Buffer.alloc(length), 0, length, 0);
+    return buffer.subarray(0, bytesRead).equals(original);
+  };
+  if (!(await holdsOriginal())) {
+    await overwriteFileHandle(handle, original);
+  }
+  await syncOcPathFile(handle);
+  return holdsOriginal();
+}
+
 async function overwriteOcPathFile(
   fsPath: string,
   originalText: string,
@@ -247,30 +272,17 @@ async function overwriteOcPathFile(
   } catch (error) {
     return { error, original: "untouched" };
   }
-  const original = Buffer.from(originalText, "utf8");
   const next = Buffer.from(nextText, "utf8");
-  const extendFile = () => {
-    if (next.length > original.length) {
-      nodeFs.ftruncateSync(handle.fd, next.length);
-    }
-  };
-  const holdsOriginal = async () =>
-    (await handle.readFile().catch(() => null))?.equals(original) === true;
   let failure: OcPathWriteFailure | null = null;
   try {
-    await overwriteFileHandle(handle, next, { beforeWrite: extendFile });
+    await checkOcPathFileCanGrow(handle, next.length);
+    await overwriteFileHandle(handle, next);
+    await syncOcPathFile(handle);
   } catch (error) {
-    failure = { error, original: (await holdsOriginal()) ? "kept" : "unconfirmed" };
-  }
-  if (failure === null) {
-    try {
-      await syncOcPathFile(handle);
-    } catch (error) {
-      const restored = await overwriteFileHandle(handle, original)
-        .then(() => syncOcPathFile(handle))
-        .then(holdsOriginal, () => false);
-      failure = { error, original: restored ? "kept" : "unsaved" };
-    }
+    const isRestored = await restoreOcPathFile(handle, Buffer.from(originalText, "utf8")).catch(
+      () => false,
+    );
+    failure = { error, original: isRestored ? "kept" : "unconfirmed" };
   }
   try {
     await handle.close();
@@ -289,18 +301,13 @@ function describeWriteFailure(fsPath: string, failure: OcPathWriteFailure): stri
   if (failure.original === "kept") {
     return (
       `${prefix}The file was left unchanged. ` +
-      "Check that you can write the file and that the volume has free space, then retry."
-    );
-  }
-  if (failure.original === "unsaved") {
-    return (
-      `${prefix}The disk did not confirm the edit, so the edit may be lost or the file incomplete. ` +
-      "Check that the volume has free space, then check the file before retrying."
+      "Check that you can write to the file and that the volume has free space, then retry."
     );
   }
   return (
-    `${prefix}Check that you can write the file and that the volume has free space. A write that ` +
-    "failed partway may have left the file incomplete, so restore it from a backup before retrying."
+    `${prefix}The edit may be lost, or the file may be incomplete or corrupted. Check that you can ` +
+    "write to the file and that the volume has free space. Then check the file before retrying. " +
+    "If it is incomplete or corrupted, restore it from a backup."
   );
 }
 
