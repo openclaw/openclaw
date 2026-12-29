@@ -222,24 +222,7 @@ internal fun PreparedChatHistory.buildTimeline(
         }
       }
       if (stream != null && !streamLive) {
-        val answer = ChatTimelineItem.StreamingAssistant(stream)
-        if (replyPrompt == null) {
-          add(historyStart, answer)
-        } else {
-          val sendKey = replyPrompt.idempotencyKey?.trim()?.takeIf { it.isNotEmpty() }
-          var endOfTurn = historyStart
-          for (index in historyStart until size) {
-            val item = get(index)
-            val message = (item as? ChatTimelineItem.Message)?.message
-            val sameSend = sendKey != null && message?.idempotencyKey?.trim() == sendKey
-            val samePrompt = message?.role == "user" && (message.id == replyPrompt.id || sameSend)
-            if (samePrompt || (replyRunId != null && item.continuesRun(replyRunId))) {
-              add(endOfTurn, answer)
-              break
-            }
-            if (item.startsTurn()) endOfTurn = index + 1
-          }
-        }
+        add(finishedReplyIndex(historyStart, replyPrompt, replyRunId), ChatTimelineItem.StreamingAssistant(stream))
       }
     }
   val items = projectToolActivity(sourceItems, pendingToolCalls)
@@ -272,12 +255,33 @@ internal fun PreparedChatHistory.buildTimeline(
   )
 }
 
-// A run can keep producing output after a history divider.
+private fun List<ChatTimelineItem>.finishedReplyIndex(
+  historyStart: Int,
+  prompt: ChatMessage?,
+  runId: String?,
+): Int {
+  val sendKey = prompt?.idempotencyKey?.trim()?.takeIf { it.isNotEmpty() }
+  var endOfTurn = historyStart
+  var fallback = historyStart
+  for (index in historyStart until size) {
+    val item = this[index]
+    if (runId != null && item.continuesRun(runId)) return endOfTurn
+    val message = (item as? ChatTimelineItem.Message)?.message
+    if (message?.role == "user") {
+      val sameSend = sendKey != null && message.idempotencyKey?.trim() == sendKey
+      if (prompt == null) fallback = index + 1
+      if (message.id == prompt?.id || sameSend) fallback = endOfTurn
+    }
+    if (item.startsTurn()) endOfTurn = index + 1
+  }
+  return fallback
+}
+
 private fun ChatTimelineItem.continuesRun(runId: String): Boolean =
   when (this) {
     is ChatTimelineItem.Message -> {
       when (message.role) {
-        "user" -> message.steerTargetRunId == runId
+        "user" -> (message.steerTargetRunId ?: message.runId) == runId
         "assistant" -> !message.isForwardedBoundary() && (message.runId ?: knownRunIds.singleOrNull()) == runId
         else -> false
       }

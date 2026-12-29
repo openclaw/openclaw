@@ -19,6 +19,29 @@ import org.junit.Test
 
 class ChatTimelineTest {
   @Test
+  fun restoredReplyStaysWithItsProgressWhenThePromptIsOutsideThePage() {
+    val progress = textMessage("work", "assistant", "Checking trains").copy(phase = "commentary", runId = "run-a")
+    val next = textMessage("b", "user", "Tickets").copy(runId = "run-b")
+
+    fun order(
+      rows: List<ChatMessage>,
+      prompt: ChatMessage? = null,
+    ): List<String> {
+      val history = prepareChatHistory(rows, "agent:main:reader", mainSessionKey = "main")
+      val timeline = history.buildTimeline(1, emptyList(), "Take the train", activeRunId = "run-b", streamLive = false, replyPrompt = prompt, replyRunId = "run-a")
+      return timeline.items.asReversed().map(::chatTimelineItemKey)
+    }
+
+    val expected = listOf("message:work", "stream", "message:b", "thinking")
+    assertEquals(expected, order(listOf(progress, next)))
+    assertEquals(expected, order(listOf(progress, next), prompt = next))
+    val original = textMessage("a", "user", "Route").copy(runId = "run-a")
+    assertEquals(listOf("message:a", "stream", "message:b", "thinking"), order(listOf(original, next)))
+    assertEquals(listOf("stream", "message:b", "thinking"), order(listOf(next)))
+    assertEquals(listOf("stream", "thinking"), order(emptyList()))
+  }
+
+  @Test
   fun finishedReplyFollowsItsRunAcrossCompaction() {
     val prompt = textMessage("a", "user", "Route").copy(runId = "run-a")
     val divider = textMessage("divider", "system", "Compaction").copy(transcriptMarker = ChatTranscriptMarker("compaction", "saved"))
