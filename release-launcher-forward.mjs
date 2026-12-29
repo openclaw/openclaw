@@ -87,6 +87,7 @@ export async function forwardToReleaseLauncher(rootUrl, beforeProfileLaunch) {
   const marker = readLauncher(root);
   let launcher;
   if (
+    beforeProfileLaunch &&
     process.platform === "linux" &&
     path.basename(path.dirname(root)) === "node_modules" &&
     process.argv.some((arg) => arg === "--profile" || arg.startsWith("--profile="))
@@ -95,7 +96,7 @@ export async function forwardToReleaseLauncher(rootUrl, beforeProfileLaunch) {
       .then(({ resolveProfileLauncher }) => resolveProfileLauncher(root, marker))
       .catch(() => null);
     launcher = trustedLauncher(candidate);
-    if (launcher && (await beforeProfileLaunch?.())) {
+    if (launcher && (await beforeProfileLaunch())) {
       return true;
     }
   }

@@ -1,5 +1,8 @@
 import { statSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizePathForComparison } from "../config/paths.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
 import {
@@ -11,6 +14,11 @@ import { resolveCliArgvInvocation } from "./argv-invocation.js";
 import { rewriteUpdateFlagArgv } from "./argv.js";
 import { normalizeProfileName } from "./profile-name.js";
 import { applyCliProfileEnv, parseCliProfileArgs } from "./profile.js";
+
+async function readBuildId(root: string) {
+  const info = await readFile(path.join(root, "dist", "build-info.json"), "utf8").catch(() => "");
+  return normalizeOptionalString(safeParseJsonRecord(info)?.buildId);
+}
 
 export async function resolveProfileLauncher(root: string, marker: string | null) {
   const parsed = parseCliProfileArgs(process.argv);
@@ -44,11 +52,7 @@ export async function resolveProfileLauncher(root: string, marker: string | null
     return null;
   }
   if (!marker) {
-    const { readBuiltGatewayBuildId } = await import("../infra/update-git-runtime.js");
-    const [installed, selected] = await Promise.all([
-      readBuiltGatewayBuildId(root),
-      readBuiltGatewayBuildId(slot),
-    ]);
+    const [installed, selected] = await Promise.all([readBuildId(root), readBuildId(slot)]);
     if (installed && installed === selected) {
       return null;
     }

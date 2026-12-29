@@ -2,8 +2,13 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
+import { resolveControlUiAssetHealth } from "./control-ui-assets.js";
 import { sha256Hex } from "./crypto-digest.js";
 import { tryReadJson } from "./json-files.js";
+import {
+  collectPackageDistContentInventory,
+  collectPackageDistInventory,
+} from "./package-dist-inventory.js";
 import { readPackageVersion } from "./package-json.js";
 import type { UpdateRecovery } from "./update-recovery.js";
 
@@ -14,8 +19,6 @@ export type GitRuntimeArtifactIdentity = { commit: string | null; distDigest: st
 export async function readGitRuntimeArtifactIdentity(
   root: string,
 ): Promise<GitRuntimeArtifactIdentity> {
-  const { collectPackageDistContentInventory, collectPackageDistInventory } =
-    await import("./package-dist-inventory.js");
   const inventory = await collectPackageDistInventory(root, { includePackageExcludedFiles: true });
   const contents = await collectPackageDistContentInventory(root, inventory);
   return {
@@ -25,7 +28,6 @@ export async function readGitRuntimeArtifactIdentity(
 }
 
 export async function collectGitRuntimeErrors(params: GitRuntimeIdentity): Promise<string[]> {
-  const { resolveControlUiAssetHealth } = await import("./control-ui-assets.js");
   const distRoot = path.join(params.root, "dist");
   const [buildInfo, buildStamp, runtimeStamp, entryExists, uiHealth] = await Promise.all([
     tryReadJson(path.join(distRoot, "build-info.json")),

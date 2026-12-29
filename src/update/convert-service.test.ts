@@ -165,13 +165,15 @@ it.each(["npm", "pnpm"] as const)(
       };
       await expect(select("--version")).resolves.toBeNull();
       await fs.writeFile(path.join(selected, "dist", "entry.js"), "");
+      const installedInfo = path.join(root, "dist", "build-info.json");
+      const selectedInfo = path.join(selected, "dist", "build-info.json");
+      await fs.writeFile(installedInfo, '{"buildId":"installed"}');
+      await fs.writeFile(selectedInfo, '{"buildId":"selected"}');
       await expect(select("--version")).resolves.toBe(launcher);
       await expect(select("gateway", "restart")).resolves.toBeNull();
       service.mockResolvedValueOnce(null);
       await expect(select("dashboard")).resolves.toBeNull();
-      const build = '{"buildId":"matching-build"}';
-      await fs.writeFile(path.join(selected, "dist/build-info.json"), build);
-      await fs.writeFile(path.join(root, "dist/build-info.json"), build);
+      await fs.copyFile(selectedInfo, installedInfo);
       service.mockClear();
       await expect(select("--version")).resolves.toBeNull();
       expect(service).not.toHaveBeenCalled();
