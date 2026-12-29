@@ -210,13 +210,17 @@ export function buildCliSessionForkRunParams(
   };
 }
 
+function matchesCliSessionBinding(binding: CliSessionBinding, sessionId: string | undefined) {
+  return binding.sessionId === sessionId;
+}
+
 function getResumedCliSessionBinding(
   entry: SessionEntry,
   provider: string,
   resultBinding: CliSessionBinding | undefined,
 ): CliSessionBinding | undefined {
   const stored = getCliSessionBinding(entry, provider);
-  return stored?.sessionId === resultBinding?.sessionId ? stored : undefined;
+  return stored && matchesCliSessionBinding(stored, resultBinding?.sessionId) ? stored : undefined;
 }
 
 export async function persistCliCompactionCheckpoint(
@@ -350,11 +354,7 @@ export async function persistStoppedFirstCliSessionInStore(
 ): Promise<void> {
   const mayReplace = (entry: InternalSessionEntry) => {
     const current = getCliSessionBinding(entry, params.provider);
-    return (
-      !current ||
-      (params.replacesInvalidatedSessionId !== undefined &&
-        current.sessionId === params.replacesInvalidatedSessionId)
-    );
+    return !current || matchesCliSessionBinding(current, params.replacesInvalidatedSessionId);
   };
   if (!params.expectedSession || !mayReplace(params.expectedSession)) {
     return;
