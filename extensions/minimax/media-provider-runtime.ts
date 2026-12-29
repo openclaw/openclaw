@@ -9,6 +9,7 @@ import {
   type ProviderOperationRetryStage,
   type ProviderOperationTimeoutMs,
 } from "openclaw/plugin-sdk/provider-http";
+import { ssrfPolicyFromHttpBaseUrlAllowedOrigin } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
   asOptionalRecord,
   normalizeOptionalString,
@@ -99,14 +100,19 @@ export async function fetchMinimaxResponse(params: MinimaxFetchParams) {
 }
 
 /** Downloads a provider-returned result URL (generated video or music). */
-export async function fetchMinimaxResultDownload(params: Omit<MinimaxFetchParams, "init">) {
+export async function fetchMinimaxResultDownload(
+  params: Omit<MinimaxFetchParams, "init"> & { baseUrl: string },
+) {
   const { allowPrivateNetwork, dispatcherPolicy } = params.policy;
-  // Result URLs never inherit task credentials or private-network trust; the
-  // opt-in still authorizes the operator's own private proxy host.
+  // The private-network opt-in trusts the configured endpoint's origin and the operator's
+  // proxy, not other private hosts named in a response or redirect.
   return await fetchMinimaxGuarded(
     { ...params, init: { method: "GET" } },
     {
       mode: "strict",
+      ssrfPolicy: allowPrivateNetwork
+        ? ssrfPolicyFromHttpBaseUrlAllowedOrigin(params.baseUrl)
+        : undefined,
       dispatcherPolicy:
         allowPrivateNetwork && dispatcherPolicy?.mode === "explicit-proxy"
           ? { ...dispatcherPolicy, allowPrivateProxy: true }

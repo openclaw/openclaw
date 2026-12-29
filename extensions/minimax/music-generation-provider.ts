@@ -298,6 +298,7 @@ export function buildMinimaxMusicGenerationProvider(
               includeSourceUrl: false,
               fetchResponse: ({ timeoutMs }) =>
                 fetchMinimaxResultDownload({
+                  baseUrl,
                   stage: "download",
                   url: audioUrl,
                   timeoutMs,

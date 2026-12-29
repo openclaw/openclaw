@@ -201,8 +201,9 @@ Unsupported settings are normalized where possible, otherwise ignored and report
 limits, such as too many reference inputs, fail before submission.
 
 Generated-video downloads block private-network URLs, including redirects. MiniMax
-video and music result downloads follow the same rule: `request.allowPrivateNetwork`
-trusts the configured MiniMax endpoint, not the URLs its responses return.
+video and music result downloads follow the same rule, with one exception:
+`request.allowPrivateNetwork` also allows results served from the configured MiniMax
+endpoint's own origin (same scheme, host and port).
 
 #### Fallback and typed options
 

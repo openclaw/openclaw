@@ -593,6 +593,7 @@ export function buildMinimaxVideoGenerationProvider(
           chunkTimeoutMs: 0,
           fetchResponse: async ({ timeoutMs }) =>
             await fetchMinimaxResultDownload({
+              baseUrl,
               stage: "download",
               url,
               timeoutMs,

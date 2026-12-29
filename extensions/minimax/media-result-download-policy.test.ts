@@ -12,12 +12,13 @@ afterEach(() => vi.restoreAllMocks());
 
 // A private relay is trusted for the task API; result URLs come from its responses.
 const relay = "https://127.0.0.1:9";
+const internal = "https://127.0.0.1:10";
 const href = (input: string | URL | Request) => (input instanceof Request ? input.url : `${input}`);
 
 function generate(kind: "video" | "music", resultUrl: string, request = {}) {
   const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-    if (href(input) === "http://93.184.216.34/redirect.mp4") {
-      return new Response(null, { status: 302, headers: { location: `${relay}/x.mp4` } });
+    if (href(input).endsWith("/redirect.mp4")) {
+      return new Response(null, { status: 302, headers: { location: `${internal}/x.mp4` } });
     }
     if (href(input) === resultUrl) {
       return new Response("media", {
@@ -56,10 +57,11 @@ function generate(kind: "video" | "music", resultUrl: string, request = {}) {
 }
 
 it.each([
-  ["video", "https://127.0.0.1:9/video.mp4", "https://127.0.0.1:9/video.mp4"],
+  ["video", `${internal}/video.mp4`, `${internal}/video.mp4`],
   ["video", "http://10.0.0.1/video.mp4", "http://10.0.0.1/video.mp4"],
   ["music", "http://10.0.0.1/track.mp3", "http://10.0.0.1/track.mp3"],
-  ["video", "http://93.184.216.34/redirect.mp4", `${relay}/x.mp4`],
+  ["video", "http://93.184.216.34/redirect.mp4", `${internal}/x.mp4`],
+  ["video", `${relay}/redirect.mp4`, `${internal}/x.mp4`],
 ] as const)(
   "blocks %s result %s although the MiniMax relay is trusted",
   async (kind, url, target) => {
@@ -70,12 +72,18 @@ it.each([
 );
 
 it.each([
-  ["directly", {}],
+  ["video", "https://93.184.216.34/video.mp4", {}],
   [
-    "through a private configured proxy",
+    "video",
+    "https://93.184.216.34/video.mp4",
     { proxy: { mode: "explicit-proxy", url: "http://127.0.0.1:3128" } },
   ],
-])("downloads a public video result %s", async (_, request) => {
-  const { run } = generate("video", "https://93.184.216.34/video.mp4", request);
-  await expect(run).resolves.toMatchObject({ videos: [{ buffer: Buffer.from("media") }] });
+  ["video", `${relay}/video.mp4`, {}],
+  ["music", `${relay}/track.mp3`, {}],
+] as const)("downloads %s result %s with request options %j", async (kind, url, request) => {
+  const { run } = generate(kind, url, request);
+  const media = [{ buffer: Buffer.from("media") }];
+  await expect(run).resolves.toMatchObject(
+    kind === "video" ? { videos: media } : { tracks: media },
+  );
 });

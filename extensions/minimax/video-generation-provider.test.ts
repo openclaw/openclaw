@@ -59,8 +59,15 @@ function expectPolicyFetch(index: number, url: string) {
   expectAllowPrivateNetworkPolicy(call.options);
 }
 
-function expectResultDownloadPolicy(options: Record<string, unknown> | undefined) {
-  expect(options).toEqual({ mode: "strict", dispatcherPolicy: { mode: "env-proxy" } });
+function expectResultDownloadPolicy(
+  options: Record<string, unknown> | undefined,
+  origin = "https://api.minimax.io",
+) {
+  expect(options).toEqual({
+    mode: "strict",
+    ssrfPolicy: { allowedOrigins: [origin] },
+    dispatcherPolicy: { mode: "env-proxy" },
+  });
 }
 
 function generateVideo(overrides: Partial<VideoGenerationRequest> = {}) {
@@ -253,6 +260,7 @@ describe("minimax video generation provider", () => {
     expectPolicyFetch(0, "https://api.minimaxi.com/v1/query/video_generation?task_id=task-portal");
     expectResultDownloadPolicy(
       expectMinimaxGuardedFetchCall(1, "https://example.com/portal.mp4").options,
+      "https://api.minimaxi.com",
     );
   });
 
@@ -970,7 +978,7 @@ describe("minimax music generation provider", () => {
     ).rejects.toThrow("cannot use lyrics when instrumental=true");
   });
 
-  it("retries guarded music URL downloads without task private-network trust", async () => {
+  it("retries guarded music URL downloads trusting only the endpoint origin", async () => {
     const musicPolicy = {
       allowPrivateNetwork: true,
       headers: { "X-MiniMax-Music-Policy": "enabled" },
@@ -987,6 +995,7 @@ describe("minimax music generation provider", () => {
     for (const attempt of [0, 1]) {
       expectResultDownloadPolicy(
         expectMinimaxGuardedFetchCall(attempt, "https://example.com/retry.mp3").options,
+        "https://api.minimaxi.com",
       );
     }
     expect(result.tracks).toHaveLength(1);
