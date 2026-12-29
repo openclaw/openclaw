@@ -8,6 +8,7 @@ import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatReactionAccess
 import ai.openclaw.app.chat.ChatSessionDeletion
 import ai.openclaw.app.chat.ChatSessionEntry
+import ai.openclaw.app.chat.ChatSessionMessageSubscription
 import ai.openclaw.app.chat.ChatTranscriptCache
 import ai.openclaw.app.chat.ChatWidgetResource
 import ai.openclaw.app.chat.ChatWidgetSurfaceUrls
@@ -1752,6 +1753,20 @@ class NodeRuntime internal constructor(
     val refreshing: Boolean,
   )
 
+  // The mic and the watch can follow a session other than the phone's open chat.
+  private val micLiveText = liveTextSubscription("android-voice")
+  private val wearLiveText = liveTextSubscription("android-wear")
+
+  private fun liveTextSubscription(subscriptionId: String) =
+    ChatSessionMessageSubscription(
+      scope = scope,
+      subscriptionId = subscriptionId,
+      request = { gatewayId, method, params ->
+        operatorSession.requestForEndpoint(gatewayId ?: error("not connected"), method, params)
+      },
+      methodAdvertised = ::gatewayAdvertisesMethod,
+    )
+
   internal suspend fun handleWearProxyRequest(
     sourceNodeId: String,
     request: WearMessage.Request,
@@ -1775,6 +1790,9 @@ class NodeRuntime internal constructor(
     val response =
       try {
         if (lease == null) throw GatewayRequestNotEnqueued("No connected Gateway")
+        if (method == "chat.history") {
+          (params["sessionKey"] as? JsonPrimitive)?.contentOrNull?.let { wearLiveText.ensure(lease.endpointStableId, it, agentId = null) }
+        }
         lease.request(method, params.toString())
       } catch (err: GatewayRequestRejected) {
         val error = err.gatewayError
@@ -1805,6 +1823,8 @@ class NodeRuntime internal constructor(
 
   private fun clearOperatorGatewayState(retirePendingCronRuns: Boolean) {
     invalidateNodeCapabilityApprovalState()
+    micLiveText.reset()
+    wearLiveText.reset()
     _serverName.value = null
     _remoteAddress.value = null
     _gatewayVersion.value = null
@@ -2237,7 +2257,13 @@ class NodeRuntime internal constructor(
         // chat-event path misses the terminal event for this turn.
         voiceReplySpeaker.speakAssistantReply(text)
       },
-    )
+    ).also { mic ->
+      scope.launch {
+        mic.isSending.collect { sending ->
+          if (sending) micLiveText.ensure(connectedEndpoint?.stableId, resolveMainSessionKey(), agentId = null) else micLiveText.release()
+        }
+      }
+    }
   }
 
   val micIsListening: StateFlow<Boolean>

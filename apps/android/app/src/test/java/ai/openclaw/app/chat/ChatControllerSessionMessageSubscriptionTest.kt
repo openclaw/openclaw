@@ -2,6 +2,7 @@ package ai.openclaw.app.chat
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
@@ -80,5 +81,19 @@ class ChatControllerSessionMessageSubscriptionTest {
         listOf("subscribe $first", "unsubscribe $first", "subscribe $second", "subscribe $second"),
         subscriptionCalls(requests),
       )
+    }
+
+  @Test
+  fun rejectedSubscriptionIsRetriedUntilTheOpenChatHasLiveText() =
+    runTest {
+      var rejections = 2
+      val (controller, requests) =
+        backgroundScope.chatControllerTestSetup {
+          respond("chat.history") { page("first") }
+          respond("sessions.messages.subscribe") { if (rejections-- > 0) error("busy") else "{}" }
+        }
+      controller.load(first)
+      advanceTimeBy(60_000)
+      assertEquals(List(3) { "subscribe $first" }, subscriptionCalls(requests))
     }
 }

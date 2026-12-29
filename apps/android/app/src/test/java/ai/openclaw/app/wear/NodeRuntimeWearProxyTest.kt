@@ -13,6 +13,7 @@ import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.gateway.GatewaySession
 import ai.openclaw.app.gatewayRegistryEntry
+import ai.openclaw.app.voice.MicCaptureManager
 import ai.openclaw.wear.shared.WearDecodeResult
 import ai.openclaw.wear.shared.WearEventType
 import ai.openclaw.wear.shared.WearMessage
@@ -300,6 +301,9 @@ class NodeRuntimeWearProxyTest {
         )
         gateway.releaseNodeHellos()
         awaitPhoneSessionsReady(runtime, gateway.endpoint)
+        val watchHistory =
+          request(WearRpcMethod.ChatHistory).copy(params = buildJsonObject { put("sessionKey", "agent:main:watch-catalog") })
+        assertTrue(runtime.handleWearProxyRequest("watch-1", watchHistory).ok)
 
         gateway.holdOperatorHellos()
         gateway.holdNodeHellos()
@@ -344,6 +348,17 @@ class NodeRuntimeWearProxyTest {
             .jsonArray.size,
         )
         assertEquals(2, gateway.wearSessionsRequests.get())
+
+        assertTrue(runtime.handleWearProxyRequest("watch-1", watchHistory).ok)
+        val watchLiveText = List(2) { "subscribe android-wear agent:main:watch-catalog" }
+        assertEquals(watchLiveText, gateway.liveText.toList())
+        ReflectionHelpers.getField<Lazy<MicCaptureManager>>(runtime, "micCapture\$delegate").value.submitTranscribedMessage("Hello")
+        withTimeout(WEAR_GATEWAY_READY_TIMEOUT_MS) { while (gateway.wearSends.isEmpty() || gateway.liveText.size < 3) delay(10) }
+        val sent = gateway.wearSends.single()
+        val micSession = sent.getValue("sessionKey").jsonPrimitive.content
+        gateway.publishChat("""{"state":"aborted","sessionKey":"$micSession","runId":${sent["idempotencyKey"]}}""")
+        withTimeout(WEAR_GATEWAY_READY_TIMEOUT_MS) { while (gateway.liveText.size < 4) delay(10) }
+        assertEquals(watchLiveText + listOf("subscribe android-voice $micSession", "unsubscribe android-voice $micSession"), gateway.liveText.toList())
       } finally {
         gateway.releaseOperatorHellos()
         gateway.releaseNodeHellos()
@@ -540,9 +555,12 @@ private class NodeRuntimeWearGateway(
   val endpoint get() = server.endpoint
   private val operatorRequest = AtomicReference<GatewayWireRequest>()
 
-  fun publishNotification() {
-    check(operatorRequest.get().socket.send("""{"type":"event","event":"chat","payload":{"state":"final","sessionKey":"agent:main:main","runId":"wear-notify","message":{"id":"notification-a","role":"assistant","content":"Reply from A"}}}"""))
-  }
+  fun publishNotification() = publishChat("""{"state":"final","sessionKey":"agent:main:main","runId":"wear-notify","message":{"id":"notification-a","role":"assistant","content":"Reply from A"}}""")
+
+  fun publishChat(payload: String) = check(operatorRequest.get().socket.send("""{"type":"event","event":"chat","payload":$payload}"""))
+
+  /** Live-text subscriptions other than the phone's open chat. */
+  val liveText = CopyOnWriteArrayList<String>()
 
   /** Watch-originated roster calls, identified by the Watch search or a selection lookup. */
   val wearCalls = CopyOnWriteArrayList<Pair<String, JsonObject>>()
@@ -576,6 +594,11 @@ private class NodeRuntimeWearGateway(
       val gate = if (role == "operator") operatorHelloGate else nodeHelloGate
       if (!gate.capture(request)) sendHello(request, role)
       return {}
+    }
+    if (method.startsWith("sessions.messages.")) {
+      val (key, owner) = listOf("key", "subscriptionId").map { params.getValue(it).jsonPrimitive.content }
+      if (owner != "android-chat") liveText += "${method.removePrefix("sessions.messages.")} $owner $key"
+      return { request.reply("{}") }
     }
     if (params["key"]?.jsonPrimitive?.content?.contains(":wear-") == true || params["search"]?.jsonPrimitive?.content == WEAR_SESSIONS_SEARCH) wearCalls += method to params
     val payload =
@@ -650,7 +673,7 @@ private class NodeRuntimeWearGateway(
     }
     val scopes = if (role == "operator") """["operator.read","operator.write","operator.admin"]""" else "[]"
     request.reply(
-      """{"type":"hello-ok","protocol":3,"server":{"host":"wear-runtime","version":"proof"},"features":{"methods":["agents.list","sessions.list","models.list"],"events":[],"capabilities":["session-scoped-model-catalog"]},"auth":{"role":"$role","scopes":$scopes},"snapshot":{"sessionDefaults":{"mainSessionKey":"agent:main:main"}}}""",
+      """{"type":"hello-ok","protocol":3,"server":{"host":"wear-runtime","version":"proof"},"features":{"methods":["agents.list","sessions.list","models.list","sessions.messages.subscribe","sessions.messages.unsubscribe"],"events":[],"capabilities":["session-scoped-model-catalog"]},"auth":{"role":"$role","scopes":$scopes},"snapshot":{"sessionDefaults":{"mainSessionKey":"agent:main:main"}}}""",
     )
   }
 
