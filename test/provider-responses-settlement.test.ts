@@ -1158,10 +1158,10 @@ it.each(
         partFrames.flatMap((second) => {
           const histories = added.length ? ["original"] : ["original", "empty", "reversed"];
           if (!added.length && first === "content_part.added" && second === first) {
-            histories.push("interleaved");
+            histories.push("interleaved", "populated");
           }
           if (!added.length) {
-            histories.push("repeated");
+            histories.push("repeated", "repeated done");
             if (first !== "content_part.added" && second !== "content_part.added") {
               histories.push("omitted", "null");
             }
@@ -1180,7 +1180,8 @@ it.each(
     const block = (text: string) => ({ type: "output_text", text, annotations: [] });
     const interleaved = history === "interleaved";
     const liveText = "A answer, B answer";
-    const repeated = history === "repeated";
+    const repeated = history.startsWith("repeated");
+    const populated = history === "populated";
     const item = {
       id: "text",
       type: "message",
@@ -1201,9 +1202,19 @@ it.each(
         type: "response.output_item.added",
         output_index: 0,
         item:
-          history === "omitted" ? initial : { ...initial, content: history === "null" ? null : [] },
+          history === "omitted"
+            ? initial
+            : {
+                ...initial,
+                content:
+                  history === "null"
+                    ? null
+                    : populated
+                      ? [block("old answer x"), block("answer"), block("end")]
+                      : [],
+              },
       };
-      const order = history === "reversed" ? [1, 0] : [0, 1];
+      const order = populated ? [] : history === "reversed" ? [1, 0] : [0, 1];
       for (const [arrival, index] of order.entries()) {
         const text = repeated
           ? index === 0
@@ -1222,6 +1233,16 @@ it.each(
           item_id: "text",
           content_index: index,
           ...(frame === "output_text.done" ? { text } : { part: block(text) }),
+        };
+      }
+      if (history === "repeated done") {
+        clock.mockReturnValue(start + 50);
+        yield {
+          type: "response.output_text.done",
+          item_id: "text",
+          output_index: 0,
+          content_index: 0,
+          text: "Status: ready / ready.",
         };
       }
       if (interleaved) {
@@ -1287,7 +1308,7 @@ it.each(
       { type: "thinking", thinking: "live" },
     ]);
     expect(await exportedTiming()).toEqual({
-      bound: history === "reversed" || repeated ? 20 : 40,
+      bound: history === "reversed" || repeated || populated ? 20 : 40,
       first: undefined,
       generation: undefined,
     });
@@ -9541,6 +9562,7 @@ const displacedSnapshots: Array<{
   trailing?: string;
   revised?: string;
   reversed?: boolean;
+  initialContent?: "omitted" | "null";
   initializeAgain?: boolean;
   confirmedReasoning?: boolean;
   interleaved?: string;
@@ -10215,6 +10237,20 @@ const displacedSnapshots: Array<{
     delivered: "",
     bound: 20,
   },
+  ...(["omitted", "null"] as const).flatMap((initialContent) =>
+    (["output_text", "content_part"] as const).map((revision) => ({
+      name: "visible duplicate after " + initialContent + " " + revision,
+      seed: "",
+      delta: "",
+      initialContent,
+      revision,
+      revised: "ready",
+      raw: "Status: ready / ready.",
+      from: "Status: ",
+      visible: "ready / ready.",
+      bound: 60,
+    })),
+  ),
   {
     name: "near duplicate sibling grows",
     seed: "AB",
@@ -10429,11 +10465,18 @@ it.each(
       clock.mockReturnValue(start + 20);
       yield {
         type: "response.output_item.added",
-        item: item(
-          example.reversed && !part
-            ? ["header", seed]
-            : [...(prefix ? [prefix] : []), ...(part || !seed ? [] : [seed])],
-        ),
+        item: example.initialContent
+          ? {
+              id: "m",
+              type: "message",
+              role: "assistant",
+              ...(example.initialContent === "null" ? { content: null } : {}),
+            }
+          : item(
+              example.reversed && !part
+                ? ["header", seed]
+                : [...(prefix ? [prefix] : []), ...(part || !seed ? [] : [seed])],
+            ),
         output_index: 0,
       };
       if (part) {

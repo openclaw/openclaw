@@ -595,7 +595,7 @@ function alignTextSnapshots(
   entries: Snapshot[],
   parts: SnapshotPart[],
   itemId: string | null | undefined,
-  visibleOffsets: readonly number[] | undefined,
+  projected: boolean,
 ) {
   const settled = new Map(original);
   const revisions = new Map<
@@ -627,7 +627,7 @@ function alignTextSnapshots(
     ordered.push(part);
   }
   let terminal: ReturnType<typeof alignTextParts> | undefined;
-  return (seed: SnapshotPart, fragment: string, inside: number) => {
+  return (seed: SnapshotPart, fragment: string, inside: number, compactable = false) => {
     let source = seed.revision ? seed : original.get(seed.index);
     const slot = slots.get(seed.index);
     if (!source || inside < 0 || slot === undefined) {
@@ -643,23 +643,42 @@ function alignTextSnapshots(
       if (!revision) {
         return undefined;
       }
-      const next = revision.align(0, fragment, at);
+      const samePart =
+        !projected && revision.next.refusal === seed.refusal
+          ? revision.next.text.indexOf(fragment)
+          : -1;
+      const next = samePart >= 0 ? samePart : revision.align(0, fragment, at);
       if (next === undefined) {
         return undefined;
       }
       source = revision.next;
       at = next;
     }
-    const visible = visibleOffsets?.[seed.index];
     const indexed = parts[seed.index];
-    if (visible !== undefined && indexed?.refusal === seed.refusal) {
-      const start = indexed.text.indexOf(fragment);
-      if (start >= 0) {
-        return visible + start;
-      }
+    const retained = indexed?.refusal === seed.refusal && indexed.text.includes(fragment);
+    if (!projected && retained) {
+      return indexed;
+    }
+    if (
+      compactable &&
+      parts.length === 1 &&
+      parts[0]?.refusal === seed.refusal &&
+      parts[0].text === fragment
+    ) {
+      return 0;
     }
     terminal ??= alignTextParts(ordered, parts);
-    return terminal(slot, fragment, at);
+    const match = terminal(slot, fragment, at);
+    if (
+      match === undefined &&
+      retained &&
+      seed.revision &&
+      source === seed &&
+      !original.get(seed.index)?.text
+    ) {
+      return indexed;
+    }
+    return match;
   };
 }
 
@@ -1062,7 +1081,7 @@ export function createResponsesOutputTracker(
         return start;
       });
       const alignment = original
-        ? alignTextSnapshots(original, entries, parts, completed.id, project ? undefined : offsets)
+        ? alignTextSnapshots(original, entries, parts, completed.id, Boolean(project))
         : undefined;
       for (const candidate of entries) {
         const seed = candidate.part;
@@ -1072,7 +1091,7 @@ export function createResponsesOutputTracker(
         }
         if (alignment && (seed.revision || original?.has(seed.index))) {
           let retained = seed.text;
-          let at = alignment(seed, retained, 0);
+          let at = alignment(seed, retained, 0, candidate.compactable);
           if (at === undefined && project) {
             trimmed ??= recoverTrimmedSeeds(entries, project);
             const fragment = trimmed.get(seed);
@@ -1087,7 +1106,11 @@ export function createResponsesOutputTracker(
           }
           if (project) {
             if (contentIndex !== undefined) {
-              includeText(contentIndex, candidate, retained, at);
+              if (typeof at === "number") {
+                includeText(contentIndex, candidate, retained, at);
+              } else {
+                includeText(contentIndex, candidate, at.text, offsets[at.index], retained);
+              }
             }
             continue;
           }
