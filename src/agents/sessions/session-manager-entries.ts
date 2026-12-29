@@ -480,9 +480,25 @@ export class SessionManagerEntries extends SessionManagerAppend {
     return entries;
   }
 
+  /** Messages that a reset or compaction replaced are missing when a branch starts before it. */
+  private isBranchIncomplete(branchFromId: string): boolean {
+    if (!this.byId.has(branchFromId)) {
+      return true;
+    }
+    if (!this.replacedMessagesOmitted) {
+      return false;
+    }
+    const boundary = this[sessionManagerReadTranscriptBranch]().findLast(
+      (entry) => entry.type === "compaction" || entry.type === "reset",
+    );
+    return !this[sessionManagerReadTranscriptBranch](branchFromId).some(
+      (entry) => entry === boundary,
+    );
+  }
+
   async branchAsync(branchFromId: string): Promise<void> {
     await withSessionManagerWrite(this, async () => {
-      if (!this.byId.has(branchFromId)) {
+      if (this.isBranchIncomplete(branchFromId)) {
         await this.ensureCompletePersistedHistoryAsync();
       }
       this.selectBranch(branchFromId);
@@ -497,7 +513,7 @@ export class SessionManagerEntries extends SessionManagerAppend {
 
   protected branchSync(branchFromId: string): void {
     this.assertTranscriptViewAvailable();
-    if (!this.byId.has(branchFromId)) {
+    if (this.isBranchIncomplete(branchFromId)) {
       this.ensureCompletePersistedHistory();
     }
     this.selectBranch(branchFromId);
@@ -535,7 +551,7 @@ export class SessionManagerEntries extends SessionManagerAppend {
     fromHook?: boolean,
   ): Promise<string> {
     return await withSessionManagerWrite(this, async () => {
-      if (branchFromId !== null && !this.byId.has(branchFromId)) {
+      if (branchFromId !== null && this.isBranchIncomplete(branchFromId)) {
         await this.ensureCompletePersistedHistoryAsync();
       }
       const entry = this.createBranchSummary(branchFromId, summary, details, fromHook);
@@ -558,7 +574,7 @@ export class SessionManagerEntries extends SessionManagerAppend {
     fromHook?: boolean,
   ): string {
     prepareSessionManagerSync("branchWithSummary", this.persistenceTarget, this);
-    if (branchFromId !== null && !this.byId.has(branchFromId)) {
+    if (branchFromId !== null && this.isBranchIncomplete(branchFromId)) {
       this.ensureCompletePersistedHistory();
     }
     const entry = this.createBranchSummary(branchFromId, summary, details, fromHook);

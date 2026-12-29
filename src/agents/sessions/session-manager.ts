@@ -278,8 +278,8 @@ export class SessionManager extends SessionManagerBranching {
           this.transcriptVersion,
         )
       : undefined;
-    const source = this.selectRewriteSource((target, limits) =>
-      SessionManager.openBounded(target, limits),
+    const source = this.alignRewriteSource(
+      this.selectRewriteSource((target, limits) => SessionManager.openBounded(target, limits)),
     );
     const rewrite = this.prepareTranscriptRewriteView(publish, undefined, undefined, source);
     return {
@@ -304,9 +304,25 @@ export class SessionManager extends SessionManagerBranching {
   }
 
   async [sessionManagerOpenRewriteSource](): Promise<SessionManager> {
-    return this.selectRewriteSource((target, limits) =>
-      SessionManager.openBoundedAsync(target, limits),
+    return this.alignRewriteSource(
+      await this.selectRewriteSource((target, limits) =>
+        SessionManager.openBoundedAsync(target, limits),
+      ),
     );
+  }
+
+  /** A branch selected in memory is not in the stored version, so the source takes it over. */
+  private alignRewriteSource(source: SessionManager): SessionManager {
+    if (
+      source !== this &&
+      sameSessionTranscriptContextVersion(source.transcriptVersion, this.transcriptVersion)
+    ) {
+      source.leafId = this.leafId;
+      source.appendParentId = this.appendParentId;
+      source.appendMode = this.appendMode;
+      source.pendingDeliberateAppend = this.pendingDeliberateAppend;
+    }
+    return source;
   }
 
   async [sessionManagerPrepareRewrite](source: SessionManager) {

@@ -842,6 +842,42 @@ it.for([
   expect(await readBranch(true)).toEqual(whole.filter((id) => !testCase.omitted.includes(id)));
 });
 
+it("omits replaced messages only after the background result is fitted", async ({ scope }) => {
+  const result = storedMessage("result", null, "assistant", "x".repeat(1_500));
+  Object.assign(result.message, {
+    provider: "openclaw",
+    model: "automation-result",
+    excludeFromContext: true,
+    openclawModelPlacement: "pending",
+  });
+  const chat = [
+    result,
+    storedMessage("beyond", "result", "user", "z".repeat(8_000)),
+    { type: "custom", id: "saved", parentId: "beyond", customType: "plugin", data: {} },
+    storedMessage("replaced", "saved", "user", "y".repeat(1_000)),
+    storedMessage("kept", "replaced", "user", "kept"),
+    compaction("summary", "kept", "kept", "earlier work"),
+  ].map((event) => Object.assign(event, { timestamp: "2026-08-30T00:00:00.000Z" }));
+  const header = { type: "session", version: CURRENT_SESSION_VERSION, id: scope.sessionId };
+  await withTranscriptWriteSequence(scope, (writer) => writer.replaceEvents([header, ...chat]));
+  await waitProjection(scope);
+  const read = async (maxBytes: number, omitReplacedMessages?: true) => {
+    const limits = { maxBytes, maxEvents: 5, omitReplacedMessages };
+    return eventIds((await SessionManager.openAsync(scope, "/tmp", limits)).getEntries());
+  };
+  const seen = new Set<string>();
+  for (let maxBytes = 2_600; maxBytes <= 4_600; maxBytes += 100) {
+    const whole = await read(maxBytes);
+    seen.add(whole.join(","));
+    expect(await read(maxBytes, true)).toEqual(whole.filter((id) => id !== "replaced"));
+  }
+  expect([...seen]).toEqual([
+    "result,kept,summary",
+    "result,replaced,kept,summary",
+    "result,saved,replaced,kept,summary",
+  ]);
+});
+
 it("keeps a summary-only checkpoint restored at the event limit", async ({ scope }) => {
   await persist(scope, [user("old", null)]);
   await appendTranscriptEvent(scope, compaction("summary", "old", "summary", "earlier work"));

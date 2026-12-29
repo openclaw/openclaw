@@ -455,29 +455,16 @@ export function createSessionTranscriptActiveContextReader(
         matches: (row) => row.event_seq === boundarySeq,
       },
     );
-    const contextStart = window?.firstKeptActivePosition ?? window?.boundaryActivePosition ?? 0;
-    const isReplaced = (row: (typeof bounded.selectedRows)[number]) =>
-      row.message_position !== null && row.active_position < contextStart;
-    const canOmit =
-      options.omitReplacedMessages && bounded.truncated && !projection.hasUnindexedPrefix;
-    const newestReplaced = canOmit ? bounded.selectedRows.find(isReplaced) : undefined;
-    const omitsReplaced =
-      newestReplaced && !hasActiveLabels(projection) && !hasForkRowsStoredBeforeParents(projection);
-    const selection = { ...bounded };
-    if (omitsReplaced) {
-      selection.selectedRows = bounded.selectedRows.filter((row) => !isReplaced(row));
-      selection.omittedRow = newestReplaced;
-    }
-    const { selectedRows, skippedRows, boundaryReserved } = selection;
+    const { selectedRows, skippedRows, boundaryReserved } = bounded;
     const timing = currentSqliteOperationTiming();
     if (timing) {
       timing.hydrationActiveEvents = projection.state.activeEventCount;
-      timing.hydrationMetadataRows = bounded.selectedRows.length + Number(selection.truncated);
+      timing.hydrationMetadataRows = selectedRows.length + Number(bounded.truncated);
       timing.hydrationMetadataLimit = limits ? limits.maxEvents + 1 : undefined;
-      timing.hydrationExhausted = limits ? Number(!selection.truncated) : undefined;
+      timing.hydrationExhausted = limits ? Number(!bounded.truncated) : undefined;
       timing.hydrationDependencyRows = undefined;
     }
-    let { truncated } = selection;
+    let { truncated } = bounded;
     const candidateSequences = selectedRows.map((row) => row.event_seq);
     candidateSequences.sort((left, right) => left - right);
     let injectedBoundarySeq: number | undefined;
@@ -683,8 +670,31 @@ export function createSessionTranscriptActiveContextReader(
       options.onOlderOmitted?.({ reason, bytes: fitted.serializedBytes });
       fitted = fit(customRows);
     }
-    const contextSequences = fitted.rows.map((row) => row.seq);
-    const serializedBytes = fitted.serializedBytes;
+    const contextStart = window?.firstKeptActivePosition ?? window?.boundaryActivePosition ?? 0;
+    const dependencySequences = new Set(dependencyCandidates.map((row) => row.seq));
+    const isReplaced = ({ seq }: { seq: number }) => {
+      const row = selectedBySeq.get(seq);
+      return (
+        row !== undefined &&
+        row.message_position !== null &&
+        row.active_position < contextStart &&
+        !dependencySequences.has(seq)
+      );
+    };
+    const omitsReplaced =
+      options.omitReplacedMessages &&
+      bounded.truncated &&
+      !projection.hasUnindexedPrefix &&
+      fitted.rows.some(isReplaced) &&
+      !hasActiveLabels(projection) &&
+      !hasForkRowsStoredBeforeParents(projection);
+    // Fit first, so the omission leaves every other row as the full selection has it.
+    const contextRows = omitsReplaced ? fitted.rows.filter((row) => !isReplaced(row)) : fitted.rows;
+    const contextSequences = contextRows.map((row) => row.seq);
+    const serializedBytes = contextRows.reduce(
+      (total, row) => total + row.serialized_bytes,
+      headerBytes,
+    );
     if (
       materializeEvents &&
       options.maxMaterializedBytes !== undefined &&
@@ -717,7 +727,7 @@ export function createSessionTranscriptActiveContextReader(
     }
     const missingSequences = contextSequences.filter((seq) => !heldEntries.has(seq));
     const payloadSequences = header ? [header.seq, ...missingSequences] : missingSequences;
-    const sizes = new Map(fitted.rows.map((row) => [row.seq, row.serialized_bytes]));
+    const sizes = new Map(contextRows.map((row) => [row.seq, row.serialized_bytes]));
     if (header) {
       sizes.set(header.seq, headerBytes);
     }
@@ -835,9 +845,9 @@ export function createSessionTranscriptActiveContextReader(
     }
     const omittedPosition = selectedRows.reduce(
       (newest, row) => (sizes.has(row.event_seq) ? newest : Math.max(newest, row.active_position)),
-      selection.omittedRow === undefined
+      bounded.omittedRow === undefined
         ? -1
-        : selection.omittedRow.active_position - Number(sizes.has(selection.omittedRow.event_seq)),
+        : bounded.omittedRow.active_position - Number(sizes.has(bounded.omittedRow.event_seq)),
     );
     const firstKeptRanges = readBoundedRetentionRanges(
       projection,

@@ -956,6 +956,34 @@ describe("rewriteTranscriptEntriesInSessionManager", () => {
     expect(getBranchMessages(reopened)).toMatchObject([...messages.with(index, changed), current]);
   });
 
+  it("rewrites the branch selected in a view without replaced messages", async () => {
+    const { directory, target } = await persistedTarget("selected-rewrite");
+    const full = await SessionManager.openAsync(target, directory);
+    const ids: string[] = [];
+    for (const text of ["beyond", "replaced", "kept"]) {
+      ids.push((await full.appendMessageAsync(makeUserMessage(text, 1)))!);
+    }
+    await full.appendCompactionAsync("Earlier work.", ids[2]!, 100);
+    const selected = (await full.appendMessageAsync(makeUserMessage("selected", 2)))!;
+    await full.appendMessageAsync(makeUserMessage("left behind", 3));
+    const limits = { maxBytes: 65_536, maxEvents: 5, omitReplacedMessages: true as const };
+    const bounded = await SessionManager.openAsync(target, directory, limits);
+    expect(bounded.getEntry(ids[1]!)).toBeUndefined();
+    const earlier = await SessionManager.openAsync(target, directory, limits);
+    await earlier.branchAsync(ids[2]!);
+    expect(getBranchMessages(earlier)).toMatchObject([
+      { content: "beyond" },
+      { content: "replaced" },
+      { content: "kept" },
+    ]);
+    await bounded.branchAsync(selected);
+    await rewrite(bounded, selected, makeUserMessage("rewritten", 2));
+    const reopened = await SessionManager.openAsync(target, directory);
+    expect(
+      getBranchMessages(reopened).map((message) => "content" in message && message.content),
+    ).toEqual(["beyond", "replaced", "kept", "rewritten"]);
+  });
+
   it("keeps an unhydrated prefix when rewriting the first bounded entry", async () => {
     const { directory, target } = await persistedTarget("bounded-rewrite");
     const full = SessionManager.open(target, directory);
