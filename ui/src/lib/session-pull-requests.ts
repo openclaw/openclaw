@@ -56,7 +56,7 @@ export type SessionPullRequestSnapshotStore = {
   watch: (
     owner: object,
     sessionKeys: readonly string[],
-    options?: { foreground?: boolean; passive?: boolean; automatic?: boolean },
+    options?: { foreground?: boolean; passive?: boolean; lingering?: boolean; automatic?: boolean },
   ) => void;
   unwatch: (owner: object) => void;
   load: (
@@ -89,7 +89,13 @@ export function sessionPullRequestsForGateway(
   }
   const watchedByOwner = new Map<
     object,
-    { keys: Set<string>; foreground: boolean; passive: boolean; explicit: boolean }
+    {
+      keys: Set<string>;
+      foreground: boolean;
+      passive: boolean;
+      lingering: boolean;
+      explicit: boolean;
+    }
   >();
   let orderedWatchedKeys: string[] | undefined;
   let orderedRequestedKeys: string[] = [];
@@ -159,7 +165,7 @@ export function sessionPullRequestsForGateway(
         continue;
       }
       for (const key of watched.keys) {
-        const priority = watched.passive ? 0 : watched.foreground ? 2 : 1;
+        const priority = watched.lingering ? 0 : watched.passive ? 1 : watched.foreground ? 3 : 2;
         keys.set(key, Math.max(keys.get(key) ?? 0, priority));
       }
     }
@@ -170,8 +176,8 @@ export function sessionPullRequestsForGateway(
       )
       .slice(0, CONTROL_UI_SESSION_PULL_REQUESTS_MAX_KEYS);
     orderedWatchedKeys = ordered.map(([key]) => key);
-    orderedRequestedKeys = ordered.filter(([, priority]) => priority > 0).map(([key]) => key);
-    orderedPassiveKeys = ordered.filter(([, priority]) => priority === 0).map(([key]) => key);
+    orderedRequestedKeys = ordered.filter(([, priority]) => priority > 1).map(([key]) => key);
+    orderedPassiveKeys = ordered.filter(([, priority]) => priority <= 1).map(([key]) => key);
     return orderedWatchedKeys;
   };
 
@@ -500,19 +506,27 @@ export function sessionPullRequestsForGateway(
   const watch = (
     owner: object,
     sessionKeys: readonly string[],
-    options: { foreground?: boolean; passive?: boolean; automatic?: boolean } = {},
+    options: {
+      foreground?: boolean;
+      passive?: boolean;
+      lingering?: boolean;
+      automatic?: boolean;
+    } = {},
   ) => {
     const wasActive = isActive();
     const next = new Set(sessionKeys.map((key) => key.trim()).filter(Boolean));
     const current = watchedByOwner.get(owner);
     const explicit = options.foreground === true && !options.automatic;
+    const lingering = options.lingering === true;
+    const passive = lingering || options.passive === true;
     const unchanged =
       current === undefined
         ? next.size === 0
         : current.keys.size === next.size &&
           current.foreground === (options.foreground === true) &&
           current.explicit === explicit &&
-          current.passive === (options.passive === true) &&
+          current.passive === passive &&
+          current.lingering === lingering &&
           [...next].every((sessionKey) => current.keys.has(sessionKey));
     if (unchanged) {
       return;
@@ -524,7 +538,8 @@ export function sessionPullRequestsForGateway(
         keys: next,
         foreground: options.foreground === true,
         explicit,
-        passive: options.passive === true,
+        passive,
+        lingering,
       });
     }
     orderedWatchedKeys = undefined;

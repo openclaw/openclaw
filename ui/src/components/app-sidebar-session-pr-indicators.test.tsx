@@ -468,6 +468,51 @@ it("retains sidebar snapshots while only the viewed checkout drives subscription
   expect(harness.request).not.toHaveBeenCalled();
 });
 
+it("keeps rows flipping at the edge of the sidebar watched and ages them out on the next new row", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const harness = createGatewayHarness();
+  const [a, b, c, d, e] = ["a", "b", "c", "d", "e"].map((name) =>
+    sessionRow(`agent:main:${name}`, `wt-${name}`),
+  );
+  let rows = [a, b];
+  const host = mountLifecycleHost(harness.gateway, () => rows);
+  const show = async (next: SidebarRecentSession[]) => {
+    rows = next;
+    host.setInputs({});
+    await settle(host);
+  };
+  await settle(host);
+  expectSubscription(harness, [a.key, b.key]);
+
+  await show([a, c]);
+  expectSubscription(harness, [a.key, c.key, b.key]);
+  harness.publish(b.key, { pullRequests: [{ number: 7, state: "open" }] });
+  harness.request.mockClear();
+
+  await show([a, b]);
+  await show([a, c]);
+  await show([a, b]);
+  expect(harness.request).not.toHaveBeenCalled();
+  expect(host.querySelector(`[data-session-key="${b.key}"]`)?.textContent).toBe("7");
+
+  await show([a, d]);
+  expectSubscription(harness, [a.key, d.key, b.key, c.key]);
+
+  await show([a, e]);
+  expectSubscription(harness, [a.key, e.key, d.key]);
+
+  const foregroundKeys = Array.from(
+    { length: CONTROL_UI_SESSION_PULL_REQUESTS_MAX_KEYS - 2 },
+    (_, index) => `agent:main:0-foreground-${index}`,
+  );
+  const foregroundOwner = {};
+  const store = sessionPullRequestsForGateway(harness.gateway);
+  store.watch(foregroundOwner, foregroundKeys, { foreground: true });
+  onTestFinished(() => store.unwatch(foregroundOwner));
+  await settle(host);
+  expectSubscription(harness, [a.key, e.key], foregroundKeys.toSorted());
+});
+
 it("clears a rendered fallback after the visible snapshot leaves the bounded watch union", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const harness = createGatewayHarness();
