@@ -602,11 +602,14 @@ struct ChatMarkdownListView: View {
     let variant: ChatMarkdownVariant
     let typography: ChatMarkdownRenderer.Typography
     let textColor: Color
-    /// Only the growing end of a live reply may fade.
     var isStreaming = false
-    /// Markdown completion is independent of the fade: a settled live row still parses as streaming.
     var markdownIsComplete = true
     var depth = 0
+
+    enum MarkdownRenderMode: Equatable {
+        case completed
+        case streaming(revealsIncomingText: Bool)
+    }
 
     private var codeOffsets: [[Int]] {
         guard self.list.codeCount > 0 else { return [] }
@@ -638,7 +641,8 @@ struct ChatMarkdownListView: View {
                                 ForEach(self.list.items[index].content.indices, id: \.self) { contentIndex in
                                     self.content(
                                         self.list.items[index].content[contentIndex],
-                                        isGrowingEnd: self.isGrowingEnd(itemIndex: index, contentIndex: contentIndex))
+                                        itemIndex: index,
+                                        contentIndex: contentIndex)
                                         .chatCodeOffset(codeOffsets.isEmpty ? 0 : codeOffsets[index][contentIndex])
                                 }
                             }
@@ -692,18 +696,35 @@ struct ChatMarkdownListView: View {
         }
     }
 
-    /// Only the deepest, last piece of a streaming list still grows; everything above it has settled.
     func isGrowingEnd(itemIndex: Int, contentIndex: Int) -> Bool {
         self.isStreaming &&
             itemIndex == self.list.items.count - 1 &&
             contentIndex == self.list.items[itemIndex].content.count - 1
     }
 
+    func markdownRenderMode(itemIndex: Int, contentIndex: Int) -> MarkdownRenderMode? {
+        guard self.list.items.indices.contains(itemIndex),
+              self.list.items[itemIndex].content.indices.contains(contentIndex),
+              case .markdown = self.list.items[itemIndex].content[contentIndex]
+        else { return nil }
+        guard !self.markdownIsComplete else { return .completed }
+        return .streaming(revealsIncomingText: self.isGrowingEnd(
+            itemIndex: itemIndex,
+            contentIndex: contentIndex))
+    }
+
     @ViewBuilder
-    private func content(_ content: ChatMarkdownListItemContent, isGrowingEnd: Bool) -> some View {
+    private func content(
+        _ content: ChatMarkdownListItemContent,
+        itemIndex: Int,
+        contentIndex: Int) -> some View
+    {
         switch content {
         case let .markdown(markdown):
-            if isGrowingEnd {
+            switch self.markdownRenderMode(itemIndex: itemIndex, contentIndex: contentIndex) {
+            case .completed:
+                self.markdownRenderer(markdown)
+            case let .streaming(revealsIncomingText):
                 let kind: AssistantTextSegment.Kind = self.typography == .thinking ? .thinking : .response
                 let variant = self.variant
                 let ink = self.textColor
@@ -712,15 +733,18 @@ struct ChatMarkdownListView: View {
                         text: ChatStreamingAssistantText(markdown: markdown, kind: kind),
                         markdownVariant: variant,
                         textColor: ink,
+                        revealsIncomingText: revealsIncomingText,
                         isListItem: true)
                 }
-            } else {
-                self.markdownRenderer(markdown)
+            case nil:
+                EmptyView()
             }
         case let .code(code):
             self.codeBlockView(code)
         case let .list(list):
-            self.nestedListView(list, isStreaming: isGrowingEnd)
+            self.nestedListView(
+                list,
+                isStreaming: self.isGrowingEnd(itemIndex: itemIndex, contentIndex: contentIndex))
         }
     }
 

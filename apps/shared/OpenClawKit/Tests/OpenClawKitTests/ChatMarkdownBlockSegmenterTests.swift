@@ -844,10 +844,88 @@ struct ChatMarkdownBlockSegmenterTests {
             markdownIsComplete: false)
         #expect(growingList.isGrowingEnd(itemIndex: 0, contentIndex: 0) == false)
         #expect(growingList.isGrowingEnd(itemIndex: 1, contentIndex: 0) == true)
+        #expect(growingList.markdownRenderMode(itemIndex: 0, contentIndex: 0) == .streaming(revealsIncomingText: false))
+        #expect(growingList.markdownRenderMode(itemIndex: 1, contentIndex: 0) == .streaming(revealsIncomingText: true))
         guard case .prose = try #require(growingList.markdownRenderer(math).renderedBlocks.first) else {
             Issue.record("settled live list row must keep streaming Markdown interpretation")
             return
         }
+    }
+
+    @Test @MainActor func `retained list row stays settled when tail returns`() throws {
+        let kept = "Keep this line visible"
+        let renderer = ChatMarkdownRenderer(
+            snapshot: ChatMarkdownRenderSnapshot(
+                text: "- Keep this line visible\n- Draft",
+                isComplete: false),
+            context: .assistant,
+            variant: .standard,
+            typography: .response,
+            textColor: OpenClawChatTheme.assistantText)
+        let twoItems = ChatMarkdownList(
+            kind: .unordered,
+            items: [
+                ChatMarkdownListItem(checkbox: nil, content: [.markdown(kept)]),
+                ChatMarkdownListItem(checkbox: nil, content: [.markdown("Draft")]),
+            ])
+        let growing = renderer.listView(twoItems, isLast: true)
+        #expect(growing.markdownRenderMode(itemIndex: 0, contentIndex: 0) == .streaming(revealsIncomingText: false))
+        #expect(growing.markdownRenderMode(itemIndex: 1, contentIndex: 0) == .streaming(revealsIncomingText: true))
+
+        let oneItem = ChatMarkdownList(
+            kind: .unordered,
+            items: [ChatMarkdownListItem(checkbox: nil, content: [.markdown(kept)])])
+        let corrected = renderer.listView(oneItem, isLast: true)
+        #expect(corrected.markdownRenderMode(itemIndex: 0, contentIndex: 0) == .streaming(revealsIncomingText: true))
+
+        guard case let .prose(prose) = try #require(
+            ChatMarkdownRenderSnapshot(text: kept, isComplete: false, preparesReveal: true).blocks.first)
+        else {
+            Issue.record("expected retained list row prose")
+            return
+        }
+        let input = prose.revealInput
+        let settledFromStart = ChatStreamingAssistantTextBody.nextRevealState(
+            state: ChatStreamingRevealState(),
+            input: input,
+            revealsIncomingText: false,
+            now: 0)
+        #expect(settledFromStart.words.isEmpty)
+        let firstGrowth = ChatStreamingAssistantTextBody.nextRevealState(
+            state: settledFromStart,
+            input: input,
+            revealsIncomingText: true,
+            now: 0.01)
+        #expect(firstGrowth.words.isEmpty)
+
+        let fading = ChatStreamingAssistantTextBody.nextRevealState(
+            state: ChatStreamingRevealState(),
+            input: input,
+            revealsIncomingText: true,
+            now: 0)
+        #expect(!fading.words.isEmpty)
+        let settled = ChatStreamingAssistantTextBody.nextRevealState(
+            state: fading,
+            input: input,
+            revealsIncomingText: false,
+            now: 0.05)
+        #expect(settled.words.isEmpty)
+        let returned = ChatStreamingAssistantTextBody.nextRevealState(
+            state: settled,
+            input: input,
+            revealsIncomingText: true,
+            now: 0.1)
+        #expect(returned.words.isEmpty)
+        #expect(revealedOpacities(state: returned, now: 0.1).fading.isEmpty)
+
+        let appended = ChatStreamingAssistantTextBody.nextRevealState(
+            state: returned,
+            input: ChatStreamingRevealInput(kept + " and more"),
+            revealsIncomingText: true,
+            now: 0.2)
+        let frame = revealedOpacities(state: appended, now: 0.2)
+        #expect(frame.fading.count == 2)
+        #expect(frame.fading.allSatisfy { $0.characterRange.lowerBound >= kept.count })
     }
 
     #if !os(iOS)
@@ -906,12 +984,11 @@ struct ChatMarkdownBlockSegmenterTests {
             typography: .response,
             textColor: OpenClawChatTheme.assistantText)
 
-        // A list above the final block has already settled, however incomplete the message is.
         let settledList = renderer.listView(list, isLast: false)
         #expect(settledList.isStreaming == false)
         #expect(settledList.markdownIsComplete == false)
+        #expect(settledList.markdownRenderMode(itemIndex: 0, contentIndex: 0) == .streaming(revealsIncomingText: false))
 
-        // So has a list in an earlier segment, even when it is that segment's last block.
         let earlierSegment = ChatMarkdownRenderer(
             snapshot: snapshot,
             context: .assistant,
@@ -959,7 +1036,6 @@ struct ChatMarkdownBlockSegmenterTests {
         #expect(growingList.isGrowingEnd(itemIndex: 0, contentIndex: 0) == false)
         #expect(growingList.isGrowingEnd(itemIndex: 1, contentIndex: 0) == true)
 
-        // Settling the first row must not promote it to completed Math.
         guard case .prose = try #require(growingList.markdownRenderer(math).renderedBlocks.first) else {
             Issue.record("settled live list row must keep streaming Markdown interpretation")
             return
@@ -987,6 +1063,51 @@ struct ChatMarkdownBlockSegmenterTests {
             Issue.record("completed list row must render Math")
             return
         }
+    }
+
+    @Test @MainActor func `list row eligibility follows successive updates`() throws {
+        func listView(_ markdown: String) throws -> ChatMarkdownListView {
+            let snapshot = ChatMarkdownRenderSnapshot(text: markdown, isComplete: false)
+            guard case let .list(list) = try #require(snapshot.blocks.first) else {
+                Issue.record("expected a streamed list")
+                throw CancellationError()
+            }
+            return ChatMarkdownRenderer(
+                snapshot: snapshot,
+                context: .assistant,
+                variant: .standard,
+                typography: .response,
+                textColor: OpenClawChatTheme.assistantText)
+                .listView(list, isLast: true)
+        }
+
+        let twoItems = try listView("- Keep this line visible\n- Draft")
+        #expect(twoItems.markdownRenderMode(itemIndex: 0, contentIndex: 0) == .streaming(revealsIncomingText: false))
+        #expect(twoItems.markdownRenderMode(itemIndex: 1, contentIndex: 0) == .streaming(revealsIncomingText: true))
+
+        let corrected = try listView("- Keep this line visible")
+        #expect(corrected.markdownRenderMode(itemIndex: 0, contentIndex: 0) == .streaming(revealsIncomingText: true))
+        guard case let .markdown(kept) = try #require(corrected.list.items.first?.content.first) else {
+            Issue.record("expected the retained list row markdown")
+            return
+        }
+        guard case let .prose(prose) = try #require(
+            ChatMarkdownRenderSnapshot(text: kept, isComplete: false, preparesReveal: true).blocks.first)
+        else {
+            Issue.record("expected retained list row prose")
+            return
+        }
+        let settled = ChatStreamingAssistantTextBody.nextRevealState(
+            state: ChatStreamingRevealState(),
+            input: prose.revealInput,
+            revealsIncomingText: false,
+            now: 0)
+        let returned = ChatStreamingAssistantTextBody.nextRevealState(
+            state: settled,
+            input: prose.revealInput,
+            revealsIncomingText: true,
+            now: 1)
+        #expect(revealedOpacities(state: returned, now: 1).fading.isEmpty)
     }
     #endif
 

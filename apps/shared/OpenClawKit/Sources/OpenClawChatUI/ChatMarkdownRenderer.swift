@@ -114,7 +114,6 @@ struct ChatMarkdownRenderer: View {
     let textColor: Color
 
     var reveal: ChatMarkdownProseReveal?
-    /// The message's final segment. Only it can still be growing while streaming.
     var isLastSegment: Bool
 
     @Environment(\.self) private var environment
@@ -318,7 +317,6 @@ struct ChatMarkdownRenderer: View {
         }
     }
 
-    /// Blocks this renderer parses for its current input.
     var renderedBlocks: [ChatMarkdownRenderedBlock] {
         self.snapshot.blocks
     }
