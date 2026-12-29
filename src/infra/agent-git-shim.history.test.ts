@@ -19,7 +19,7 @@ async function historyFixture(
   append = true,
   options: { rename?: boolean; unchangedRange?: boolean; merge?: boolean } = {},
 ) {
-  const env = {
+  const env: NodeJS.ProcessEnv = {
     ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_"))),
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: "/dev/null",
@@ -40,7 +40,8 @@ async function historyFixture(
   const seed = path.join(root, "seed");
   let file = "folder/history file.txt";
   const shim = path.join(root, "git");
-  await installAgentGitShim(root, process.env.PATH ?? "");
+  env.PATH = [git(root, ["--exec-path"]).trim(), process.env.PATH].join(path.delimiter);
+  await installAgentGitShim(root, env.PATH);
   git(root, ["init", "--initial-branch=main", origin]);
   git(origin, ["config", "uploadpack.allowFilter", "true"]);
   let input = "";
@@ -801,7 +802,6 @@ it.skipIf(process.platform === "win32")(
       const { base, linked, invoke } = await reader();
       const tip = git(origin, ["rev-parse", "refs/heads/main"]).trim();
       const patch = ["show", "--format=", "-U0", tip];
-      const gitExecPath = git(origin, ["--exec-path"]).trim();
       const sibling = path.join(root, "nested", "sibling");
       git(base, ["worktree", "add", "--detach", "--no-checkout", sibling]);
       git(base, ["remote", "set-url", "origin", path.relative(linked, origin)]);
@@ -809,7 +809,6 @@ it.skipIf(process.platform === "win32")(
         const trace = path.join(root, `show-${name}.trace`);
         const result = await invoke(args, cwd, {
           GIT_EXEC_PATH: root,
-          PATH: [gitExecPath, process.env.PATH].join(path.delimiter),
           GIT_TRACE2_EVENT: trace,
           GIT_NO_LAZY_FETCH: offline ? "1" : undefined,
         });

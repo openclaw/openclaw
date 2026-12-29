@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 import { resolveTestGitCommits } from "../.github/actions/git-owner/test-prerequisites.mjs";
 import {
   getChangedPathFacts as getHarnessChangedPathFacts,
+  isConfigurableTimeoutSource,
   isTestFileTarget,
 } from "./lib/changed-path-facts.mjs";
 import { blacksmithRunnerLabel } from "./lib/ci-blacksmith-capacity.mjs";
@@ -303,10 +304,9 @@ const nativeGeneratedOnly =
   (
     await import(fromTarget("./scripts/lib/ci-native-generated-scope.mjs"))
   ).isNativeGeneratedOnlyChange(changedPaths);
+const docsOrDataOnly = docsOnly || nodeDataOnly || nativeGeneratedOnly;
 const runNode =
-  !nodeDataOnly &&
-  !nativeGeneratedOnly &&
-  ((scopeEnabled(process.env.OPENCLAW_CI_RUN_NODE) && !docsOnly) || toolingOwnerChange);
+  !docsOrDataOnly && (scopeEnabled(process.env.OPENCLAW_CI_RUN_NODE) || toolingOwnerChange);
 const runNodeFastOnly =
   runNode &&
   !runtimePullRequest &&
@@ -577,14 +577,23 @@ const androidBenchmarkChanged =
   );
 const supportsFormatCheck = targetWorkflow.split("pnpm format:check").length - 1 >= 2;
 const runFormatCheck = !frozenTarget || supportsFormatCheck;
-let runBaselineRatchets = runNode && !frozenTarget && !releaseFastLane;
-const checksFastCoreTasks = runBaselineRatchets
-  ? ["startup-corpus", "coercion-helpers"].map((task) => ({
-      check_name: `checks-fast-${task}`,
-      runtime: "node",
-      task,
-    }))
-  : [];
+const currentCheckProfile = !frozenTarget && !releaseFastLane;
+const runBaselineRatchets =
+  currentCheckProfile &&
+  (runNode
+    ? (proposedCheckScope?.baselineRatchets ?? true)
+    : ordinaryPullRequest &&
+      !docsOrDataOnly &&
+      proposedCheckScope?.baselineRatchets === true &&
+      changedPaths?.some(isConfigurableTimeoutSource) === true);
+const checksFastCoreTasks =
+  runNode && currentCheckProfile
+    ? ["startup-corpus", "coercion-helpers"].map((task) => ({
+        check_name: `checks-fast-${task}`,
+        runtime: "node",
+        task,
+      }))
+    : [];
 if (runNodeFull && !releaseFastLane) {
   checksFastCoreTasks.push(
     { check_name: "checks-fast-bundled-protocol", runtime: "node", task: "bundled-protocol" },
@@ -1099,7 +1108,6 @@ const extensionLintRows = compactExtensionLint
   : [1, 2, 3, 4, 5, 6].map((stripe) => ({ stripe }));
 const coreTypeRows = (frozenTarget ? [1, 2] : [1, 2, 3, 4, 5]).map((stripe) => ({ stripe }));
 if (proposedCheckScope) {
-  runBaselineRatchets &&= proposedCheckScope.baselineRatchets;
   for (let index = checksFastCoreTasks.length - 1; index >= 0; index--) {
     if (
       !proposedCheckScope.fastTasks.includes(checksFastCoreTasks[index].task) &&

@@ -42,7 +42,6 @@ type ChatQueueProps = {
   displayQueue?: ChatQueueDisplayItem[];
   connected?: boolean;
   offline?: boolean;
-  canAbort?: boolean;
   canRemoveServerQueued?: boolean;
   onQueueRetry?: (id: string) => void;
   onQueueSteer?: (id: string) => void;
@@ -448,7 +447,6 @@ function ChatQueueItem(rowProps: {
   const mentions = () => edit()?.editingMentions;
   const steerOffered = () =>
     Boolean(
-      rowProps.controls.canAbort &&
       rowProps.controls.availability?.connected !== false &&
       rowProps.controls.availability?.canSend !== false &&
       rowProps.controls.onQueueSteer,

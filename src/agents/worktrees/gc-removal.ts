@@ -17,6 +17,7 @@ import { prepareWorktreeRegistryGuard, readRegistryWorktreeForMutation } from ".
 import {
   deferFailedWorktreeRemoval,
   deferWorktreeCleanup,
+  REJECTED_WORKSPACE_CHECKPOINT_STAGE,
   retireMissingRegistryWorktree,
   workspaceGcProtection,
   worktreeCleanupProtection,
@@ -246,7 +247,10 @@ export async function removeWorktreeIfLossless(
         claimed = false;
         if (result.cleanup) {
           params.onCleanup?.(result.cleanup);
-        } else if (policy) {
+        } else if (
+          policy ||
+          (result.preserved && record.gcRetry?.stage === REJECTED_WORKSPACE_CHECKPOINT_STAGE)
+        ) {
           await recordOutcome("retained-busy", result.preserved?.reason ?? "cleanup not admitted");
         }
       }

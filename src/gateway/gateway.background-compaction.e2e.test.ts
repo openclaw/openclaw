@@ -43,12 +43,17 @@ const CHECKPOINT = CHECKPOINT_SECTIONS.map((title) => `## ${title}\n- carried-by
 );
 
 const OTHER_MODEL = "other-background-model";
+const DELEGATE = "Delegate this to helpers";
+const helperTask = (index: number) => `Helper task number ${index}`;
+const helperResult = (index: number) => `Full result of helper ${index}, line one.\nLine two.`;
 
 type RequestKind = "answer" | "notes" | "ping" | "summary";
 const requests: RequestKind[] = [];
 const answers: string[] = [];
 const summaryBodies: string[] = [];
 const held: Array<() => void> = [];
+const helperReplies = new Map<number, () => void>();
+let helpers = 0;
 let measured = 1_000;
 let contextWindow = WINDOW;
 let timeoutSeconds: number | undefined;
@@ -80,6 +85,7 @@ const write = (
   text: string,
   promptTokens: number,
   ends?: "breaks" | "stalls",
+  tool?: { name: string; input: object },
 ) => {
   const send = (type: string, data: object = {}) =>
     response.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
@@ -108,11 +114,21 @@ const write = (
     response.end();
     return;
   }
-  send("content_block_start", { index: 0, content_block: { type: "text", text: "" } });
-  send("content_block_delta", { index: 0, delta: { type: "text_delta", text } });
+  send("content_block_start", {
+    index: 0,
+    content_block: tool
+      ? { type: "tool_use", id: `toolu_${randomUUID()}`, name: tool.name, input: {} }
+      : { type: "text", text: "" },
+  });
+  send("content_block_delta", {
+    index: 0,
+    delta: tool
+      ? { type: "input_json_delta", partial_json: JSON.stringify(tool.input) }
+      : { type: "text_delta", text },
+  });
   send("content_block_stop", { index: 0 });
   send("message_delta", {
-    delta: { stop_reason: "end_turn" },
+    delta: { stop_reason: tool ? "tool_use" : "end_turn" },
     usage: { output_tokens: outputTokens },
   });
   send("message_stop");
@@ -129,6 +145,7 @@ const chat = createChatFixture("background-compaction", {
   },
   configure: (config, model) => ({
     ...config,
+    ...(helpers > 0 ? { tools: { profile: "coding" as const, toolSearch: false } } : {}),
     agents: {
       ...config.agents,
       defaults: {
@@ -266,6 +283,27 @@ const chat = createChatFixture("background-compaction", {
       );
       return undefined;
     }
+    if (helpers > 0 && !body.includes(DELEGATE)) {
+      const index = [1, 2].find((candidate) => body.includes(helperTask(candidate)));
+      if (index) {
+        helperReplies.set(index, () => write(response, helperResult(index), 1_000));
+        return undefined;
+      }
+    }
+    if (helpers > 0 && body.includes(DELEGATE)) {
+      const calls = body.split('"name":"sessions_spawn","input"').length - 1;
+      if (calls < helpers) {
+        write(response, "", measured, undefined, {
+          name: "sessions_spawn",
+          input: { task: helperTask(calls + 1), context: "isolated" },
+        });
+        return undefined;
+      }
+      if (!body.includes('"name":"sessions_yield","input"')) {
+        write(response, "", measured, undefined, { name: "sessions_yield", input: {} });
+        return undefined;
+      }
+    }
     requests.push("answer");
     answers.push(body);
     if (overflows > 0) {
@@ -338,6 +376,8 @@ beforeEach(async () => {
   overflows = 0;
   compactionPhases.length = 0;
   held.length = 0;
+  helpers = 0;
+  helperReplies.clear();
 }, 120_000);
 let running: string | undefined;
 const stop = async () => {
@@ -351,16 +391,18 @@ afterEach(async () => {
   summaries = "write";
   notes = "write";
   await until(() => {
-    for (const finish of held.splice(0)) {
+    for (const finish of [...held.splice(0), ...helperReplies.values()]) {
       finish();
     }
+    helperReplies.clear();
     expect(promptCacheKeepWarmState.summaries.size).toBe(0);
   });
   await Promise.all([...chats].map((key) => waitForSessionMaintenance(key)));
   chats.clear();
   const shiftedClock = vi.isFakeTimers();
   vi.useRealTimers();
-  if (plugins || shiftedClock) {
+  // The shared test setup clears the runtime that helpers start from after every case.
+  if (plugins || shiftedClock || helpers > 0) {
     await stop();
   }
 }, 120_000);
@@ -369,7 +411,7 @@ afterAll(stop, 120_000);
 /** Cases without plugins share one Gateway. */
 const start = async (selected?: typeof plugins) => {
   plugins = selected;
-  const wanted = `${plugins}/${retention}/${contextWindow}/${timeoutSeconds}/${maxTokens}/${background}/${price.input}`;
+  const wanted = `${plugins}/${retention}/${contextWindow}/${timeoutSeconds}/${maxTokens}/${background}/${price.input}/${helpers > 0}`;
   if (running !== wanted) {
     await stop();
     await chat.start();
@@ -424,15 +466,92 @@ it("answers during the summary and applies it when the chat reaches the trigger"
 }, 180_000);
 
 it.each([
+  [1, "without a restart"],
+  [2, "without a restart"],
+  [2, "with a restart before the trigger"],
+] as const)(
+  "summarizes behind a turn that waits for %i helper(s) and keeps their results in full %s",
+  async (count, moment) => {
+    helpers = count;
+    await start();
+    const key = `agent:main:waits-for-${count}-${moment.replaceAll(" ", "-")}`;
+    await send(key, "First question", 1_000);
+    await send(key, "Second question", 1_000);
+    requests.length = 0;
+    await send(key, DELEGATE, ABOVE_EARLY_MARK);
+    await until(() => expect(helperReplies.size).toBe(count));
+    await until(() => expect(requests).toEqual(["summary"]));
+    expect(held).toHaveLength(1);
+
+    for (let index = 1; index <= count; index += 1) {
+      helperReplies.get(index)!();
+      helperReplies.delete(index);
+    }
+    await until(() => {
+      for (let index = 1; index <= count; index += 1) {
+        expect(answers.at(-1)).toContain(JSON.stringify(helperResult(index)).slice(1, -1));
+      }
+    });
+    expect(held).toHaveLength(1);
+    expect(answers.at(-1)).toContain("First question");
+
+    held.shift()?.();
+    await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+    await send(key, "Asked with the summary ready", ABOVE_TRIGGER);
+    expect(compactions(key)).toBe(0);
+    if (moment === "with a restart before the trigger") {
+      await chat.restart();
+      promptCacheKeepWarmState.held.clear();
+    }
+
+    await send(key, "Asked at the trigger", 5_000);
+    const applied = answers.at(-1)!;
+    expect(applied).toContain("carried-by-checkpoint");
+    for (let index = 1; index <= count; index += 1) {
+      expect(applied.split(JSON.stringify(helperResult(index)).slice(1, -1))).toHaveLength(2);
+    }
+    expect(requests.filter((kind) => kind === "summary")).toHaveLength(1);
+    expect(compactions(key)).toBe(1);
+    expect(chat.errors).toEqual([]);
+  },
+  180_000,
+);
+
+it("summarizes behind a turn once when that summary fails, and the helper still reports back", async () => {
+  helpers = 1;
+  summaries = "fail";
+  await start();
+  const key = "agent:main:waits-while-summary-fails";
+  await send(key, "First question", 1_000);
+  await send(key, "Second question", 1_000);
+  requests.length = 0;
+  await send(key, DELEGATE, ABOVE_EARLY_MARK);
+  await until(() => expect(helperReplies.size).toBe(1));
+  await until(() => expect(requests).toEqual(["summary"]));
+  await settled();
+  expect(requests).toEqual(["summary"]);
+
+  helperReplies.get(1)!();
+  helperReplies.delete(1);
+  await until(() => expect(answers.at(-1)).toContain(JSON.stringify(helperResult(1)).slice(1, -1)));
+  expect(answers.at(-1)).toContain("First question");
+  expect(compactions(key)).toBe(0);
+}, 180_000);
+
+it.each([
   ["tagged", "while it was written"],
   ["tagged", "once it was ready"],
   ["removed", "while it was written"],
   ["removed", "once it was ready"],
   ["tagged", "before a restart"],
+  ["tagged", "once it was ready after a restart"],
 ] as const)(
   "applies the summary after a later message was %s %s",
   async (edit, moment) => {
     await start();
+    if (moment === "once it was ready after a restart") {
+      await chat.restart();
+    }
     const key = `agent:main:later-${edit}-${moment.replaceAll(" ", "-")}`;
     const editLatest = async () => {
       const { sessionId, idleSummary } = stored(key)!;
@@ -1018,7 +1137,11 @@ it("summarizes in front of a waiting request when the rewrite queues behind anot
 }, 180_000);
 
 /** Runs keep-warm for a settled chat at the moment its idle summary is due. */
-const runIdleSummary = async (key: string) => {
+const runIdleSummary = async (
+  key: string,
+  alsoDue?: { dueAtMs: number },
+  signal = AbortSignal.timeout(120_000),
+) => {
   const candidate = await vi.waitFor(() => {
     const found = promptCacheKeepWarmState.candidates.get(`main\0${key}`);
     expect(found).toBeDefined();
@@ -1040,17 +1163,23 @@ const runIdleSummary = async (key: string) => {
       anchorEntryId: reply.id,
       provider,
       model,
-      lastPingAt: Date.now(),
+      lastPingAt: Date.now() - (vi.isFakeTimers() ? 245_000 : 0),
       pings: 2,
     },
   }));
-  const signal = AbortSignal.timeout(120_000);
-  vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 245_000 });
+  if (!vi.isFakeTimers()) {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 245_000 });
+  }
   const due = { ...candidate, dueAtMs: 0 };
   promptCacheKeepWarmState.candidates.set(`main\0${key}`, due);
   promptCacheKeepWarmState.recoverAtMs = Infinity;
   vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
-  const idle = runPromptCacheKeepWarm(signal);
+  if (alsoDue) {
+    alsoDue.dueAtMs = 0;
+  }
+  const idle = runPromptCacheKeepWarm(signal).then(
+    () => promptCacheKeepWarmState.summaries.get(`main\0${key}`)?.idle,
+  );
   // The Gateway's own pass must not take the same chat.
   due.dueAtMs = Infinity;
   return { idle };
@@ -1685,7 +1814,7 @@ const inFlightIdleSummary = async (key: string) => {
   return { idle };
 };
 
-it("stops an idle summary when the chat starts over, then pings the next chat", async () => {
+it("stops an idle summary when the chat starts over", async () => {
   contextWindow = 400_000;
   await start("memory");
   const key = "agent:main:idle-reset";
@@ -1700,11 +1829,10 @@ it("stops an idle summary when the chat starts over, then pings the next chat", 
   waiting.dueAtMs = 0;
   const ping = runPromptCacheKeepWarm(AbortSignal.timeout(120_000));
   waiting.dueAtMs = Infinity;
-  await sleep(1_000);
-  expect(requests).toEqual(["summary"]);
+  await ping;
+  expect(requests).toEqual(["summary", "ping"]);
   await chat.client.request("sessions.reset", { key });
-  await until(() => expect(requests).toEqual(["summary", "ping"]));
-  await Promise.all([idle, ping]);
+  await idle;
   expect(held).toHaveLength(1);
   expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
   expect(stored(key)?.idleSummary).toBeUndefined();
@@ -1732,7 +1860,7 @@ it("stops an idle summary for a chat that started over just before it was sent",
   expect(stored(key)?.idleSummary).toBeUndefined();
 }, 180_000);
 
-it("drops an idle summary when background summaries are turned off while it is written", async () => {
+it("stops an idle summary when background summaries are turned off while it is written", async () => {
   const key = "agent:main:idle-turned-off";
   const { idle } = await inFlightIdleSummary(key);
   const config = getRuntimeConfig();
@@ -1744,8 +1872,9 @@ it("drops an idle summary when background summaries are turned off while it is w
     },
   });
   try {
-    held.shift()?.();
+    await runPromptCacheKeepWarm(AbortSignal.timeout(120_000));
     await idle;
+    expect(held).toHaveLength(1);
     await sleep(2_000);
     await waitForSessionMaintenance(key);
     expect(requests).not.toContain("notes");
@@ -1843,6 +1972,140 @@ it.each(["right after the switch", "after a reply from the new model"])(
     expect(requests).toEqual(["summary"]);
     expect(compactions(key)).toBe(1);
     expect(stored(key)?.idleSummary).toBeUndefined();
+  },
+  180_000,
+);
+
+it.each(["in the same pass", "in a later pass"])(
+  "pings another chat while an idle summary is written, %s",
+  async (pass) => {
+    contextWindow = 400_000;
+    await start("memory");
+    const key = `agent:main:idle-beside-${pass.replaceAll(" ", "-")}`;
+    const other = `${key}-other`;
+    await fill(key, 250_000);
+    await fill(other, 120_000);
+    const waiting = promptCacheKeepWarmState.candidates.get(`main\0${other}`)!;
+    waiting.dueAtMs = Infinity;
+    requests.length = 0;
+    const samePass = pass === "in the same pass";
+    const { idle } = await runIdleSummary(key, samePass ? waiting : undefined);
+    await until(() => expect(held).toHaveLength(1));
+    let later: Promise<number> | undefined;
+    if (!samePass) {
+      waiting.dueAtMs = 0;
+      later = runPromptCacheKeepWarm(AbortSignal.timeout(120_000));
+    }
+    await until(() => expect(requests.toSorted()).toEqual(["ping", "summary"]));
+    expect(held).toHaveLength(1);
+    held.shift()?.();
+    await Promise.all([idle, later]);
+    await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+  },
+  180_000,
+);
+
+it("stops an idle summary on shutdown", async () => {
+  contextWindow = 400_000;
+  await start("memory");
+  const key = "agent:main:idle-shutdown";
+  await fill(key, 250_000);
+  const shutdown = new AbortController();
+  const { idle } = await runIdleSummary(key, undefined, shutdown.signal);
+  await until(() => expect(held).toHaveLength(1));
+  requests.length = 0;
+  shutdown.abort();
+  await idle;
+  expect(held).toHaveLength(1);
+  expect(promptCacheKeepWarmState.summaries.size).toBe(0);
+  expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
+  expect(stored(key)?.idleSummary).toBeUndefined();
+  await waitForSessionMaintenance(key);
+  expect(requests).toEqual([]);
+}, 180_000);
+
+it("compacts on request at once while another chat's idle summary is written", async () => {
+  const other = "agent:main:idle-holds-the-queue";
+  const key = "agent:main:manual-beside-idle";
+  contextWindow = 400_000;
+  await start("memory");
+  await fill(key, 100_000);
+  const answered = prefix(answers.at(-1)!);
+  await waitForSessionMaintenance(key);
+  promptCacheKeepWarmState.candidates.get(`main\0${key}`)!.dueAtMs = Infinity;
+  await fill(other, 250_000);
+  const { idle } = await runIdleSummary(other);
+  await until(() => expect(held).toHaveLength(1));
+  summaries = "write";
+  requests.length = 0;
+  summaryBodies.length = 0;
+  const work = compact(key);
+  await vi.waitFor(() => expect(requests).toContain("summary"), { timeout: 10_000, interval: 20 });
+  expect(await work).toMatchObject({ ok: true, compacted: true });
+  const summary = prefix(summaryBodies[0]!);
+  expect(summary.system).toEqual(answered.system);
+  expect(summary.tools).toEqual(answered.tools);
+  expect(summary.messages.slice(0, answered.messages.length)).toEqual(answered.messages);
+  expect(compactions(key)).toBe(1);
+  expect(held).toHaveLength(1);
+  held.shift()?.();
+  await idle;
+  await until(() => expect(stored(other)?.idleSummary).toBeDefined());
+}, 180_000);
+
+it("writes an early summary while another chat's idle summary is written", async () => {
+  const other = "agent:main:idle-beside-early";
+  const key = "agent:main:early-beside-idle";
+  contextWindow = 400_000;
+  await start();
+  await fill(key, 100_000);
+  promptCacheKeepWarmState.candidates.get(`main\0${key}`)!.dueAtMs = Infinity;
+  await fill(other, 250_000);
+  const { idle } = await runIdleSummary(other);
+  await until(() => expect(held).toHaveLength(1));
+  await send(key, "Asked beside the idle summary", 300_000);
+  await until(() => expect(held).toHaveLength(2));
+  for (const finish of held.splice(0)) {
+    finish();
+  }
+  await idle;
+  await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+  await until(() => expect(stored(other)?.idleSummary).toBeDefined());
+}, 180_000);
+
+it.each(["ends in time", "outlasts the cache"])(
+  "writes one idle summary at a time when the first one %s",
+  async (first) => {
+    contextWindow = 400_000;
+    await start("memory");
+    const key = `agent:main:idle-first-${first.replaceAll(" ", "-")}`;
+    const second = `${key}-second`;
+    await fill(second, 250_000);
+    await fill(key, 250_000);
+    promptCacheKeepWarmState.candidates.get(`main\0${second}`)!.dueAtMs = Infinity;
+    const { idle } = await runIdleSummary(key);
+    await until(() => expect(held).toHaveLength(1));
+    requests.length = 0;
+    const waiting = await runIdleSummary(second);
+    await waiting.idle;
+    expect(requests).toEqual([]);
+    const next = promptCacheKeepWarmState.candidates.get(`main\0${second}`)!.dueAtMs - Date.now();
+    expect(next).toBeGreaterThan(0);
+    expect(next).toBeLessThanOrEqual(15_000);
+    if (first === "outlasts the cache") {
+      vi.setSystemTime(Date.now() + 60_000);
+    }
+    summaries = "write";
+    held.shift()?.();
+    await idle;
+    await waitForSessionMaintenance(key);
+    requests.length = 0;
+    promptCacheKeepWarmState.candidates.get(`main\0${second}`)!.dueAtMs = 0;
+    await runPromptCacheKeepWarm(AbortSignal.timeout(120_000));
+    await promptCacheKeepWarmState.summaries.get(`main\0${second}`)?.idle;
+    await waitForSessionMaintenance(second);
+    expect(requests.includes("summary")).toBe(first === "ends in time");
+    expect(Boolean(stored(second)?.idleSummary)).toBe(first === "ends in time");
   },
   180_000,
 );

@@ -20,6 +20,40 @@ Use `openclaw onboard --non-interactive` to script setup. It requires `--accept-
 `--json` does not imply non-interactive mode. Pass `--non-interactive --accept-risk` explicitly for scripts.
 </Note>
 
+## Retry a failed run
+
+A run that is not installing a daemon and finds no Gateway answering prints a
+`Fix:` line naming `--install-daemon` and `--skip-health`. Retry with the same
+command you started with, drop the options that a second run would apply again,
+and pick the retry path you want:
+
+| Drop                       | Why a second run must not repeat it                                                                                                                                                                                                               |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--reset`, `--reset-scope` | Reset runs before the health check, so the config you just wrote is already saved. A second reset clears it again, `config+creds+sessions` (the default scope) also deletes session history, and `--reset-scope full` also removes the workspace. |
+| `--team`                   | The first run already created the roster. A second run stops with `An agent roster already exists`.                                                                                                                                               |
+
+- **Config only:** remove `--install-daemon` and add `--skip-health`. Leaving a
+  daemon opt-out (`--skip-daemon` or `--no-install-daemon`, which behave the
+  same) also keeps the service off. `--skip-health` writes config and reports
+  success without checking that the Gateway is reachable, so use it only when
+  you mean to skip that check.
+- **Install the Gateway service:** remove both daemon opt-outs, `--skip-daemon`
+  and `--no-install-daemon`, then pass `--install-daemon`. `--skip-daemon` always
+  wins over `--install-daemon`, and `--no-install-daemon` cancels it when it
+  comes last, so a retry that keeps either may not install the service.
+
+The `Fix:` line is for text output. With `--json`, a run where a daemon opt-out
+won, nothing is listening, and the Gateway probe still ran (`--skip-health` not
+passed) exits with `ok: true` and `gateway.reachable: false` and prints no retry
+hint. A `--skip-health` run does not probe the Gateway, so its success output
+omits `gateway.reachable`; a failed JSON run puts recovery text in its `hints`
+array when available.
+
+If the hint points at service diagnostics instead, such as
+`openclaw gateway status --deep`, the daemon install was attempted rather than
+skipped. Run that diagnostic and address what it reports, such as a startup or
+configuration error, before deciding whether to retry the service install path.
+
 ## Review required plugins
 
 Bundled and official plugins need no consent during setup. Third-party plugins

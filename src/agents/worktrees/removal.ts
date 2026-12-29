@@ -21,6 +21,7 @@ import {
 } from "./registry-read.js";
 import {
   deferFailedWorktreeRemoval,
+  rejectedWorkspaceCheckpointDeferral,
   removalDeferralReason,
   workspaceByteLimitDeferral,
 } from "./registry-retirement.js";
@@ -177,8 +178,18 @@ export async function removeManagedWorktreeWithAllocation(
     }
     let failure = error;
     try {
-      const byteLimit = workspaceByteLimitDeferral(error);
-      const reason = byteLimit ?? removalDeferralReason(error);
+      const workspaceLimit =
+        workspaceByteLimitDeferral(error) ??
+        (params.reason === "manual-delete" ||
+        params.reason === "session-delete" ||
+        params.reason === "session-reset" ||
+        params.requireLossless
+          ? await rejectedWorkspaceCheckpointDeferral(
+              error,
+              params.requireLossless ? "lossless" : "preserve",
+            )
+          : undefined);
+      const reason = workspaceLimit ?? removalDeferralReason(error);
       if (timing && reason) {
         const defer = () =>
           deferFailedWorktreeRemoval({
@@ -190,9 +201,9 @@ export async function removeManagedWorktreeWithAllocation(
             // Explicit GC clears the old receipt before it retries removal.
             previousRetry: record.gcRetry ?? params.previousRetry,
             claimToken,
-            assertCurrent: byteLimit ? params.commitGuard : params.rollbackGuard,
+            assertCurrent: workspaceLimit ? params.commitGuard : params.rollbackGuard,
           });
-        const deferred = await (byteLimit && params.withOwnerMutation
+        const deferred = await (workspaceLimit && params.withOwnerMutation
           ? params.withOwnerMutation(defer)
           : defer());
         onDeferred?.(deferred);
