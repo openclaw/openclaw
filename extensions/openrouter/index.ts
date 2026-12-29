@@ -291,8 +291,23 @@ function normalizeOpenRouterResolvedModel<T extends ProviderRuntimeModel>(model:
   };
 }
 
-function isOpenRouterContentFilterBlock(message: string): boolean {
-  return /^(?:(?:HTTP\s+)?403[:\s]+)*request blocked by content filter\b/i.test(message.trim());
+function classifyOpenRouterForbidden(errorMessage: string): "billing" | "format" | undefined {
+  const text = errorMessage.trim().replace(/^(?:(?:HTTP\s+)?403[:\s]+)+/i, "");
+  const body = readRecord(safeParseJson<unknown>(text));
+  const error = readRecord(body?.error) ?? body;
+  const limitSource = readRecord(error?.metadata)?.limit_source;
+  const message = typeof error?.message === "string" ? error.message.trim() : text;
+  if (
+    limitSource === "openrouter_guardrail_budget" ||
+    limitSource === "openrouter_workspace_budget" ||
+    limitSource === "openrouter_key_limit" ||
+    /^(?:(?:HTTP\s+)?403[:\s]+)*(?:(?:Org member )?budget limit exceeded\b|workspace (?:daily|weekly|monthly|lifetime) budget of \$[\d,.]+ exceeded\b)/i.test(
+      message,
+    )
+  ) {
+    return "billing";
+  }
+  return /^request blocked by content filter\b/i.test(message) ? "format" : undefined;
 }
 
 function sanitizePromptModelId(value: unknown): string | undefined {
@@ -474,26 +489,9 @@ export default defineSingleProviderPluginEntry({
           return undefined;
         }
         if (status === 403) {
-          const body = readRecord(safeParseJson<unknown>(errorMessage));
-          const error = readRecord(body?.error) ?? body;
-          const limitSource = readRecord(error?.metadata)?.limit_source;
-          if (
-            limitSource === "openrouter_guardrail_budget" ||
-            limitSource === "openrouter_workspace_budget" ||
-            limitSource === "openrouter_key_limit"
-          ) {
-            return "billing";
-          }
-          const message = typeof error?.message === "string" ? error.message : errorMessage;
-          if (
-            /^(?:(?:HTTP\s+)?403[:\s]+)*(?:(?:Org member )?budget limit exceeded\b|workspace (?:daily|weekly|monthly|lifetime) budget of \$[\d,.]+ exceeded\b)/i.test(
-              message.trim(),
-            )
-          ) {
-            return "billing";
-          }
-          if (isOpenRouterContentFilterBlock(message)) {
-            return "format";
+          const reason = classifyOpenRouterForbidden(errorMessage);
+          if (reason) {
+            return reason;
           }
         }
         if (
@@ -510,7 +508,7 @@ export default defineSingleProviderPluginEntry({
       formatUserFacingError: ({ provider, errorMessage, status }) =>
         provider?.trim().toLowerCase() === PROVIDER_ID &&
         status === 403 &&
-        isOpenRouterContentFilterBlock(errorMessage)
+        classifyOpenRouterForbidden(errorMessage) === "format"
           ? "An OpenRouter content filter blocked text in this chat. Start a new chat with /new and leave that text out, or change the guardrail in your OpenRouter settings."
           : undefined,
       buildReplayPolicy: ({ modelId }) => ({

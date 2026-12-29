@@ -74,9 +74,6 @@ const DEFERRED_TERMINAL_METADATA_KEYS = [
   "livenessState",
   "replayInvalid",
   "errorObservation",
-  "errorNotice",
-  "summaryAsTitle",
-  "providerAuthoredErrorNotice",
   "suppressErrorNotice",
   "assistantTranscriptIdempotencyKey",
 ] as const;
@@ -120,6 +117,12 @@ export function resolveDeferredLifecycleTerminal(
     return {
       error: CUT_OFF_SUMMARY_NOTICE_TEXT,
       metadata: { ...metadata, errorNotice: CUT_OFF_SUMMARY_NOTICE_TEXT, summaryAsTitle: true },
+    };
+  }
+  if (selectedError && error?.reason === "format" && error.notice?.startsWith(selectedError)) {
+    return {
+      error: error.notice,
+      metadata: { ...metadata, errorNotice: error.notice, summaryAsTitle: true },
     };
   }
   return {

@@ -459,6 +459,14 @@ async function completeEmbeddedRun(
   );
   const terminalAssistant = resolveCurrentAttemptAssistant(input.attempt);
   const notice = renderAgentHarnessPreflightUserMessage(promptError);
+  const failureMetadata = (input.payloadsForTerminalPath ?? input.prepared.payloadsWithToolMedia)
+    ?.map((p) => (p.isError ? getReplyPayloadMetadata(p) : undefined))
+    .find((metadata) => metadata?.providerFailure);
+  const providerFailure = failureMetadata?.providerFailure;
+  const providerFormatNotice =
+    !terminalAborted && !terminalTimedOut && !notice && providerFailure?.reason === "format"
+      ? failureMetadata?.providerNoticeSentence
+      : undefined;
   const providerRefusalText =
     !terminalAborted &&
     !terminalTimedOut &&
@@ -466,7 +474,7 @@ async function completeEmbeddedRun(
     terminalAssistant &&
     isProviderRefusalAssistantError(terminalAssistant)
       ? formatProviderRefusalText(terminalAssistant)
-      : undefined;
+      : providerFormatNotice;
   const providerRefusalMessage =
     providerRefusalText &&
     (input.replayState.hadPotentialSideEffects ||
@@ -474,18 +482,17 @@ async function completeEmbeddedRun(
       ? withToolSideEffectsNotice(providerRefusalText)
       : providerRefusalText;
   const errorCode = extractErrorCode(terminalFailure) ?? terminalAssistant?.errorCode;
-  const providerFailure = (input.payloadsForTerminalPath ?? input.prepared.payloadsWithToolMedia)
-    ?.map((p) => (p.isError ? getReplyPayloadMetadata(p)?.providerFailure : undefined))
-    .find(Boolean);
   const errorReason =
     storageFailureText ||
-    providerRefusalText ||
+    (providerRefusalText && !providerFormatNotice) ||
     terminalAborted ||
     terminalTimedOut ||
     input.prepared.failureSignal ||
     input.prepared.terminalToolFailure
       ? undefined
-      : (resolveFailoverReasonFromError(promptError, input.activeErrorContext.provider) ??
+      : ((providerFormatNotice
+          ? undefined
+          : resolveFailoverReasonFromError(promptError, input.activeErrorContext.provider)) ??
         providerFailure?.reason);
   const errorRateLimitResetAt =
     errorReason === "rate_limit"
@@ -516,6 +523,7 @@ async function completeEmbeddedRun(
               !input.prepared.terminalToolFailure),
           terminalPresentation: input.terminalToolPresentation !== undefined,
           ...(notice ? { notice } : {}),
+          ...(providerFormatNotice && !storageFailureText && { notice: providerRefusalMessage }),
         }
       : undefined;
   const incompleteTurnText = input.incompleteTurnText ?? error?.message ?? null;

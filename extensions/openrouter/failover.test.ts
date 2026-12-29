@@ -92,15 +92,32 @@ describe("OpenRouter failover classification", () => {
       `403 ${blocked}`,
       JSON.stringify({ code: 403, message: blocked, metadata: { provider_name: null } }),
       JSON.stringify({ error: { code: 403, message: blocked } }),
+      `403: ${JSON.stringify({ error: { code: 403, message: blocked } })}`,
     ]) {
       expect(classifyOpenRouterFailure(errorMessage, "openrouter", 403)).toBe("format");
       expect(classifyOpenRouterFailure(errorMessage, "openrouter", 401)).toBeUndefined();
       expect(classifyOpenRouterFailure(errorMessage, "custom-openrouter", 403)).toBeUndefined();
+      expect(copy(errorMessage)).toMatch(/content filter blocked text.*\/new/);
     }
-    expect(copy(`403 ${blocked}`)).toMatch(/content filter blocked text.*\/new/);
+    const budget = {
+      code: 403,
+      message: blocked,
+      metadata: { limit_source: "openrouter_key_limit" },
+    };
+    for (const errorMessage of [
+      JSON.stringify(budget),
+      `403: ${JSON.stringify({ error: budget })}`,
+    ]) {
+      expect(classifyOpenRouterFailure(errorMessage, "openrouter", 403)).toBe("billing");
+      expect(copy(errorMessage)).toBeUndefined();
+    }
     expect(copy(`403 ${blocked}`, "custom-openrouter")).toBeUndefined();
     expect(copy(`401 ${blocked}`, "openrouter", 401)).toBeUndefined();
-    for (const errorMessage of ["403 Invalid API key", `403 User not found. ${blocked}`]) {
+    for (const errorMessage of [
+      "403 Invalid API key",
+      `403: ${JSON.stringify({ error: { code: 403, message: "Invalid API key" } })}`,
+      `403 User not found. ${blocked}`,
+    ]) {
       expect(classifyOpenRouterFailure(errorMessage, "openrouter", 403)).toBeUndefined();
       expect(copy(errorMessage)).toBeUndefined();
     }

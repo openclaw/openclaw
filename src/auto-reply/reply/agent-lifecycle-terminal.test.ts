@@ -74,25 +74,6 @@ describe("createAgentLifecycleTerminalBackstop", () => {
     expect(event.data.error).not.toContain("PRIVATE_");
   });
 
-  it("keeps a provider's own sentence until the settled terminal event, but not for a retry", () => {
-    const notice = {
-      errorNotice: "Start a new chat.",
-      summaryAsTitle: true,
-      providerAuthoredErrorNotice: true,
-    };
-    const terminal = createTerminal();
-    finishing(terminal, { error: notice.errorNotice, ...notice });
-    terminal.emit("error", new Error(notice.errorNotice));
-    expect(emitted().data).toMatchObject(notice);
-
-    emitAgentEvent.mockClear();
-    const retried = createTerminal();
-    finishing(retried, { error: notice.errorNotice, ...notice });
-    retried.beginAttempt();
-    retried.emit("error", new Error("later failure"));
-    expect(emitted().data).not.toHaveProperty("errorNotice");
-  });
-
   it("keeps opaque provider codes out of the classified terminal observation", () => {
     const terminal = createTerminal();
     const code = "opaque-provider-observation-test";
