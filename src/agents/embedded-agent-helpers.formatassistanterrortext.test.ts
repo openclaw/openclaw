@@ -1645,6 +1645,24 @@ describe("formatAssistantErrorText", () => {
       [sdk({ message, attempts: [{ details: { error: status } }, {}] }), 2000],
       [{ ...error, body: { detail: info } }, 75000],
       [{ ...error, errorBody: "", body: status }, 75000],
+      [{ ...error, body: JSON.stringify([{ message }]), error: { message, ...status } }, 75000],
+      [{ ...error, body: [{ message }], error: { message, ...status } }, 75000],
+      [
+        {
+          ...error,
+          body: [{ message, param: "mode" }],
+          error: { message, param: "other", ...status },
+        },
+        2000,
+      ],
+      [
+        {
+          ...error,
+          body: JSON.stringify([{ message }, { message }]),
+          error: { message, ...status },
+        },
+        2000,
+      ],
       [proxy("other"), 2000],
       [proxy("mode"), 75000],
       [

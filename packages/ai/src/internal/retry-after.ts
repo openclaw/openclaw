@@ -342,7 +342,6 @@ export function nestedRetryInfoSeconds(snapshot: unknown): number | undefined {
     }
     for (const child of ["error", "body", "errorBody", "detail", "details"]) {
       const field = ownDataValue(value, child);
-      // A serialized response owns its own attempt history, just like a parsed response.
       if (child === "error" && typeof field === "string") {
         visit(timingDetails(field));
       } else {

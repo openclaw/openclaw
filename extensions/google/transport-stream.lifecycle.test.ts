@@ -360,66 +360,94 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
       error: { details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay }] },
     },
   });
-  it.each([
-    {
-      body: { error: { message: 'Invalid value for mode: "retry in 75 seconds"' } },
-      header: "2",
-      expected: 2000,
-    },
-    {
-      body: { error: { attempts: [attempt("75s"), attempt("12s")] } },
-      header: "2",
-      expected: 12000,
-    },
-    {
-      body: { error: { attempts: [attempt("75s"), attempt("1.5s")] } },
-      header: "1",
-      expected: 1500,
-    },
-    {
-      body: [{ param: "mode", message: 'Invalid value: "Retry after 75s"' }],
-      header: "2",
-      expected: 2000,
-    },
-    {
-      body: {
-        error: {
-          attempts: [
-            attempt("75s"),
-            {
-              details: {
-                message: "Retry after 12s",
-                attempts: [attempt("75s"), { details: { message: "Resource exhausted" } }],
+  it.each<{ body: unknown; header: string; expected: number; status?: number; rejected?: boolean }>(
+    [
+      {
+        body: {
+          error: {
+            code: "unknown_parameter",
+            param: "mode",
+            message: 'Invalid value for mode: "Retry after 75s"',
+          },
+        },
+        status: 503,
+        header: "2",
+        expected: 2000,
+        rejected: true,
+      },
+      {
+        body: { error: { type: "invalid_request_error", param: "mode", message: "Invalid value" } },
+        header: "2",
+        expected: 2000,
+        rejected: true,
+      },
+      {
+        body: { error: { message: "Resource exhausted" } },
+        status: 503,
+        header: "2",
+        expected: 2000,
+      },
+      {
+        body: { error: { message: 'Invalid value for mode: "retry in 75 seconds"' } },
+        header: "2",
+        expected: 2000,
+      },
+      {
+        body: { error: { attempts: [attempt("75s"), attempt("12s")] } },
+        header: "2",
+        expected: 12000,
+      },
+      {
+        body: { error: { attempts: [attempt("75s"), attempt("1.5s")] } },
+        header: "1",
+        expected: 1500,
+      },
+      {
+        body: [{ param: "mode", message: 'Invalid value: "Retry after 75s"' }],
+        header: "2",
+        expected: 2000,
+      },
+      {
+        body: {
+          error: {
+            attempts: [
+              attempt("75s"),
+              {
+                details: {
+                  message: "Retry after 12s",
+                  attempts: [attempt("75s"), { details: { message: "Resource exhausted" } }],
+                },
               },
-            },
-          ],
+            ],
+          },
         },
+        header: "2",
+        expected: 12000,
       },
-      header: "2",
-      expected: 12000,
-    },
-    {
-      body: {
-        error: {
-          message: "Retry after 12s",
-          attempts: [{ details: { message: "Resource exhausted" } }],
+      {
+        body: {
+          error: {
+            message: "Retry after 12s",
+            attempts: [{ details: { message: "Resource exhausted" } }],
+          },
         },
+        header: "2",
+        expected: 12000,
       },
-      header: "2",
-      expected: 12000,
-    },
-  ])(
+    ],
+  )(
     "honors the $expected ms Vertex minimum for both retry owners ($body)",
-    async ({ body, header, expected }) => {
+    async ({ body, header, expected, status = 429, rejected = false }) => {
       vi.useFakeTimers();
       vi.stubEnv("GOOGLE_CLOUD_PROJECT", "fixture");
       vi.stubEnv("GOOGLE_CLOUD_LOCATION", "global");
       for (const managed of [true, false]) {
+        const started = Date.now();
         const sentAt: number[] = [];
         guardedFetch.mockReset().mockImplementation(async () => {
-          sentAt.push(Date.now());
+          sentAt.push(Date.now() - started);
           return sentAt.length === 1
-            ? Response.json(body, { status: 429, headers: { "retry-after": header } })
+            ? Response.json(body, { status, headers: { "retry-after": header } })
             : response([terminal]);
         });
         const stream = await createGoogleVertexTransportStreamFn()(
@@ -428,12 +456,9 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
           { apiKey: "fixture-key", openclawProviderRetryManaged: managed, maxRetryDelayMs: 2_000 },
         );
         const result = stream.result();
-        const retries = !managed && expected <= 2000;
+        const retries = !managed && !rejected && expected <= 2000;
         await vi.runAllTimersAsync();
-        expect(sentAt).toHaveLength(retries ? 2 : 1);
-        if (retries) {
-          expect(sentAt[1] - sentAt[0]).toBe(expected);
-        }
+        expect(sentAt).toEqual(retries ? [0, expected] : [0]);
         await expect(result).resolves.toMatchObject(
           managed
             ? { stopReason: "error", retryAfterMs: expected }

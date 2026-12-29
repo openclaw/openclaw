@@ -53,6 +53,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { safeParseJson } from "openclaw/plugin-sdk/text-utility-runtime";
 import { parseGeminiAuth } from "./gemini-auth.js";
 import { stripGoogleProviderPrefix } from "./model-id.js";
 import { readGooglePlanAuthError } from "./plan-errors.js";
@@ -363,6 +364,25 @@ function createChildSignal(parent: AbortSignal | undefined, timeoutMs: number) {
   };
 }
 
+function rejectsVertexRequestParameter(body: string): boolean {
+  const parsed = safeParseJson(body);
+  const response = Array.isArray(parsed) && parsed.length === 1 ? parsed[0] : parsed;
+  if (!isRecord(response)) {
+    return false;
+  }
+  const error = isRecord(response.error) ? response.error : response;
+  // Match the host's structured format errors before a standalone retry.
+  // A proxy label alone does not reject the selected upstream request.
+  if (Array.isArray(error.attempts) || Array.isArray(response.attempts)) {
+    return false;
+  }
+  return (
+    normalizeLowercaseStringOrEmpty(error.code) === "unknown_parameter" ||
+    (normalizeLowercaseStringOrEmpty(error.type) === "invalid_request_error" &&
+      Boolean(normalizeOptionalString(error.param)))
+  );
+}
+
 async function resolveGoogleVertexStreamRetryDelayMs(
   response: Response,
   retryIndex: number,
@@ -374,6 +394,9 @@ async function resolveGoogleVertexStreamRetryDelayMs(
     bodyText = await readResponseTextLimited(response.clone(), 16 * 1024, { signal });
   } catch {
     signal?.throwIfAborted();
+  }
+  if (bodyText && rejectsVertexRequestParameter(bodyText)) {
+    return undefined;
   }
   const floorSeconds = resolveHttpResponseRetryFloorSeconds({
     headers: response.headers,

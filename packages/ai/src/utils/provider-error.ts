@@ -17,6 +17,7 @@ import {
   rememberProviderFailure,
   retryTimingText,
   selectedTimingRecord,
+  timingDetails,
 } from "./provider-failure.js";
 
 const MAX_ERROR_BODY_LENGTH = 4000;
@@ -143,8 +144,7 @@ function projectionSource(snapshot: unknown) {
 export function providerTimingBody(snapshot: unknown) {
   const { error, bodyValue } = projectionSource(snapshot);
   const sdk = asOptionalRecord(error?.error);
-  const preview =
-    typeof bodyValue === "string" ? safeParseJsonRecord(bodyValue) : asOptionalRecord(bodyValue);
+  const preview = asOptionalRecord(timingDetails(bodyValue));
   const body = preview ?? bodyValue ?? snapshot;
   if (!sdk || sdk === bodyValue || typeof sdk.message !== "string" || !Array.isArray(sdk.details)) {
     return body;
