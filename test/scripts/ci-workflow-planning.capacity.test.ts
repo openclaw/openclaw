@@ -163,11 +163,14 @@ describe("ci workflow guards", () => {
       return rows;
     }
 
-    const ordinaryEventTargets = [
+    const compilerTargets = [
       "test/scripts/run-vitest-bounded.test.ts",
       "test/scripts/run-vitest-state-cleanup.test.ts",
       "test/scripts/vitest-worker-artifacts.test.ts",
       "test/scripts/test-projects-empty-native.test.ts",
+    ];
+    const ordinaryEventTargets = [
+      ...compilerTargets,
       "src/gateway/board-store.test.ts",
       "src/node-host/node-worker-prepared-workspace.test.ts",
       "src/infra/sqlite-capabilities.test.ts",
@@ -247,7 +250,15 @@ describe("ci workflow guards", () => {
           ),
         );
         const boatRows = rows.filter((row: { runner: string }) => row.runner.startsWith("boat"));
-        expect(boatRows.length).toBeGreaterThan(0);
+        const files = (row: { groups_gzip_base64: string }) =>
+          resolveSelectedUiIncludes(row.groups_gzip_base64).flat();
+        expect(rows.flatMap(files)).toEqual(expect.arrayContaining(compilerTargets));
+        const boatFiles = boatRows.flatMap(files);
+        expect(boatFiles).toContain("src/gateway/board-store.test.ts");
+        expect(boatFiles).not.toContain("src/node-host/node-worker-prepared-workspace.test.ts");
+        for (const target of compilerTargets) {
+          expect(boatFiles).not.toContain(target);
+        }
         expect(boatRows.length).toBeLessThanOrEqual(limit);
         const hosted = emittedHostedRows(
           { ...routed.outputs, ...admitted.outputs },
@@ -312,9 +323,6 @@ describe("ci workflow guards", () => {
           if (row.runner.startsWith("boat")) {
             expect(["boat-large", "boat-xlarge"]).toContain(row.runner);
             expect(row.cpu_budget).toBeLessThanOrEqual(4);
-            expect(resolveSelectedUiIncludes(row.groups_gzip_base64).flat()).not.toContain(
-              "src/node-host/node-worker-prepared-workspace.test.ts",
-            );
           }
         }
       },
