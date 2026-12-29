@@ -1,3 +1,4 @@
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { providerRequestObservation, providerSnapshotText } from "@openclaw/ai/internal/shared";
 import type { AssistantHistoryMessage, AssistantMessageEvent, ToolCall } from "@openclaw/llm-core";
 import {
@@ -4727,6 +4728,8 @@ it.each([
   "accepted whitespace",
   "prebuffered",
   "prebuffered mutable",
+  "prebuffered external",
+  "prebuffered unbound",
   "prebuffered singleton",
   "prebuffered merged",
   "prebuffered implicit",
@@ -4734,7 +4737,9 @@ it.each([
 ])("queued tool repair arguments: %s", async (mode) => {
   const whitespace = mode === "whitespace";
   const prebuffered = mode.startsWith("prebuffered");
-  const mutable = mode === "prebuffered mutable";
+  const external = mode === "prebuffered external";
+  const unbound = mode === "prebuffered unbound";
+  const mutable = mode === "prebuffered mutable" || external || unbound;
   const projected = prebuffered && !mutable && mode !== "prebuffered";
   const trim = mode === "trim each";
   const blank = mode === "accepted whitespace";
@@ -4749,12 +4754,16 @@ it.each([
   const clock = vi.spyOn(Date, "now").mockReturnValue(start);
   const source = createAssistantMessageEventStream();
   const gate = Promise.withResolvers<void>();
+  const emitExternal = external ? nextTurn() : undefined;
   const repair = wrapStreamFnPromoteStandaloneTextToolCalls(
     async (_model, _context, options) => {
+      const observation = providerRequestObservation.get(options);
       if (prebuffered) {
+        if (!unbound) {
+          observation?.observeToolStream?.(source);
+        }
         await gate.promise;
       }
-      const observation = providerRequestObservation.get(options);
       if (observation && (split || projected)) {
         observation.admittedToolAt = () => tool;
       }
@@ -4775,6 +4784,9 @@ it.each([
   )(openRouterModel, { messages: [] });
   if (!prebuffered) {
     await pending;
+  }
+  if (emitExternal) {
+    await emitExternal;
   }
   const marker = "<function=read><parameter=path>pending";
   const tool: ToolCall = {
@@ -4885,7 +4897,7 @@ it.each([
   expect(await exportedTiming(disabled)).toEqual(
     disabled
       ? undefined
-      : projected
+      : projected || unbound
         ? { first: undefined, bound: 100, generation: undefined }
         : { first: 60, bound: undefined, generation: 40 },
   );

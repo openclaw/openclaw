@@ -1,4 +1,3 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
   AssistantMessage,
   AssistantMessageEvent,
@@ -30,33 +29,6 @@ const eventStreamCompletions = new WeakMap<object, Promise<unknown>>();
 const observedToolStreams = new WeakSet<object>();
 let toolInterest: import("node:async_hooks").AsyncLocalStorage<boolean> | undefined;
 
-const pendingToolStreams = new WeakMap<object, number>();
-function currentProducer() {
-  return typeof process !== "undefined"
-    ? process.getBuiltinModule?.("node:async_hooks")?.executionAsyncResource()
-    : undefined;
-}
-export async function awaitObservedToolStream<T>(stream: PromiseLike<T>): Promise<T> {
-  const owner = currentProducer();
-  if (!owner) {
-    return await stream;
-  }
-  pendingToolStreams.set(owner, (pendingToolStreams.get(owner) ?? 0) + 1);
-  try {
-    return await stream;
-  } finally {
-    const count = pendingToolStreams.get(owner) ?? 0;
-    if (count > 1) {
-      pendingToolStreams.set(owner, count - 1);
-    } else {
-      pendingToolStreams.delete(owner);
-    }
-  }
-}
-function awaitingToolStream() {
-  const owner = currentProducer();
-  return owner !== undefined && pendingToolStreams.has(owner);
-}
 export function withToolPreviewInterest<T>(enabled: boolean, run: () => T): T {
   if (enabled && !toolInterest && typeof process !== "undefined") {
     const hooks = process.getBuiltinModule?.("node:async_hooks");
@@ -350,37 +322,9 @@ export function updateAssistantTextPrefix(
 const queuedToolArrivals = new WeakMap<object, ToolArrival[]>();
 
 export function queueToolTiming(group: object, source: object, start: number, end: number) {
-  let timing = assistantEventTimes.get(source);
+  const timing = assistantEventTimes.get(source);
   if (!timing) {
     return;
-  }
-  if (
-    timing.toolPreview === undefined &&
-    isRecord(source) &&
-    typeof source.contentIndex === "number"
-  ) {
-    const partial = source.partial;
-    const block: unknown =
-      isRecord(partial) && Array.isArray(partial.content)
-        ? partial.content[source.contentIndex]
-        : undefined;
-    if (
-      isRecord(block) &&
-      block.type === "toolCall" &&
-      typeof block.id === "string" &&
-      typeof block.name === "string"
-    ) {
-      timing = {
-        ...timing,
-        toolPreview: {
-          type: "toolCall",
-          id: block.id,
-          name: block.name,
-          arguments: {},
-          partialJson: typeof block.partialJson === "string" ? block.partialJson : undefined,
-        },
-      };
-    }
   }
   const ranges = queuedToolArrivals.get(group) ?? [];
   const previous = ranges.at(-1);
@@ -645,17 +589,14 @@ export class AssistantMessageEventStream
       !this.done &&
       (event.type === "toolcall_start" ||
         event.type === "toolcall_delta" ||
-        event.type === "toolcall_end") &&
-      (observedToolStreams.has(this) ||
-        (toolInterest?.getStore() ??
-          (typeof timing === "object" && "toolAcceptance" in timing && awaitingToolStream())))
+        event.type === "toolcall_end")
     ) {
       const observed = assistantEventTimes.get(event);
       if (observed && observed.toolPreview === undefined) {
-        assistantEventTimes.set(event, {
-          ...observed,
-          toolPreview: captureToolPreview(event, typeof observed.pendingOutput === "object"),
-        });
+        observed.toolPreview =
+          observedToolStreams.has(this) || toolInterest?.getStore()
+            ? captureToolPreview(event, typeof observed.pendingOutput === "object")
+            : null;
       }
     }
     if (!this.done && event.type === "text_delta" && !event.partial) {

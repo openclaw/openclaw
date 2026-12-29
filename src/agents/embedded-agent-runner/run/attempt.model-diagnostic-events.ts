@@ -1,6 +1,5 @@
 import { observeAsyncIterator } from "@openclaw/llm-core";
 import {
-  awaitObservedToolStream,
   observeStreamToolPreviews,
   withToolPreviewInterest,
 } from "@openclaw/llm-core/event-stream";
@@ -168,6 +167,9 @@ export function wrapStreamFnWithDiagnosticModelCallEvents(
         }),
     });
 
+    if (lifecycle.observeCompletion) {
+      lifecycle.observer.request.observeToolStream = observeStreamToolPreviews;
+    }
     try {
       const result = lifecycle.runInTransportContext(() =>
         withToolPreviewInterest(lifecycle.observeCompletion, () =>
@@ -175,8 +177,7 @@ export function wrapStreamFnWithDiagnosticModelCallEvents(
         ),
       );
       if (isPromiseLike(result)) {
-        const pending = lifecycle.observeCompletion ? awaitObservedToolStream(result) : result;
-        return pending
+        return result
           .then((resolved) => observeModelCallStream(resolved, lifecycle))
           .catch((err: unknown) => throwModelCallError(lifecycle, err));
       }

@@ -2133,7 +2133,7 @@ describe("model diagnostic lifecycle", () => {
     },
   );
 
-  it("leaves standalone SDK streams unobserved before and after request settlement", async () => {
+  it("leaves standalone SDK streams unobserved before, during and after request settlement", async () => {
     const reads = vi.fn(() => [
       { type: "toolCall" as const, id: "call", name: "read", arguments: {} },
     ]);
@@ -2156,10 +2156,16 @@ describe("model diagnostic lifecycle", () => {
       await standalone();
       expect.soft(reads).not.toHaveBeenCalled();
       reads.mockClear();
-      const stream = await wrap(async () => {
-        await Promise.resolve();
+      const gate = Promise.withResolvers<void>();
+      const pending = wrap(async () => {
+        await gate.promise;
         return completedStream();
       })(responsesModel(), { messages: [] });
+      await standalone();
+      expect.soft(reads).not.toHaveBeenCalled();
+      reads.mockClear();
+      gate.resolve();
+      const stream = await pending;
       await drain(stream);
       await stream.result();
       await standalone();

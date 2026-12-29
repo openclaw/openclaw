@@ -589,6 +589,7 @@ export function createModelLifecycle(params: {
       transportContext.onBufferedResponse = undefined;
       observer.request.onEndpoint = undefined;
       observer.request.onDispatch = undefined;
+      observer.request.observeToolStream = undefined;
       clearWait();
       signal?.removeEventListener("abort", clearWait);
       params.ctx.onFinished?.(callId);
