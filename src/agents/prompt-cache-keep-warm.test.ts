@@ -2298,6 +2298,12 @@ describe("keep-warm eligibility", () => {
       busy: true,
       slot: "ping",
     },
+    {
+      name: "a session above the history guard while another chat's summary is written",
+      firstAnswer: { provider: "anthropic", bytes: 14_000_000 },
+      busy: true,
+      slot: "none",
+    },
     // The full source refuses the summary, and the copied chat still gets no ping.
     {
       name: "a copied chat another model answered before the planning window",
