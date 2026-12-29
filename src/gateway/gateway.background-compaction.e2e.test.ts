@@ -19,6 +19,8 @@ import { SessionManager } from "../agents/sessions/session-manager.js";
 import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../config/config.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { loadSessionEntry, patchSessionEntryCore } from "../config/sessions/session-accessor.js";
+import { rewritePreparedTranscriptMessageAtAnchor } from "../config/sessions/session-message-rewrite.js";
+import { readActiveTranscriptEntryAnchorAsync } from "../config/sessions/session-transcript-anchor-read.js";
 import * as hostMemory from "../infra/host-memory.js";
 import { getBackgroundWorkSnapshot } from "../process/background-work.js";
 import { markGatewayRestartDraining } from "../process/gateway-work-admission.js";
@@ -341,6 +343,82 @@ it("answers during the summary and applies it when the chat reaches the trigger"
   await until(() => expect(stored(key)?.idleSummary).toBeUndefined());
   expect(chat.errors).toEqual([]);
 }, 180_000);
+
+it.each([
+  ["tagged", "while it was written"],
+  ["tagged", "once it was ready"],
+  ["removed", "while it was written"],
+  ["removed", "once it was ready"],
+  ["tagged", "before a restart"],
+] as const)(
+  "applies the summary after a later message was %s %s",
+  async (edit, moment) => {
+    await start();
+    const key = `agent:main:later-${edit}-${moment.replaceAll(" ", "-")}`;
+    const editLatest = async () => {
+      const { sessionId, idleSummary } = stored(key)!;
+      const target = {
+        agentId: "main",
+        sessionKey: key,
+        sessionId,
+        storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+      };
+      const manager = await SessionManager.openAsync(target);
+      const before = manager.getTranscriptSnapshotVersion()?.generation;
+      if (edit === "removed") {
+        await manager.appendCustomMessageEntryAsync("openclaw.sessions_yield", "Waiting.", false);
+        const removed = await manager.removeTrailingEntriesAsync(
+          (entry) => entry.type === "custom_message",
+        );
+        expect(removed).toBe(1);
+      } else {
+        const latest = manager
+          .getBranch()
+          .findLast((entry) => entry.type === "message" && entry.message.role === "user");
+        const anchor = await readActiveTranscriptEntryAnchorAsync({
+          ...target,
+          entryId: latest!.id,
+        });
+        await rewritePreparedTranscriptMessageAtAnchor(anchor!, (message) => ({
+          ...(message as object),
+          __openclaw: { steerTargetRunId: randomUUID() },
+        }));
+      }
+      const after = (await SessionManager.openAsync(target)).getTranscriptSnapshotVersion();
+      expect(after?.generation).not.toBe(before);
+      if (idleSummary) {
+        await until(() =>
+          expect(stored(key)?.idleSummary?.source.generation).toBe(after?.generation),
+        );
+      }
+    };
+    await fill(key, ABOVE_EARLY_MARK);
+    await until(() => expect(held).toHaveLength(1));
+    await send(key, "Asked during the summary", ABOVE_EARLY_MARK);
+    if (moment === "while it was written") {
+      await editLatest();
+    }
+    held.shift()?.();
+    await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+    await send(key, "Asked with the summary ready", ABOVE_TRIGGER);
+    if (moment !== "while it was written") {
+      await editLatest();
+    }
+    if (moment === "before a restart") {
+      await chat.restart();
+      promptCacheKeepWarmState.held.clear();
+    }
+    summaries = "write";
+
+    await send(key, "Asked at the trigger", 5_000);
+    expect(requests).toEqual(["answer", "summary", "answer", "answer", "answer"]);
+    expect(answers.at(-1)).toContain("carried-by-checkpoint");
+    expect(answers.at(-1)).toContain("Asked during the summary");
+    expect(answers.at(-1)).toContain("Asked with the summary ready");
+    expect(compactions(key)).toBe(1);
+  },
+  180_000,
+);
 
 it("keeps the provider available when messages arrive while the summary starts", async () => {
   await start();

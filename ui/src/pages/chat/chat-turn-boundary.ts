@@ -110,11 +110,15 @@ export function projectedContinuationBoundary(key: string, timestamp: number): C
   return { kind: "notice", key: `resume:${key}`, handoffBoundary: true, text: "", timestamp };
 }
 
+export function readContinuationSource(value: unknown): ProjectedContinuationSource | undefined {
+  const source = asRecord(value)?.source;
+  return source === "exec" || source === "restart" || source === "subagent" ? source : undefined;
+}
+
 export function readProjectedContinuation(
   message: unknown,
 ): ProjectedContinuationSource | undefined {
-  const source = asRecord(asRecord(asRecord(message)?.["__openclaw"])?.continuation)?.source;
-  return source === "exec" || source === "restart" || source === "subagent" ? source : undefined;
+  return readContinuationSource(asRecord(asRecord(message)?.["__openclaw"])?.continuation);
 }
 
 export function isDirectAnswer(
@@ -164,7 +168,7 @@ export function chatItemStartsUserTurn(item: ChatItem | MessageGroup): boolean {
   const role = item.role.toLowerCase();
   return (
     role === "user" ||
-    messageStartsProjectedTurnBoundary(item.messages[0]?.message) ||
+    (!item.continuesTurn && messageStartsProjectedTurnBoundary(item.messages[0]?.message)) ||
     (role === "assistant" && assistantGroupIsIndependentBoundary(item))
   );
 }
