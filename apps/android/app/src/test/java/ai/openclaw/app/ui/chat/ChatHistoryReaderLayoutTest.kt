@@ -10,6 +10,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
@@ -88,6 +89,7 @@ class ChatHistoryReaderLayoutTest {
 
   private fun assertPausedRecreation(replaceKeys: Boolean) {
     var messages by mutableStateOf((1..30).map { row(it) })
+    var viewportHeight by mutableStateOf(300.dp)
     lateinit var reader: ChatReaderScrollController
     lateinit var readerScope: CoroutineScope
     var replaceOnDispose = false
@@ -105,7 +107,7 @@ class ChatHistoryReaderLayoutTest {
           }
         }
         readerScope = rememberCoroutineScope()
-        ReaderList(reader, Modifier.height(300.dp)) { messageRows(timeline) }
+        ReaderList(reader, Modifier.height(viewportHeight)) { messageRows(timeline) }
       }
     }
     composeRule.waitForIdle()
@@ -125,7 +127,10 @@ class ChatHistoryReaderLayoutTest {
     composeRule.waitForIdle()
     val restored = composeRule.onNodeWithText("Message 20").assertIsDisplayed().getUnclippedBoundsInRoot()
     assertEquals(updated.top.value, restored.top.value, 1f)
-    composeRule.runOnIdle { reader.jumpToLatest() }
+    composeRule.runOnIdle {
+      reader.jumpToLatest()
+      viewportHeight = 340.dp
+    }
     composeRule.waitForIdle()
     composeRule.onNodeWithText("Message 31").assertIsDisplayed()
     if (replaceKeys) composeRule.onNodeWithText("Load newer messages").assertIsNotDisplayed()
@@ -156,7 +161,7 @@ class ChatHistoryReaderLayoutTest {
             onLoadOlderHistory = triggerLoad,
           )
         readerScope = rememberCoroutineScope()
-        ReaderList(reader, Modifier.fillMaxWidth().height(300.dp).testTag("transcript"), olderBoundary = {
+        ReaderList(reader, Modifier.fillMaxWidth().height(300.dp), olderBoundary = {
           ChatHistoryOlderBoundary(paging, enabled = true, showBoundary = timeline.items.isNotEmpty(), onLoad = triggerLoad)
         }) {
           messageRows(timeline)
@@ -240,7 +245,7 @@ class ChatHistoryReaderLayoutTest {
       ClawDesignTheme {
         val timeline = prepareChatHistory((1..13).map { row(it) }, "session", "session").buildTimeline(0, emptyList(), null)
         val reader = rememberChatReaderScrollController("gateway|agent|fling", timeline, false, historyPaging = ChatHistoryPaging(hasOlder = true), onLoadOlderHistory = { requested = true })
-        ReaderList(reader, Modifier.fillMaxWidth().height(300.dp).testTag("transcript")) { messageRows(timeline) }
+        ReaderList(reader, Modifier.fillMaxWidth().height(300.dp)) { messageRows(timeline) }
       }
     }
     flingTowardHistory()
@@ -258,7 +263,7 @@ class ChatHistoryReaderLayoutTest {
         val timeline = prepareChatHistory((1..35).map { row(it) }, "session", "session").buildTimeline(0, emptyList(), null)
         reader = rememberChatReaderScrollController("gateway|agent|interrupt", timeline, false, historyPaging = ChatHistoryPaging(hasOlder = true), onLoadOlderHistory = { loadCalls += 1 })
         scope = rememberCoroutineScope()
-        ReaderList(reader, Modifier.fillMaxWidth().height(300.dp).testTag("transcript")) { messageRows(timeline) }
+        ReaderList(reader, Modifier.fillMaxWidth().height(300.dp)) { messageRows(timeline) }
       }
     }
     composeRule.waitForIdle()
@@ -302,7 +307,7 @@ class ChatHistoryReaderLayoutTest {
         val timeline = prepareChatHistory((1..8).map { row(it) }, "session", "session").buildTimeline(0, emptyList(), null)
         val reader = rememberChatReaderScrollController("gateway|agent|nested", timeline, false, historyPaging = ChatHistoryPaging(hasOlder = true), onLoadOlderHistory = { loadCalls += 1 })
         transcript = reader.listState
-        ReaderList(reader, Modifier.fillMaxWidth().height(viewportHeight).testTag("transcript")) {
+        ReaderList(reader, Modifier.fillMaxWidth().height(viewportHeight)) {
           items(count = timeline.items.size, key = { index -> chatTimelineItemKey(timeline.items[timeline.items.lastIndex - index]) }) { index ->
             val item = timeline.items[timeline.items.lastIndex - index]
             Spacer(Modifier.height(12.dp))
@@ -366,18 +371,20 @@ class ChatHistoryReaderLayoutTest {
     content: LazyListScope.() -> Unit,
   ) {
     CompositionLocalProvider(LocalChatReaderNavigation provides reader.navigation) {
-      LazyColumn(
-        state = reader.listState,
-        contentPadding = ChatReaderContentPadding,
-        modifier = modifier.then(reader.modifier),
-      ) {
-        item(key = "history-older") { olderBoundary() }
-        content()
-        item(key = "reader-tail") { Spacer(Modifier.height(0.dp)) }
-        if (reader.layout.hasNewer) {
-          item(key = "history-newer") {
-            Spacer(Modifier.height(12.dp))
-            Text("Load newer messages", Modifier.height(60.dp))
+      ChatBrowserLayout(browser = {}, modifier = modifier, transcriptModifier = reader.viewportModifier) {
+        LazyColumn(
+          state = reader.listState,
+          contentPadding = ChatReaderContentPadding,
+          modifier = Modifier.fillMaxSize().testTag("transcript"),
+        ) {
+          item(key = "history-older") { olderBoundary() }
+          content()
+          item(key = "reader-tail") { Spacer(Modifier.height(0.dp)) }
+          if (reader.layout.hasNewer) {
+            item(key = "history-newer") {
+              Spacer(Modifier.height(12.dp))
+              Text("Load newer messages", Modifier.height(60.dp))
+            }
           }
         }
       }

@@ -2088,9 +2088,13 @@ private fun ChatMessageList(
             key(fullMessageOwner, selectionGeneration, sessionKey) {
               rememberChatCodeReaderForRow(messages, reply, fullMessageOwner, activeRunCount, visibleContent)
             }
-          ChatBrowserLayout(browser = browser, modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+          ChatBrowserLayout(
+            browser = browser,
+            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+            transcriptModifier = readerScroll.viewportModifier,
+          ) {
             LazyColumn(
-              modifier = Modifier.fillMaxSize().then(readerScroll.modifier),
+              modifier = Modifier.fillMaxSize(),
               state = readerScroll.listState,
               contentPadding = ChatReaderContentPadding,
             ) {

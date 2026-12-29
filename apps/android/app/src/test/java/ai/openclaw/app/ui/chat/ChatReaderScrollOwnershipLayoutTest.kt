@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
@@ -510,6 +511,7 @@ class ChatReaderScrollOwnershipLayoutTest {
     println("READER_SAVED_BEFORE body=${before.first.positionInRoot} rows=${reader.listState.layoutInfo.visibleItemsInfo.map { Triple(it.key, it.offset, it.size) }}")
     sampleDraw = { root ->
       val nodes = root.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false)
+      println("READER_SAVED_PAINT beforeId=${before.first.id} bodies=${nodes.filter { it.config.getOrNull(SemanticsProperties.Text)?.any { text -> text.text.startsWith("S001 Synthetic") } == true }.map { it.id to it.boundsInRoot }} keys=${reader.listState.layoutInfo.visibleItemsInfo.map { it.key }}")
       if (nodes.none { it.id == before.first.id }) {
         val node = nodes.firstOrNull { it.config.getOrNull(SemanticsProperties.Text)?.any { text -> text.text.startsWith("S001 Synthetic") } == true }
         val layouts = mutableListOf<TextLayoutResult>()
@@ -1237,107 +1239,112 @@ class ChatReaderScrollOwnershipLayoutTest {
                 streamingLines = initialStreamingLines
               }) { Text("Load history") }
             }
-            LazyColumn(
-              state = current.listState,
-              contentPadding = ChatReaderContentPadding,
-              modifier =
-                Modifier
-                  .size(width = viewportWidth(), height = viewportHeight())
-                  .then(current.modifier)
-                  .onGloballyPositioned { clip[0] = it.boundsInRoot() }
-                  .drawWithContent {
-                    drawContent()
-                    onTranscriptDraw?.invoke(view, clip[0], timeline.items.isNotEmpty())
-                  },
+            ChatBrowserLayout(
+              browser = {},
+              modifier = Modifier.size(width = viewportWidth(), height = viewportHeight()),
+              transcriptModifier = current.viewportModifier,
             ) {
-              item(key = "history-older") {}
-              items(count = timeline.items.size, key = { index -> chatTimelineItemKey(timeline.items[timeline.items.lastIndex - index]) }) { index ->
-                val item = timeline.items[timeline.items.lastIndex - index]
-                Spacer(Modifier.height(12.dp))
-                ChatReaderItem(chatTimelineItemKey(item)) {
-                  when (item) {
-                    is ChatTimelineItem.StreamingAssistant -> {
-                      // Unlike the fixed-height fixture siblings, this is the app's genuinely growing renderer.
-                      if (captionedStream) {
-                        ReaderFixtureBubble(messageId = null, role = "assistant", live = true, content = listOf(ChatMessageContent(text = item.text)))
-                      } else {
-                        Box(
-                          Modifier.drawWithContent {
-                            drawContent()
-                            onStreamingDraw?.invoke()
-                          },
-                        ) {
-                          ChatMarkdown(text = item.text, textColor = ClawTheme.colors.text, isStreaming = true, bodyStyle = ClawTheme.type.body)
+              LazyColumn(
+                state = current.listState,
+                contentPadding = ChatReaderContentPadding,
+                modifier =
+                  Modifier
+                    .fillMaxSize()
+                    .onGloballyPositioned { clip[0] = it.boundsInRoot() }
+                    .drawWithContent {
+                      drawContent()
+                      onTranscriptDraw?.invoke(view, clip[0], timeline.items.isNotEmpty())
+                    },
+              ) {
+                item(key = "history-older") {}
+                items(count = timeline.items.size, key = { index -> chatTimelineItemKey(timeline.items[timeline.items.lastIndex - index]) }) { index ->
+                  val item = timeline.items[timeline.items.lastIndex - index]
+                  Spacer(Modifier.height(12.dp))
+                  ChatReaderItem(chatTimelineItemKey(item)) {
+                    when (item) {
+                      is ChatTimelineItem.StreamingAssistant -> {
+                        // Unlike the fixed-height fixture siblings, this is the app's genuinely growing renderer.
+                        if (captionedStream) {
+                          ReaderFixtureBubble(messageId = null, role = "assistant", live = true, content = listOf(ChatMessageContent(text = item.text)))
+                        } else {
+                          Box(
+                            Modifier.drawWithContent {
+                              drawContent()
+                              onStreamingDraw?.invoke()
+                            },
+                          ) {
+                            ChatMarkdown(text = item.text, textColor = ClawTheme.colors.text, isStreaming = true, bodyStyle = ClawTheme.type.body)
+                          }
                         }
                       }
-                    }
 
-                    ChatTimelineItem.Thinking -> {
-                      Text("Working")
-                    }
-
-                    is ChatTimelineItem.ToolActivity -> {
-                      // Controlled sibling geometry; this test exercises timeline insertion, not tool UI.
-                      Box(Modifier.fillMaxWidth().height(120.dp)) {
-                        Text(
-                          item.tools
-                            .single()
-                            .activity.name,
-                        )
+                      ChatTimelineItem.Thinking -> {
+                        Text("Working")
                       }
-                    }
 
-                    is ChatTimelineItem.Message -> {
-                      if (replySnapshot != null && item.message.id == "saved-reply") {
-                        ReaderFixtureBubble(messageId = item.message.id, role = "assistant", live = false, content = item.message.content)
-                      } else if (collapsedUserPrompt) {
-                        DisposableEffect(item.message.id) { onDispose { olderReadingDisposals++ } }
-                        ReaderFixtureBubble(messageId = item.message.id, role = "user", live = false, content = item.message.content)
-                      } else if (captionedStream && item.message.id == "assistant 59") {
-                        DisposableEffect(item.message.id) { onDispose { olderReadingDisposals++ } }
-                        ChatMarkdown(text = olderReadingText(), textColor = ClawTheme.colors.text, bodyStyle = ClawTheme.type.body)
-                      } else if (deferredPrefix != null && item.message.id == "assistant 59") {
-                        Column {
-                          // A preview image can arrive above already-rendered metadata without changing the message.
-                          if (prefixVisible && !removeDeferredSuffix) Box(Modifier.fillMaxWidth().height(120.dp))
-                          ChatMarkdown(
-                            text =
-                              if (prefixVisible && replaceDeferredText) {
-                                streamText(16).replace("ordinary objects", "replacement content")
-                              } else {
-                                streamText((if (prefixVisible && appendDeferredSuffix) 16 else 8) + deferredTailLines)
-                              },
-                            textColor = ClawTheme.colors.text,
-                            bodyStyle = ClawTheme.type.body,
+                      is ChatTimelineItem.ToolActivity -> {
+                        // Controlled sibling geometry; this test exercises timeline insertion, not tool UI.
+                        Box(Modifier.fillMaxWidth().height(120.dp)) {
+                          Text(
+                            item.tools
+                              .single()
+                              .activity.name,
                           )
-                          if (removeDeferredSuffix && !prefixVisible) Box(Modifier.fillMaxWidth().height(120.dp))
                         }
-                      } else if (growEarlierRow && item.message.id == "assistant 59") {
-                        Text(
-                          item.message.content
-                            .single()
-                            .text
-                            .orEmpty(),
-                        )
-                      } else {
-                        Box(Modifier.fillMaxWidth().height(64.dp)) {
+                      }
+
+                      is ChatTimelineItem.Message -> {
+                        if (replySnapshot != null && item.message.id == "saved-reply") {
+                          ReaderFixtureBubble(messageId = item.message.id, role = "assistant", live = false, content = item.message.content)
+                        } else if (collapsedUserPrompt) {
+                          DisposableEffect(item.message.id) { onDispose { olderReadingDisposals++ } }
+                          ReaderFixtureBubble(messageId = item.message.id, role = "user", live = false, content = item.message.content)
+                        } else if (captionedStream && item.message.id == "assistant 59") {
+                          DisposableEffect(item.message.id) { onDispose { olderReadingDisposals++ } }
+                          ChatMarkdown(text = olderReadingText(), textColor = ClawTheme.colors.text, bodyStyle = ClawTheme.type.body)
+                        } else if (deferredPrefix != null && item.message.id == "assistant 59") {
+                          Column {
+                            // A preview image can arrive above already-rendered metadata without changing the message.
+                            if (prefixVisible && !removeDeferredSuffix) Box(Modifier.fillMaxWidth().height(120.dp))
+                            ChatMarkdown(
+                              text =
+                                if (prefixVisible && replaceDeferredText) {
+                                  streamText(16).replace("ordinary objects", "replacement content")
+                                } else {
+                                  streamText((if (prefixVisible && appendDeferredSuffix) 16 else 8) + deferredTailLines)
+                                },
+                              textColor = ClawTheme.colors.text,
+                              bodyStyle = ClawTheme.type.body,
+                            )
+                            if (removeDeferredSuffix && !prefixVisible) Box(Modifier.fillMaxWidth().height(120.dp))
+                          }
+                        } else if (growEarlierRow && item.message.id == "assistant 59") {
                           Text(
                             item.message.content
                               .single()
                               .text
                               .orEmpty(),
                           )
+                        } else {
+                          Box(Modifier.fillMaxWidth().height(64.dp)) {
+                            Text(
+                              item.message.content
+                                .single()
+                                .text
+                                .orEmpty(),
+                            )
+                          }
                         }
                       }
-                    }
 
-                    else -> {
-                      error("Unexpected ownership fixture item: $item")
+                      else -> {
+                        error("Unexpected ownership fixture item: $item")
+                      }
                     }
                   }
                 }
+                item(key = "reader-tail") { Spacer(Modifier.height(0.dp)) }
               }
-              item(key = "reader-tail") { Spacer(Modifier.height(0.dp)) }
             }
           }
         }

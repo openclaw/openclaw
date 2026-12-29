@@ -109,7 +109,7 @@ internal data class ChatReaderTransition(
 internal data class ChatReaderScrollController(
   val listState: LazyListState,
   val layout: ChatReaderLayout,
-  val modifier: Modifier,
+  val viewportModifier: Modifier,
   val showJumpToLatest: Boolean,
   val jumpToLatest: () -> Unit,
   val navigation: ChatReaderNavigation,
@@ -280,7 +280,7 @@ internal fun rememberChatReaderScrollController(
     }
   var isUserScrolling by remember(sessionKey) { mutableStateOf(false) }
   var transcriptDrag by remember(listState) { mutableStateOf<DragInteraction.Start?>(null) }
-  var restoring by remember(sessionKey) { mutableStateOf(anchors.restoredPosition != null || (readerState.readingItemKey != null && readerState.followTarget == null)) }
+  var restoring by remember(sessionKey) { mutableStateOf(anchors.restoredPosition != null || readerState.readingItemKey != null || readerState.followTarget != null) }
 
   val navigation =
     remember(scope, anchors) {
@@ -350,8 +350,13 @@ internal fun rememberChatReaderScrollController(
       navigation
         .launch(this, automatic = true) {
           if (transition.state.followTarget == ChatScrollFollowTarget.LatestContent) {
-            val offset = -listState.layoutInfo.contentHeight
-            if (transition.animated) listState.animateScrollToItem(currentLayout.tailIndex, offset) else listState.scrollToItem(currentLayout.tailIndex, offset)
+            val tailIndex = currentLayout.tailIndex
+            val offset = -listState.layoutInfo.contentHeight.coerceAtLeast(0)
+            if (transition.animated) listState.animateScrollToItem(tailIndex, offset) else listState.scrollToItem(tailIndex, offset)
+            val currentOffset = -listState.layoutInfo.contentHeight.coerceAtLeast(0)
+            if (readerState.followTarget == ChatScrollFollowTarget.LatestContent && (tailIndex != currentLayout.tailIndex || offset != currentOffset)) {
+              listState.requestScrollToItem(currentLayout.tailIndex, currentOffset)
+            }
           } else {
             listState.restoreReadingPosition(currentLayout.index(index), 0)
           }
@@ -365,19 +370,25 @@ internal fun rememberChatReaderScrollController(
 
   // LazyList's saver stores an index, which can point at another row after live
   // updates during recreation. Restore a stable row key before resuming observation.
-  LaunchedEffect(sessionKey, timeline, historyLoading) {
-    if (!restoring || timeline.items.isEmpty()) return@LaunchedEffect
-    val index = timeline.items.indexOfFirst { chatTimelineItemKey(it) == readerState.readingItemKey }
+  val restorationIndex = if (restoring) timeline.items.indexOfFirst { chatTimelineItemKey(it) == readerState.readingItemKey } else -1
+  LaunchedEffect(sessionKey, restorationIndex, timeline.items.size, historyLoading) {
+    val followTarget = readerState.followTarget
+    if (!restoring || timeline.items.isEmpty() || followTarget == ChatScrollFollowTarget.LatestContent) return@LaunchedEffect
+    val index = restorationIndex
     val raw = anchors.restoredPosition
     val physicalIndex = if (index >= 0) currentLayout.index(index) else raw?.let { currentLayout.restoredIndex(it[0]) }
-    if (physicalIndex != null && readerState.followTarget == null) {
+    if (followTarget != null) {
+      applyTransition(ChatReaderTransition(readerState, timeline.indexForFollowTarget(followTarget)))
+    } else if (physicalIndex != null) {
       navigation
         .launch(this, automatic = true) {
           listState.restoreReadingPosition(physicalIndex, if (index >= 0) readerState.readingOffset else checkNotNull(raw)[1])
         }.join()
     }
-    anchors.restoredPosition = null
-    if (index >= 0 || !historyLoading || readerState.followTarget != null) restoring = false
+    if (index >= 0 || !historyLoading || readerState.followTarget != null) {
+      anchors.restoredPosition = null
+      restoring = false
+    }
   }
 
   SideEffect {
@@ -387,10 +398,22 @@ internal fun rememberChatReaderScrollController(
       } else {
         initialChatReaderTransition(timeline, ownerSessionKey = sessionKey)
       }
-    if (transition.scrollIndex != null && (transition.animated || transition.state.followTarget != ChatScrollFollowTarget.LatestContent)) {
-      scope.launch(start = CoroutineStart.UNDISPATCHED) { applyTransition(transition) }
+    val restoreLatest = restoring && transition.state.followTarget == ChatScrollFollowTarget.LatestContent && timeline.items.isNotEmpty()
+    if (restoreLatest || (timeline.items.isEmpty() && !historyLoading)) {
+      anchors.restoredPosition = null
+      restoring = false
+    }
+    val request = if (restoreLatest) transition.copy(scrollIndex = timeline.latestContentIndex, animated = false) else transition
+    if (request.scrollIndex != null && !request.animated && request.state.followTarget == ChatScrollFollowTarget.LatestContent &&
+      !navigation.isNavigating && !listState.isScrollInProgress && !restoring
+    ) {
+      readerState = request.state
+      navigation.anchors.clearReading()
+      listState.requestScrollToItem(currentLayout.tailIndex, -listState.layoutInfo.contentHeight.coerceAtLeast(0))
+    } else if (request.scrollIndex != null) {
+      scope.launch(start = CoroutineStart.UNDISPATCHED) { applyTransition(request) }
     } else {
-      readerState = transition.state
+      readerState = request.state
     }
   }
 
@@ -458,13 +481,13 @@ internal fun rememberChatReaderScrollController(
   return ChatReaderScrollController(
     listState = listState,
     layout = readerLayout,
-    modifier =
+    viewportModifier =
       Modifier
         .nestedScroll(nestedScroll)
         .layout { measurable, constraints ->
           Snapshot.withoutReadObservation {
             if (readerState.followTarget == ChatScrollFollowTarget.LatestContent && !navigation.isNavigating && !listState.isScrollInProgress && !restoring) {
-              listState.requestScrollToItem(readerLayout.tailIndex, -(constraints.maxHeight - contentPaddingPx).coerceAtLeast(0))
+              listState.requestScrollToItem(currentLayout.tailIndex, -(constraints.maxHeight - contentPaddingPx).coerceAtLeast(0))
             }
           }
           val placeable = measurable.measure(constraints)

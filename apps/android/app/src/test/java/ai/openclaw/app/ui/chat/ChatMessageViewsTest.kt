@@ -22,6 +22,7 @@ import android.widget.TextView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.Composable
@@ -484,34 +485,40 @@ class ChatMessageViewsTest {
         val timeline = prepareChatHistory(listOf(message), "agent:main:main", mainSessionKey = "agent:main:main").buildTimeline(0, emptyList(), null)
         val reader = rememberChatReaderScrollController("user-disclosure-owner", timeline, historyLoading = false)
         CompositionLocalProvider(LocalChatReaderNavigation provides reader.navigation) {
-          LazyColumn(
-            state = reader.listState,
-            contentPadding = ChatReaderContentPadding,
-            modifier = Modifier.size(360.dp, 240.dp).clipToBounds().then(reader.modifier),
+          ChatBrowserLayout(
+            browser = {},
+            modifier = Modifier.size(360.dp, 240.dp).clipToBounds(),
+            transcriptModifier = reader.viewportModifier,
           ) {
-            item(key = "history-older") {}
-            item {
-              ChatBubble(
-                messageId = message.id,
-                entryId = null,
-                role = "user",
-                live = false,
-                content = message.content,
-                timestampMs = null,
-                onReplyMessage = {},
-                sessionActionsEnabled = false,
-                onRewindMessage = {},
-                onForkMessage = {},
-                speechState = null,
-                onToggleListen = { _, _ -> },
-                inlineMediaPlaybackBlocked = false,
-                inlineWidgetResolverReady = false,
-                resolveInlineWidgetResource = { _, _ -> null },
-                loadImageArtifact = { null },
-                loadMediaArtifact = { _, _, _ -> null },
-              )
+            LazyColumn(
+              state = reader.listState,
+              contentPadding = ChatReaderContentPadding,
+              modifier = Modifier.fillMaxSize(),
+            ) {
+              item(key = "history-older") {}
+              item {
+                ChatBubble(
+                  messageId = message.id,
+                  entryId = null,
+                  role = "user",
+                  live = false,
+                  content = message.content,
+                  timestampMs = null,
+                  onReplyMessage = {},
+                  sessionActionsEnabled = false,
+                  onRewindMessage = {},
+                  onForkMessage = {},
+                  speechState = null,
+                  onToggleListen = { _, _ -> },
+                  inlineMediaPlaybackBlocked = false,
+                  inlineWidgetResolverReady = false,
+                  resolveInlineWidgetResource = { _, _ -> null },
+                  loadImageArtifact = { null },
+                  loadMediaArtifact = { _, _, _ -> null },
+                )
+              }
+              item(key = "reader-tail") {}
             }
-            item(key = "reader-tail") {}
           }
         }
       }
