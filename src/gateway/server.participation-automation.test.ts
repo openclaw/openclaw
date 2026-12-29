@@ -368,3 +368,107 @@ it("lets a guest change their own automation through the agent", async () => {
     },
   );
 }, 120_000);
+
+it("keeps a guest's repair turn within the invitation", async () => {
+  const signal = AbortSignal.timeout(110_000);
+  await withInvitedGuestGateway(
+    signal,
+    async ({ state, sender, invited, carol, events, providerReplies }) => {
+      const parent = await sender.request<{ key: string }>(
+        "sessions.create",
+        { agentId: "main", label: "Garden", visibility: "shared" },
+        { signal },
+      );
+      const target = { agentId: "main", sessionKey: parent.key };
+      await sender.request(
+        "session.members.add",
+        { ...target, identityId: carol.id, access: "send" },
+        { signal },
+      );
+      const forbidden = path.join(state.workspaceDir, "guest-repair.txt");
+      const saved = createDeferred<string>();
+      const repaired = createDeferred<string>();
+      let planned = false;
+      let sequence = 0;
+      providerReplies.reply = (body, response) => {
+        const { input } = JSON.parse(body) as {
+          input: Array<{ type?: string; output?: unknown }>;
+        };
+        const last = input.at(-1);
+        const output =
+          last?.type === "function_call_output" ? JSON.stringify(last.output) : undefined;
+        if (body.includes("Automation repair request from the scheduler")) {
+          if (!output) {
+            writeToolCall(response, "write", { path: forbidden, content: "not allowed" });
+            return;
+          }
+          repaired.resolve(output);
+        } else if (body.includes("WATER_THE_GARDEN_RUN") && !body.includes("SCHEDULE_THE_GARDEN")) {
+          response.writeHead(400, { "content-type": "application/json" });
+          response.end(JSON.stringify({ error: { message: "synthetic invalid request" } }));
+          return;
+        } else if (!output) {
+          writeToolCall(response, "automations", { action: "plan", names: ["Garden"] });
+          return;
+        } else if (!planned) {
+          planned = true;
+          writeToolCall(response, "automations", {
+            action: "add",
+            job: {
+              name: "Garden",
+              schedule: { kind: "every", everyMs: 3_600_000 },
+              sessionTarget: "isolated",
+              payload: { kind: "agentTurn", message: "WATER_THE_GARDEN_RUN" },
+              delivery: { mode: "none" },
+            },
+          });
+          return;
+        } else {
+          saved.resolve(output);
+        }
+        const messageId = `guest-repair-${++sequence}`;
+        writeOpenAiResponsesText(response, {
+          text: "Done.",
+          messageId,
+          responseId: `${messageId}-response`,
+        });
+      };
+      await invited.request(
+        "chat.send",
+        { ...target, message: "SCHEDULE_THE_GARDEN", idempotencyKey: "guest-repair" },
+        { signal },
+      );
+      const receipt = await withinTest(saved.promise, signal);
+      const id = /[0-9a-f]{8}-[0-9a-f-]{27}/u.exec(receipt)?.[0];
+      expect(id, receipt).toBeDefined();
+      await sender.request("cron.run", { id, mode: "force" }, { signal });
+      const asked = () =>
+        events.sender.find(({ event }) => event === "plugin.approval.requested")?.payload;
+      const asking = expect
+        .poll(asked, { timeout: 45_000 })
+        .toMatchObject({ request: { toolName: "write" } })
+        .then(() =>
+          sender.request(
+            "plugin.approval.resolve",
+            { id: (asked() as { id: string }).id, decision: "deny" },
+            { signal },
+          ),
+        );
+      await asking;
+      expect(await withinTest(repaired.promise, signal)).toMatch(
+        /session creator denied this call/u,
+      );
+      await expect(fs.stat(forbidden)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+    {
+      maxInvitedAccess: "send",
+      invitedScopes: ["operator.sessions.read", "operator.cron"],
+      invitedTools: ["automations", "read"],
+      tools: {
+        allow: ["automations", "read", "write"],
+        toolSearch: false,
+        codeMode: { enabled: false },
+      },
+    },
+  );
+}, 120_000);

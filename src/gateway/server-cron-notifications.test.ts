@@ -24,6 +24,7 @@ import {
 } from "../process/gateway-work-admission.js";
 import { setActiveDegradedSecretOwners } from "../secrets/runtime-degraded-state.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import { operatorRefusalText } from "./operator-refusal.js";
 
 const mocks = vi.hoisted(() => ({
   fetchWithSsrFGuard:
@@ -173,6 +174,7 @@ function dispatchCompletion(
 }
 
 const runAtMs = Date.parse("2026-01-15T15:30:00.000Z");
+const ROLE_REFUSAL = operatorRefusalText("role-denies", "run this automation");
 const presentation = { blocks: [{ type: "text" as const, text: "Recovery guidance" }] };
 
 const sensitiveSummary =
@@ -224,12 +226,18 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
       notice: false,
     },
     { name: "unstarted error", status: "error", quietTrigger: false, notice: true },
+    { name: "first refusal", status: "error", error: ROLE_REFUSAL, errors: 1, notice: true },
+    { name: "repeated refusal", status: "error", error: ROLE_REFUSAL, errors: 2, notice: false },
     { name: "active-hours", status: "skipped", deferred: "active-hours", notice: false },
     { name: "busy", status: "skipped", deferred: "busy", notice: false },
   ] as const)(
     "keeps the $name conversation outcome separate from its completion webhook",
     async ({ status, notice, ...admission }) => {
-      const job = { ...createCompletionWebhookJob(), sessionKey: "agent:main:owner" };
+      const job = {
+        ...createCompletionWebhookJob(),
+        sessionKey: "agent:main:owner",
+        state: { consecutiveErrors: "errors" in admission ? admission.errors : 1 },
+      };
       const logger = { warn: vi.fn() };
       const evt = {
         jobId: job.id,

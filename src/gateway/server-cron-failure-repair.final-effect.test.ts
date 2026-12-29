@@ -1,6 +1,7 @@
 import "../test-utils/prepare-compiled-subprocesses.js";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import { runEmbeddedAgent } from "../agents/embedded-agent.js";
 import * as sessionEventHandoff from "../auto-reply/reply/session-event-handoff.js";
 import { openEventToolHost } from "../auto-reply/reply/session-event.test-support.js";
@@ -9,6 +10,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../plugin-sdk/session-transcript-runtime.js";
 import { bindGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
+import { linkUserChannelIdentity } from "../state/user-channel-identities.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { projectChatDisplayMessages } from "./chat-display-projection.core.js";
 import { createGatewayCronFailureRepair } from "./server-cron-notifications.js";
@@ -173,6 +175,8 @@ it.for(
 
 const ownedOutcomes = {
   "full rights": { update: "ok", message: "Check the new dashboard." },
+  "chat account": { update: "ok", message: "Check the new dashboard." },
+  "linked chat account": { update: "ok", message: "Check the new dashboard." },
   "limited rights": { update: "gated", message: "Check the dashboard." },
 } as const;
 
@@ -182,10 +186,17 @@ it.for(Object.keys(ownedOutcomes) as Array<keyof typeof ownedOutcomes>)(
     const config = {
       agents: { entries: { main: { model: "openai/gpt-4.1" } } },
       plugins: { enabled: false },
+      channels: { telegram: {} },
+      commands: { ownerAllowFrom: ["456"] },
     } as OpenClawConfig;
     setRuntimeConfigSnapshot(config);
     const { context, read } = createCronFixture(undefined, config);
-    const profileId = ensureProfileForEmail("repair-operator@example.test").id;
+    const personId = ensureProfileForEmail("repair-operator@example.test").id;
+    const profileId = scenario === "chat account" ? GATEWAY_OWNER_PROFILE_ID : personId;
+    const requester = { channel: "telegram", accountId: "default", senderId: "456" };
+    if (scenario === "linked chat account") {
+      linkUserChannelIdentity(personId, { ...requester, channelId: requester.channel });
+    }
     using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
     context.getRuntimeConfig = () => getRuntimeConfigSnapshot()!;
     const job = await context.cron.add(
@@ -208,6 +219,16 @@ it.for(Object.keys(ownedOutcomes) as Array<keyof typeof ownedOutcomes>)(
           ownerAccountId: "default",
         },
         sourceConversation: { sessionKey: SESSION, sessionId: SESSION_ID },
+        ...(scenario.endsWith("chat account")
+          ? {
+              toolsAllowProvenance: {
+                version: 1 as const,
+                source: "final-executable-surface" as const,
+                callerOrigin: { kind: "unknown" as const },
+                channelRequester: { version: 1 as const, ...requester },
+              },
+            }
+          : {}),
         saver: {
           profileId,
           ...(scenario === "limited rights" ? { scopeLimit: ["operator.write"] } : {}),
