@@ -1868,11 +1868,11 @@ private fun ChatMessageList(
   val loadingHistory = historyLoading || historyPaging.loading || historyPaging.failed
   val workSettled = !fromCache && !loadingHistory
   val migrated = remember(history, previousWork, workSettled) { history.matchPreviousWork(previousWork, workSettled) }
-  val expandedWorkKeys = if (migrated.isEmpty()) savedWorkKeys else savedWorkKeys + migrated.values.filterNotNull()
-  if (migrated.isNotEmpty()) {
+  val expandedWorkKeys = if (migrated.expanded.isEmpty()) savedWorkKeys else savedWorkKeys + migrated.expanded
+  if (migrated.remaining != previousWork) {
     SideEffect {
       savedWorkKeys = expandedWorkKeys
-      previousWork -= migrated.keys
+      previousWork = migrated.remaining
     }
   }
   val timeline =
@@ -2072,6 +2072,7 @@ private fun ChatMessageList(
                     is ChatTimelineItem.WorkedSummary -> {
                       ChatWorkedSummary(item) {
                         readerScroll.navigation.pause()
+                        if (previousWork.isNotEmpty()) previousWork -= item.identity.previousWorkKeys()
                         savedWorkKeys = item.toggleWorkKeys(savedWorkKeys)
                       }
                     }

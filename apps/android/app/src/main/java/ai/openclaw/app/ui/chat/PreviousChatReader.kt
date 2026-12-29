@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.chat.ChatComposerOwner
+import ai.openclaw.app.chat.ChatMessage
 import androidx.compose.runtime.State
 import androidx.compose.runtime.saveable.SaveableStateRegistry
 
@@ -88,20 +89,28 @@ internal class PreviousChatReader private constructor(
   }
 }
 
+internal data class PreviousWorkMatch(
+  val expanded: Set<String>,
+  val remaining: Set<String>,
+)
+
+internal fun ChatMessage.previousWorkKeys(): Set<String> = setOfNotNull(entryId, idempotencyKey, id)
+
 internal fun PreparedChatHistory.matchPreviousWork(
   previousKeys: Set<String>,
   historySettled: Boolean = true,
-): Map<String, String?> {
-  if (previousKeys.isEmpty() || workSpans.isEmpty()) return emptyMap()
-  return buildMap {
-    for (span in workSpans) {
-      val message = span.identity
-      for (key in setOfNotNull(message.entryId, message.idempotencyKey, message.id)) {
-        if (key in previousKeys) put(key, if (containsKey(key)) null else workDisclosureKey(span))
-      }
+): PreviousWorkMatch {
+  if (previousKeys.isEmpty() || workSpans.isEmpty()) return PreviousWorkMatch(emptySet(), previousKeys)
+  val matches = mutableMapOf<String, String?>()
+  for (span in workSpans) {
+    for (key in span.identity.previousWorkKeys()) {
+      if (key in previousKeys) matches[key] = if (key in matches) null else workDisclosureKey(span)
     }
-    if (!historySettled) values.removeAll { it == null }
   }
+  return PreviousWorkMatch(
+    expanded = matches.values.filterNotNull().toSet(),
+    remaining = if (historySettled) previousKeys - matches.keys else previousKeys,
+  )
 }
 
 private fun String.previousHistoryTail(): String = substringAfter(':', "").replaceFirst(":runs=0:subagents=false:tools=", ":runs=0:tools=")
@@ -135,14 +144,14 @@ internal fun ChatReaderState.restoreResults(
   val pending = previousPosition ?: return this
   if (pending.openResults == 0 || chatTimelineItemKey(group) != readingItemKey || disclosure.openResults.isNotEmpty()) return this
   val visible = group.tools.take(disclosure.limit).filter { completedToolKind(it.activity.name) != CompletedToolKind.Progress }
+  val changed = latestContentVersion != null && (timeline == null || !matchesPreviousHistory(timeline))
+  if (changed && !historySettled) return this
   val calls = visible.mapNotNull { it.activity.toolCallId?.takeIf(String::isNotBlank) }.toSet()
   if (calls.size != visible.size || calls.size > pending.openResults || !calls.containsAll(pending.observedCalls)) return copy(previousPosition = null)
-  val changed = latestContentVersion != null && (timeline == null || !matchesPreviousHistory(timeline))
   if (calls.size < pending.openResults || visible.any { !completedToolResultPresentation(it.activity).expandable }) {
     return copy(previousPosition = pending.copy(observedCalls = calls))
   }
   if (changed) {
-    if (!historySettled) return this
     if (visible.any { it.activity.result == null && !it.activity.hasFailedOutcome }) return copy(previousPosition = pending.copy(observedCalls = calls))
     return copy(previousPosition = null)
   }

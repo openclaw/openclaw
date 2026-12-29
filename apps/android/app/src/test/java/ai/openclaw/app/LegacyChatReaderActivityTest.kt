@@ -177,21 +177,31 @@ class LegacyChatReaderActivityTest {
   @Test
   fun previousResultOffsetSurvivesRotationAfterPartialLivePlacement() = checkPreviousResults(recreate = true, delayed = true, tall = true)
 
+  @Test
+  fun rotationPreservesTheVisibleRowAsPendingToolsGrow() = checkPreviousResults(recreate = true, delayed = true, tall = true, growing = true)
+
   private fun checkPreviousResults(
     recreate: Boolean,
     replaced: Boolean = false,
     delayed: Boolean = false,
     manual: Boolean = false,
     tall: Boolean = false,
+    growing: Boolean = false,
   ) {
     val owner = ChatComposerOwner("gateway", "scout", "agent:scout:reading")
     val offset = if (tall) 173 else 23
-    val previous = checkNotNull(oldToolGroup(true, true, offset = offset).forOwner(owner))
+    val group = if (growing) oldToolGroup(true, true, true, offset = offset) else oldToolGroup(true, true, offset = offset)
+    val previous = checkNotNull(group.forOwner(owner))
 
     var cached by mutableStateOf(true)
     var waiting by mutableStateOf(delayed)
-    val partial = reportHistory("first")
-    val full = if (replaced) reportHistory("third", "fourth") else reportHistory("first", "second")
+    var partial by mutableStateOf(reportHistory("first"))
+    val full =
+      when {
+        replaced -> reportHistory("third", "fourth")
+        growing -> reportHistory("first", "second", "third")
+        else -> reportHistory("first", "second")
+      }
 
     fun ComponentActivity.showResults(initial: PreviousChatReader?) {
       setContent {
@@ -207,8 +217,13 @@ class LegacyChatReaderActivityTest {
           )
         LazyColumn(state = reader.listState, reverseLayout = true, modifier = Modifier.height(300.dp)) {
           items(timeline.items, key = ::chatTimelineItemKey) { item ->
-            val closed = item is ChatTimelineItem.ToolActivity && reader.expandedTools[item]?.openResults.isNullOrEmpty()
-            BasicText(chatTimelineItemKey(item), modifier = Modifier.height(if (tall && closed) 60.dp else 450.dp))
+            val height =
+              if (tall && item is ChatTimelineItem.ToolActivity && reader.expandedTools[item]?.openResults.isNullOrEmpty()) {
+                (60 * item.tools.size).dp
+              } else {
+                450.dp
+              }
+            BasicText(chatTimelineItemKey(item), modifier = Modifier.height(height))
           }
         }
       }
@@ -226,11 +241,19 @@ class LegacyChatReaderActivityTest {
           cached = false
           advanceFrames()
         }
+        if (growing) {
+          partial = reportHistory("first", "second")
+          advanceFrames()
+        }
+        val row = reader.listState.firstVisibleItemIndex
+        val visibleOffset = reader.listState.firstVisibleItemScrollOffset
         val saved = Bundle()
         activity.pause().stop().saveInstanceState(saved)
         activity.destroy()
         activity = Robolectric.buildActivity(ComponentActivity::class.java).setup(saved)
         activity.get().showResults(null)
+        assertEquals(row, reader.listState.firstVisibleItemIndex)
+        assertEquals(visibleOffset, reader.listState.firstVisibleItemScrollOffset)
         assertEquals(emptySet<Pair<String, String?>>(), checkNotNull(reader.expandedTools[first]).openResults)
       }
       cached = false
@@ -248,7 +271,12 @@ class LegacyChatReaderActivityTest {
       }
       val both = full.items.first() as ChatTimelineItem.ToolActivity
       assertEquals(previous.state.readingItemKey, chatTimelineItemKey(both))
-      val expected = if (replaced || manual) emptySet() else setOf("first" to "first", "second" to "second")
+      val expected =
+        when {
+          replaced || manual -> emptySet()
+          growing -> setOf("first" to "first", "second" to "second", "third" to "third")
+          else -> setOf("first" to "first", "second" to "second")
+        }
       assertEquals(expected, checkNotNull(reader.expandedTools[both]).openResults)
       assertEquals(0, reader.listState.firstVisibleItemIndex)
       assertEquals(offset, reader.listState.firstVisibleItemScrollOffset)
@@ -269,6 +297,9 @@ class LegacyChatReaderActivityTest {
   @Test
   fun previousResultOpensWhenItsOutputArrivesAfterTheCall() = checkChangedTail(cached = false, awaitingOutput = true)
 
+  @Test
+  fun anUnfinishedCacheReplacementCannotVetoTheOriginalLiveCall() = checkChangedTail(cached = true, awaitingOutput = true)
+
   private fun checkChangedTail(
     cached: Boolean,
     partial: Boolean = false,
@@ -278,7 +309,8 @@ class LegacyChatReaderActivityTest {
     val original = if (partial) reportHistory("first", "second") else reportHistory("first")
     val selected = if (partial) oldToolGroup(true, true, history = original) else oldToolGroup(true, history = original)
     val previous = checkNotNull(selected.forOwner(owner))
-    var timeline by mutableStateOf(if (awaitingOutput) reportHistory("first", awaitingOutput = true) else reportHistory("first", reply = 1))
+    val call = if (cached && awaitingOutput) "replacement" else "first"
+    var timeline by mutableStateOf(if (awaitingOutput) reportHistory(call, awaitingOutput = true) else reportHistory(call, reply = 1))
     var fromCache by mutableStateOf(cached)
     val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
     try {
@@ -549,19 +581,27 @@ class LegacyChatReaderActivityTest {
       }
     val history = prepareChatHistory(messages, "main", "main")
     val previous = setOf("first", "reused", "older-page")
+
+    fun opened(timeline: ChatTimeline): Set<String> =
+      timeline.items
+        .filterIsInstance<ChatTimelineItem.WorkedSummary>()
+        .filter { it.expanded }
+        .mapTo(mutableSetOf()) { it.key }
+
     val provisional = history.matchPreviousWork(previous, historySettled = false)
-    assertEquals(setOf("first"), provisional.keys)
+    assertEquals(previous, provisional.remaining)
+    assertEquals(setOf("entry-1-2"), opened(history.buildTimeline(0, emptyList(), null, expandedWorkKeys = provisional.expanded)))
     val resolved = prepareChatHistory(messages.take(6), "main", "main")
-    val later = resolved.matchPreviousWork(previous - provisional.keys)
-    val restored = resolved.buildTimeline(0, emptyList(), null, expandedWorkKeys = later.values.filterNotNull().toSet())
-    val revealed = restored.items.filterIsInstance<ChatTimelineItem.WorkedSummary>()
-    assertEquals("entry-2-2", revealed.single { it.expanded }.key)
-    val matched = history.matchPreviousWork(previous)
-    val timeline = history.buildTimeline(0, emptyList(), null, expandedWorkKeys = matched.values.filterNotNull().toSet())
-    val summaries = timeline.items.filterIsInstance<ChatTimelineItem.WorkedSummary>()
-    assertEquals(3, summaries.size)
-    assertEquals("entry-1-2", summaries.single { it.expanded }.key)
-    assertEquals(setOf("first", "reused"), matched.keys)
+    val later = resolved.matchPreviousWork(provisional.remaining)
+    assertEquals(setOf("entry-1-2", "entry-2-2"), opened(resolved.buildTimeline(0, emptyList(), null, expandedWorkKeys = later.expanded)))
+    val uniqueCache = resolved.matchPreviousWork(previous, historySettled = false)
+    assertEquals(later.expanded, uniqueCache.expanded)
+    assertEquals(previous, uniqueCache.remaining)
+    val matched = history.matchPreviousWork(uniqueCache.remaining)
+    val timeline = history.buildTimeline(0, emptyList(), null, expandedWorkKeys = matched.expanded)
+    assertEquals(3, timeline.items.filterIsInstance<ChatTimelineItem.WorkedSummary>().size)
+    assertEquals(setOf("entry-1-2"), opened(timeline))
+    assertEquals(setOf("older-page"), matched.remaining)
   }
 
   @Test
