@@ -727,6 +727,21 @@ it("blocks fixed signals only in the final signal slot of a known operation", as
     ["reset", "let active=signal; active=caller; fetch(url,{signal:active});", false],
     ["unrelated", "fetch(url, {headers:{signal}, other:signal});", false],
     ["http", 'import {get as send} from "node:https"; send(url, {signal});', true],
+    [
+      "pipeline",
+      'import {pipeline as pump} from "node:stream/promises"; await pump(source, sink, {signal});',
+      true,
+    ],
+    [
+      "pipeline-input",
+      'import {pipeline as pump} from "node:stream/promises"; await pump({signal}, transform, sink);',
+      false,
+    ],
+    [
+      "pipeline-lookalike",
+      'import {pipeline as pump} from "./streams.js"; await pump(source, sink, {signal});',
+      false,
+    ],
     ["http-handler", 'import http from "node:http"; http.request(url, {}, {signal});', false],
     [
       "undici-alias",
@@ -5855,4 +5870,117 @@ it("blocks cancellation timers only when connected work can outlive setup", asyn
   );
   expect.soft(findings.toSorted()).toEqual(expected[0].toSorted());
   expect(advisories.toSorted()).toEqual(expected[1].toSorted());
+});
+
+it("connects cancellation timers to reachable signal consumers of the same controller", async () => {
+  const { root, write, git } = timeoutFixture();
+  git("commit", "--allow-empty", "-m", "base");
+  const arm = "setTimeout(() => alias.abort(), 5000)";
+  const fetch = "await fetch(url, {signal: c.signal});";
+  const drain = "await pipe(source, sink, {signal: c.signal});";
+  const rows = [
+    [`const h = ${arm}; try { ${drain} } finally { clearTimeout(h); }`, true],
+    [
+      `const h = ${arm}; try { await unrelated.pipeline(source, sink, {signal: c.signal}); } finally { clearTimeout(h); }`,
+      false,
+    ],
+    [`${arm}; await pipe({signal:c.signal}, sink);`, false],
+    [`${arm}; await pipe(source, {signal:c.signal});`, false],
+    [`${arm}; await pipe(source, {signal:c.signal}, sink);`, false],
+    [`${arm}; await pipe(source, transform, {signal:c.signal, *[Symbol.iterator]() {}});`, false],
+    [`${arm}; await pipe(source, transform, {...unknown, signal:c.signal});`, false],
+    [
+      `${arm}; const options = {signal: alias.signal}; await streams.pipeline([source, sink], options);`,
+      true,
+    ],
+    [
+      `${arm}; const {pipeline: drain} = streams; await drain(source, sink, {signal: alias.signal});`,
+      true,
+    ],
+    [`if (skip) { ${arm}; return; } ${fetch}`, false],
+    [`if (skip) { ${fetch} return; } ${arm};`, false],
+    [`if (skip) { ${arm}; } else { ${fetch} }`, false],
+    [`if (skip) { ${fetch} } else { setTimeout(c.abort.bind(alias), 5000); }`, false],
+    [`if (skip) { ${arm}; ${fetch} return; }`, true],
+    [`if (skip) { ${arm}; } else { notify(); } ${fetch}`, true],
+    [`if (skip) { ${arm}; } else { ${drain} } ${fetch}`, true],
+    [`for (const side of sides) { if (side) { ${arm}; } else { ${fetch} } }`, true],
+  ] as const;
+  const file = "src/cancel.ts";
+  write(
+    file,
+    [
+      'import {pipeline as pipe} from "node:stream/promises"; import * as streams from "node:stream/promises";',
+      ...rows.map(
+        ([body], i) =>
+          `async function run${i}(skip) { const c = new AbortController(), alias = c; ${body} }`,
+      ),
+    ].join("\n"),
+  );
+  const advisories: string[] = [];
+  const hits = await findNewFixedTimeouts(root, ["--base", "HEAD"], (s) => advisories.push(s));
+  const expected = (blocking: boolean) =>
+    rows.flatMap(([, result], i) =>
+      result === blocking ? [`${file}:${i + 2} fixed setTimeout: 5000`] : [],
+    );
+  expect.soft(hits).toEqual(expected(true));
+  expect(advisories).toEqual(expected(false));
+});
+
+it("selects native HTTP options per address alternative and preserves a shared presence guard", async () => {
+  const { root, write, git } = timeoutFixture();
+  git("commit", "--allow-empty", "-m", "base");
+  const url = '"http://example.test"';
+  const based = `new URL("/health", ${url})`;
+  const rows = ["timeout", "signal"].flatMap((field) => {
+    const bag = (ms: string) =>
+      `{hostname:"example.test", ${field}: ${field === "signal" ? `AbortSignal.timeout(${ms})` : ms}}`;
+    const fixed = bag("5000");
+    const first = `ms == null ? ${fixed} : ${url}`;
+    const configured = bag("ms");
+    const cases: readonly (readonly [string, boolean, boolean])[] = [
+      ...[url, based].flatMap((address) =>
+        ["", ", onResponse"].map(
+          (callback) => [`flag ? ${address} : ${fixed}${callback}`, true, true] as const,
+        ),
+      ),
+      [`flag ? ${based} : ${fixed}`, false, field === "signal"],
+      [`flag ? new URL("/health", "https://example.test") : ${fixed}`, true, false],
+      [`flag ? "ftp://example.test" : ${fixed}`, true, false],
+      [`flag ? payload : ${fixed}`, true, false],
+      [`${url}, {}, ${fixed}`, true, false],
+      [`${first}, ms == null ? null : ${configured}`, true, false],
+      [`${first}, ms == null ? null : ${configured}, onResponse`, true, false],
+      [`${first}, ms == null ? () => {} : ${configured}`, true, false],
+      [`ms != null ? ${url} : ${fixed}, ms == null ? null : ${configured}`, true, false],
+      [`ms == null ? ${based} : ${configured}, ms == null ? ${fixed} : null`, true, false],
+      [`${first}, flag ? null : ${configured}`, true, true],
+      [`${first}, other == null ? null : ${configured}`, true, true],
+      [`${first}, ms == null ? null : ${bag("other")}`, true, true],
+      [`${first}, ms === null ? null : ${configured}`, true, true],
+    ];
+    return cases.map(([args, terminate, blocks]) => ({
+      body: `const req = http.get(${args}); req.once("timeout", ${terminate ? "() => req.destroy()" : "notify"});`,
+      label: field === "signal" ? "AbortSignal.timeout" : "timeout",
+      blocks,
+    }));
+  });
+  const file = "src/request.ts";
+  write(
+    file,
+    [
+      'import http from "node:http";',
+      ...rows.map(
+        ({ body }, i) => `function run${i}(ms, other, flag, onResponse, payload) { ${body} }`,
+      ),
+    ].join("\n"),
+  );
+  const advisories: string[] = [];
+  const hits = await findNewFixedTimeouts(root, ["--base", "HEAD"], (s) => advisories.push(s));
+  const expected = (blocking: boolean) =>
+    rows.flatMap(({ blocks, label }, i) =>
+      blocks === blocking ? [`${file}:${i + 2} fixed ${label}: 5000`] : [],
+    );
+  expect.soft(hits).toEqual(expected(true));
+  expect(advisories).toEqual(expected(false));
 });

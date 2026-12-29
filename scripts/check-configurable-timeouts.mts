@@ -2168,32 +2168,50 @@ function fixedTimeouts(
       entryLiteral(value) === unknownEntry
     );
   }
+  function presenceCheck(test: ts.Expression) {
+    const condition = boundValue(test);
+    if (!ts.isBinaryExpression(condition)) {
+      return undefined;
+    }
+    const op = condition.operatorToken.kind;
+    const equal =
+      op === ts.SyntaxKind.EqualsEqualsEqualsToken || op === ts.SyntaxKind.EqualsEqualsToken;
+    if (
+      !equal &&
+      op !== ts.SyntaxKind.ExclamationEqualsEqualsToken &&
+      op !== ts.SyntaxKind.ExclamationEqualsToken
+    ) {
+      return undefined;
+    }
+    const [setting, empty] = isNullish(condition.right, checker)
+      ? [condition.left, condition.right]
+      : [condition.right, condition.left];
+    if (!isNullish(empty, checker) || !isSettingRead(setting)) {
+      return undefined;
+    }
+    const strict =
+      op === ts.SyntaxKind.EqualsEqualsEqualsToken ||
+      op === ts.SyntaxKind.ExclamationEqualsEqualsToken;
+    return {
+      setting,
+      equal,
+      match: strict
+        ? unwrapExpression(empty).kind === ts.SyntaxKind.NullKeyword
+          ? "null"
+          : "undefined"
+        : "nullish",
+    };
+  }
   function suppliesSetting(
     test: ts.Expression,
     absentWhenTrue: boolean,
     alternatives: Iterable<ts.Expression | undefined>,
   ) {
-    const condition = boundValue(test);
-    if (!ts.isBinaryExpression(condition)) {
+    const guard = presenceCheck(test);
+    if (!guard || guard.equal !== absentWhenTrue) {
       return false;
     }
-    const op = condition.operatorToken.kind;
-    if (
-      !(absentWhenTrue
-        ? op === ts.SyntaxKind.EqualsEqualsEqualsToken || op === ts.SyntaxKind.EqualsEqualsToken
-        : op === ts.SyntaxKind.ExclamationEqualsEqualsToken ||
-          op === ts.SyntaxKind.ExclamationEqualsToken)
-    ) {
-      return false;
-    }
-    const setting = isNullish(condition.right, checker)
-      ? condition.left
-      : isNullish(condition.left, checker)
-        ? condition.right
-        : undefined;
-    if (!setting || !isSettingRead(setting)) {
-      return false;
-    }
+    const { setting } = guard;
     let supplied = false;
     for (const alternative of alternatives) {
       const value = alternative && boundValue(alternative);
@@ -2280,6 +2298,7 @@ function fixedTimeouts(
     include?: EntryFilter,
     form: OptionsForm = "options",
     readAt = value,
+    sharedChoice?: Pick<ts.ConditionalExpression, "condition" | "whenTrue" | "whenFalse">,
   ): boolean {
     const node = unwrapExpression(value);
     function supply(key: string, next: OptionClaim) {
@@ -2356,13 +2375,14 @@ function fixedTimeouts(
       return true;
     }
     const signalBag = isObjectForm(form) && deadlineKeys.possible.some(isSignalField);
-    const results =
-      ((signalBag || form === "overload" || ts.isConditionalExpression(node)) &&
-        branchResults(node, (branch) => [branch])) ||
-      (form === "spread" &&
-        !ts.isIdentifier(node) &&
-        !ts.isCallExpression(node) &&
-        spreadResults(node));
+    const results = sharedChoice
+      ? [sharedChoice.whenTrue, sharedChoice.whenFalse]
+      : ((signalBag || form === "overload" || ts.isConditionalExpression(node)) &&
+          branchResults(node, (branch) => [branch])) ||
+        (form === "spread" &&
+          !ts.isIdentifier(node) &&
+          !ts.isCallExpression(node) &&
+          spreadResults(node));
     if (results && !results.includes(node)) {
       const branches = [
         ...new Set(results.map((result) => (typeof result === "object" ? result : null))),
@@ -2379,8 +2399,9 @@ function fixedTimeouts(
         }
         return state;
       });
-      const guard = ts.isConditionalExpression(node)
-        ? { test: node.condition, leftWhenTrue: true }
+      const choice = sharedChoice ?? (ts.isConditionalExpression(node) ? node : undefined);
+      const guard = choice
+        ? { test: choice.condition, leftWhenTrue: true }
         : ts.isBinaryExpression(node) && ts.isLogicalOperator(node.operatorToken.kind)
           ? { test: node.left, leftWhenTrue: node.operatorToken.kind === ts.SyntaxKind.BarBarToken }
           : undefined;
@@ -2395,11 +2416,13 @@ function fixedTimeouts(
           ) =>
             !other?.configurable ||
             (field?.fixed &&
-              ts.isConditionalExpression(node) &&
-              independentChoice(
-                node.condition,
-                other.value ?? (whenTrue ? node.whenFalse : node.whenTrue),
-              ))
+              choice &&
+              (sharedChoice
+                ? !suppliesSetting(choice.condition, whenTrue, claimValues(other).keys())
+                : independentChoice(
+                    choice.condition,
+                    other.value ?? (whenTrue ? choice.whenFalse : choice.whenTrue),
+                  )))
               ? field?.fixed
               : undefined;
           keys.set(key, {
@@ -2678,14 +2701,14 @@ function fixedTimeouts(
     }
     return moduleId(origin.module) + "." + member;
   }
-  function requestAlias(node: ts.Expression) {
+  function nativeOptionAlias(node: ts.Expression) {
     if (!ts.isIdentifier(node)) {
       return undefined;
     }
     const { value, binding } = reference(node);
     if (ts.isPropertyAccessExpression(value)) {
       const api = importedMember(value);
-      return api && nodeRequest.test(api) ? api : undefined;
+      return api && (nodeRequest.test(api) || api === "stream/promises.pipeline") ? api : undefined;
     }
     if (
       binding &&
@@ -2707,7 +2730,9 @@ function fixedTimeouts(
         const origin = owner && imports.get(owner);
         const api =
           origin && !origin.method && origin.module.replace(/^node:/u, "") + "." + key.text;
-        return api && nodeRequest.test(api) ? api : undefined;
+        return api && (nodeRequest.test(api) || api === "stream/promises.pipeline")
+          ? api
+          : undefined;
       }
     }
     return undefined;
@@ -2729,7 +2754,7 @@ function fixedTimeouts(
     const node = unwrapExpression(expression);
     const direct =
       importedMember(node, initialized) ??
-      requestAlias(node) ??
+      nativeOptionAlias(node) ??
       (ts.isPropertyAccessExpression(node) &&
       bunSpawn.test("bun." + node.name.text) &&
       globalBuiltin(node.expression, "Bun")
@@ -2936,7 +2961,55 @@ function fixedTimeouts(
           : undefined;
     return global && !checker.getSymbolAtLocation(global)?.declarations?.length ? value : undefined;
   }
-  const activeControllers = new Set<ts.NewExpression>();
+  const controllerUses = new Map<ts.NewExpression, Set<ts.Expression>>();
+  function separateControllerPaths(
+    controller: ts.NewExpression,
+    timer: ts.Expression,
+    use: ts.Expression,
+  ) {
+    const scope = blockOf(controller);
+    const owner = functionOwner(controller);
+    const contains = (body: ts.Node, site: ts.Node) => body.pos <= site.pos && site.end <= body.end;
+    if (
+      functionOwner(timer) !== owner ||
+      functionOwner(use) !== owner ||
+      !contains(scope, timer) ||
+      !contains(scope, use)
+    ) {
+      return false;
+    }
+    const [first, later] = timer.pos < use.pos ? [timer, use] : [use, timer];
+    let separate = false;
+    for (let part: ts.Node = first; part !== scope; part = part.parent) {
+      const parent = part.parent;
+      if (
+        ts.isIfStatement(parent) &&
+        (part === parent.thenStatement || part === parent.elseStatement)
+      ) {
+        const opposite =
+          part === parent.thenStatement ? parent.elseStatement : parent.thenStatement;
+        const last = ts.isBlock(part) ? part.statements.at(-1) : part;
+        separate ||=
+          Boolean(opposite && contains(opposite, later)) ||
+          Boolean(
+            last &&
+            ts.isReturnStatement(last) &&
+            later.pos >= parent.end &&
+            (ts.isBlock(parent.parent) || ts.isSourceFile(parent.parent)) &&
+            contains(parent.parent, later),
+          );
+      } else if (
+        ts.isForStatement(parent) ||
+        ts.isForOfStatement(parent) ||
+        ts.isForInStatement(parent) ||
+        ts.isDoStatement(parent) ||
+        ts.isWhileStatement(parent)
+      ) {
+        separate = false;
+      }
+    }
+    return separate;
+  }
   const requestControllers = new Map<ts.Expression, ts.NewExpression>();
   function signalController(signal: ts.Expression) {
     const part = memberOrigin(signal);
@@ -3087,6 +3160,7 @@ function fixedTimeouts(
   }
   function timerIntent(
     handler: ReturnType<typeof callbackIdentity>,
+    site: ts.Expression,
     idle?: {
       receiver: ts.Expression;
       site: ts.Expression;
@@ -3102,7 +3176,11 @@ function fixedTimeouts(
     function connectedController(owner: ts.Expression) {
       const controller = abortController(owner);
       return controller &&
-        (idle ? idle.request && idle.controller === controller : activeControllers.has(controller))
+        (idle
+          ? idle.request && idle.controller === controller
+          : Array.from(controllerUses.get(controller) ?? []).some(
+              (use) => !separateControllerPaths(controller, site, use),
+            ))
         ? controller
         : undefined;
     }
@@ -3208,7 +3286,7 @@ function fixedTimeouts(
         return undefined;
       }
       if (target && (!suspension || node.end < suspension.end)) {
-        const intent = timerIntent(callbackIdentity(target), idle, seen);
+        const intent = timerIntent(callbackIdentity(target), site, idle, seen);
         if (intent === "deadline") {
           return true;
         }
@@ -3639,7 +3717,7 @@ function fixedTimeouts(
       controller: requestControllers.get(receiver),
     };
     return callbacks.some(
-      ({ handler, method }) => method || timerIntent(handler, idle) === "deadline",
+      ({ handler, method }) => method || timerIntent(handler, node, idle) === "deadline",
     );
   }
   function playwrightMethod(call: ts.CallExpression, callee: ts.PropertyAccessExpression) {
@@ -3668,9 +3746,42 @@ function fixedTimeouts(
     const constructed = ts.isNewExpression(input) && globalBuiltin(input.expression, "URL");
     const address =
       constructed && input.arguments?.[0] ? reference(input.arguments[0], true, true).value : input;
-    return ts.isStringLiteral(address) || ts.isNoSubstitutionTemplateLiteral(address)
-      ? URL.parse(address.text)?.protocol === (api.startsWith("https.") ? "https:" : "http:")
-      : constructed;
+    if (!ts.isStringLiteralLikeNode(address)) {
+      return constructed;
+    }
+    const base =
+      constructed && input.arguments?.[1] && reference(input.arguments[1], true, true).value;
+    return (
+      (!base || ts.isStringLiteralLikeNode(base)) &&
+      URL.parse(address.text, base ? base.text : undefined)?.protocol ===
+        (api.startsWith("https.") ? "https:" : "http:")
+    );
+  }
+  function sharedRequestChoice(args: readonly ts.Expression[], api: string) {
+    if (args.length < 2 || args.length > 3) {
+      return undefined;
+    }
+    const first = boundValue(args[0]!);
+    const second = boundValue(args[1]!);
+    if (!ts.isConditionalExpression(first) || !ts.isConditionalExpression(second)) {
+      return undefined;
+    }
+    const a = presenceCheck(first.condition);
+    const b = presenceCheck(second.condition);
+    if (!a || !b || a.match !== b.match || !sameSetting(a.setting, b.setting)) {
+      return undefined;
+    }
+    const yes = a.equal === b.equal ? second.whenTrue : second.whenFalse;
+    const no = a.equal === b.equal ? second.whenFalse : second.whenTrue;
+    const callbackSlot = (v: ts.Expression) =>
+      isNullish(boundValue(v), checker) || callbackArgument(v);
+    if (requestAddress(boundValue(first.whenTrue), api) && callbackSlot(no)) {
+      return { condition: first.condition, whenTrue: yes, whenFalse: first.whenFalse };
+    }
+    if (requestAddress(boundValue(first.whenFalse), api) && callbackSlot(yes)) {
+      return { condition: first.condition, whenTrue: first.whenTrue, whenFalse: no };
+    }
+    return undefined;
   }
   function optionsFor(
     node: ts.CallExpression | ts.NewExpression,
@@ -3680,11 +3791,7 @@ function fixedTimeouts(
     if (isNodeRequest(node, api)) {
       const args = node.arguments ?? [];
       return {
-        slots: args.some(ts.isSpreadElement)
-          ? []
-          : args.length === 2
-            ? "overload"
-            : [args[1] && !callbackArgument(args[1]) ? 1 : 0],
+        slots: args.some(ts.isSpreadElement) ? [] : "overload",
         mode: "request",
         signal: "signal",
       };
@@ -3699,6 +3806,28 @@ function fixedTimeouts(
       return /^(?:openai\.(?:default|OpenAI)|@anthropic-ai\/sdk\.(?:default|Anthropic))$/u.test(api)
         ? { slots: [0] }
         : undefined;
+    }
+    if (api === "stream/promises.pipeline") {
+      const args = node.arguments;
+      const last = args.at(-1);
+      const bag = last && reference(last, true, true).value;
+      const list = args[0] && boundValue(args[0]);
+      if (
+        bag &&
+        ts.isObjectLiteralExpression(bag) &&
+        bag.properties.every(
+          (p) => !ts.isSpreadAssignment(p) && ["signal", "end"].includes(optionName(p.name) ?? ""),
+        ) &&
+        !args.some(ts.isSpreadElement) &&
+        (args.length > 2 ||
+          (args.length === 2 &&
+            list &&
+            ts.isArrayLiteralExpression(list) &&
+            list.elements.length >= 2))
+      ) {
+        return { slots: [args.length - 1], signal: "signal", fields: [] };
+      }
+      return undefined;
     }
     if (nativeFetch(callee) || api === "undici.fetch") {
       return {
@@ -3843,7 +3972,9 @@ function fixedTimeouts(
         if (!ts.isCallExpression(value)) {
           const controller = blocking && independent && signalController(value);
           if (controller) {
-            activeControllers.add(controller);
+            const uses = controllerUses.get(controller) ?? new Set<ts.Expression>();
+            uses.add(consumer.call);
+            controllerUses.set(controller, uses);
           }
           continue;
         }
@@ -4160,9 +4291,13 @@ function fixedTimeouts(
       const options: OptionsArgument[] = [];
       let address = false;
       let callback = false;
-      for (const [index, argument] of (node.arguments ?? []).entries()) {
+      const args = node.arguments ?? [];
+      const sharedChoice = slots === "overload" && sharedRequestChoice(args, api);
+      for (const [index, argument] of args.entries()) {
         const eligible =
-          slots === "overload" ? index === 0 || !callbackArgument(argument) : slots.includes(index);
+          slots === "overload"
+            ? index === 0 || (index === 1 && !sharedChoice && !callbackArgument(argument))
+            : slots.includes(index);
         const keys = eligible ? fields : [];
         const claimed = new Map<string, OptionClaim>();
         const candidates = new Map<ts.Node, string>();
@@ -4186,6 +4321,8 @@ function fixedTimeouts(
           },
           undefined,
           eligible ? "overload" : "options",
+          argument,
+          (index === 0 && sharedChoice) || undefined,
         );
         if (eligible) {
           options.push({ argument, object, claimed, candidates });
@@ -4476,7 +4613,7 @@ function fixedTimeouts(
           api === "src/utils/timer-delay.js.setSafeTimeout" ||
           (callee.endsWith("setTimeout") &&
             !checker.getSymbolAtLocation(target)?.declarations?.length);
-        const intent = timerIntent(callbackIdentity(node.arguments[0]));
+        const intent = timerIntent(callbackIdentity(node.arguments[0]), node);
         if (intent !== "delay") {
           checkArgument(1, !clock || intent === "possible" || clearedDuringSetup(node, api));
         }
