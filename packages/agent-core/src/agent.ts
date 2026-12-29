@@ -342,13 +342,13 @@ export class Agent {
     if (lastMessage.role === "assistant" || lastMessage.role === "toolResult") {
       const queuedSteering = this.steeringQueue.drain();
       if (queuedSteering.length > 0) {
-        await this.runPromptMessages(queuedSteering, { skipInitialSteeringPoll: true });
+        await this.runPromptMessages(queuedSteering, "steer");
         return;
       }
 
       const queuedFollowUps = this.followUpQueue.drain();
       if (queuedFollowUps.length > 0) {
-        await this.runPromptMessages(queuedFollowUps);
+        await this.runPromptMessages(queuedFollowUps, "followUp");
         return;
       }
     }
@@ -366,7 +366,7 @@ export class Agent {
 
   private async runPromptMessages(
     messages: AgentMessage[],
-    options: { skipInitialSteeringPoll?: boolean } = {},
+    queuedInput?: "steer" | "followUp",
   ): Promise<void> {
     if (this.activeRun) {
       throw new Error("Agent is already processing.");
@@ -397,7 +397,7 @@ export class Agent {
           messages: this.mutableState.messages,
           tools: this.mutableState.tools.slice(),
         },
-        this.createLoopConfig(options),
+        this.createLoopConfig(queuedInput),
         (event) => this.processEvents(event),
         signal,
         this.streamFn,
@@ -428,15 +428,13 @@ export class Agent {
     }
   }
 
-  private createLoopConfig(options: { skipInitialSteeringPoll?: boolean } = {}): AgentLoopConfig {
+  private createLoopConfig(queuedInput?: "steer" | "followUp"): AgentLoopConfig {
     const steeringQueue = this.steeringQueue;
     let firstPoll = true;
     const drainSteeringMessages = () => {
       const joiningPrompt = firstPoll;
       firstPoll = false;
-      return joiningPrompt && options.skipInitialSteeringPoll
-        ? []
-        : steeringQueue.drain({ joiningPrompt });
+      return joiningPrompt && queuedInput === "steer" ? [] : steeringQueue.drain({ joiningPrompt });
     };
     const getSteeringMessages = attachInternalSyncSteeringGetter(
       async () => drainSteeringMessages(),
@@ -456,7 +454,7 @@ export class Agent {
       },
     );
     const repeat = getInternalToolRepeatPolicy(this);
-    const resumeInput = !this.toolRepeatState && repeat?.resumeInput;
+    const resumeInput = !queuedInput && !this.toolRepeatState && repeat?.resumeInput;
     this.toolRepeatState ??= repeat?.state ?? createToolRepeatState();
     const config: AgentLoopConfig = {
       toolInterruptions: this.toolInterruptions,

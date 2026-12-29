@@ -649,6 +649,42 @@ describe("agent loop repeat guard", () => {
     },
   );
 
+  it.each(["steer", "followUp"] as const)(
+    "resets a rebuilt agent's spent budget on queued %s input",
+    async (queue) => {
+      const state = createToolRepeatState();
+      const executed: string[] = [];
+      const tools = [makeTool("read", executed)];
+      const policy = { enabled: true, recoveryAttempts: 1, state };
+      const first = captureAgent(
+        tools,
+        {},
+        turns(21, (i) => makeCall("read", String(i))),
+      );
+      setInternalToolRepeatPolicy(first.agent, policy);
+      await first.agent.prompt("read");
+      expect(first.agent.state.messages.at(-1)).toMatchObject({
+        errorCode: TOOL_REPEAT_LIMIT_CODE,
+      });
+      const rebuilt = captureAgent(tools, {}, [
+        ...turns(20, (i) => makeCall("read", "fresh-" + i)),
+        answer,
+      ]);
+      rebuilt.agent.state.messages = first.agent.state.messages.slice(0, -1);
+      expect(rebuilt.agent.state.messages.at(-1)).toMatchObject({ role: "toolResult" });
+      setInternalToolRepeatPolicy(rebuilt.agent, { ...policy, resumeInput: true });
+      rebuilt.agent[queue]({ role: "user", content: "Read it again", timestamp: 2 });
+      await rebuilt.agent.continue();
+      expect(rebuilt.requests[0]?.at(-1)).toMatchObject({ role: "user", content: "Read it again" });
+      expect(executed).toHaveLength(38);
+      expect(rebuilt.requests.at(-1)?.at(-1)).toMatchObject(guidance("different approach"));
+      expect(rebuilt.agent.state.messages.at(-1)).toMatchObject({
+        role: "assistant",
+        content: answer,
+      });
+    },
+  );
+
   it("keeps the exhausted stop if the queued steer is withdrawn before commit", async () => {
     const { agent, requests } = captureAgent(
       [makeTool("read")],
