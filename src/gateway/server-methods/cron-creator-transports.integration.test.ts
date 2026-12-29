@@ -1,3 +1,4 @@
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred, withinTest, withTestTimeout } from "../../../test/helpers/promise.js";
@@ -13,6 +14,7 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
+import { saveCronStore } from "../../cron/store.js";
 import {
   bindGatewayContextResolver,
   clearGatewayContextResolver,
@@ -435,6 +437,29 @@ it("edits the requester’s personal automations from any conversation without b
       (await fixture.read()).filter((job) => job.declarationKey === declared.declarationKey),
     ).toEqual([aliceDeclared]);
   }
+  const legacyCopy = {
+    ...aliceDeclared,
+    id: "legacy-bob-copy",
+    name: "Bob's declaration",
+    createdActor: { type: "human", source: "profile", id: bob } as const,
+    ownerProfileId: bob,
+    operatorSource: undefined,
+  };
+  await saveCronStore(path.join(stateDir, "cron", "jobs.json"), {
+    version: 1,
+    jobs: [...(await fixture.read()), legacyCopy],
+  });
+  await turn(bob, byAlice, async (tools) => {
+    await addJob(tools, "Bob's declaration", bobsDeclaration);
+  });
+  const afterLegacyRetry = (await fixture.read()).filter(
+    (job) => job.declarationKey === declared.declarationKey,
+  );
+  expect(afterLegacyRetry.find((job) => job.id === aliceDeclared.id)).toEqual(aliceDeclared);
+  expect(afterLegacyRetry.find((job) => job.id === legacyCopy.id)?.payload).toMatchObject({
+    message: "Bob's instructions",
+  });
+  await cronService.remove(legacyCopy.id);
   await turn(bob, byBob, async (tools) => {
     await addJob(tools, "Bob's declaration", bobsDeclaration);
   });

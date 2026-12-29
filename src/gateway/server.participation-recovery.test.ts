@@ -122,7 +122,7 @@ it("readmits persisted participant work after restart without substituting the c
             declarationKey: "status",
             name: "Inviter status",
             agentId: "main",
-            owner: job.owner,
+            owner: { sessionKey: key },
             enabled: false,
             schedule: job.schedule,
             sessionTarget: `session:${key}`,

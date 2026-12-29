@@ -255,33 +255,37 @@ export function planCronJobMutation(
       if (mutation.input.activationPending && key) {
         throw new TypeError("A script copy cannot replace an existing declaration.");
       }
-      const inputOwner = mutation.input.owner;
-      const declarationOwner =
-        options.keepDeclarationFor ??
-        (inputOwner?.agentId && inputOwner.sessionKey
-          ? { ...inputOwner, agentId: inputOwner.agentId, sessionKey: inputOwner.sessionKey }
-          : undefined);
       const matches = key
         ? previous.jobs.filter((job) => {
-            if (job.declarationKey !== key) {
-              return false;
-            }
-            const declared = declarationOwner && cronDeclarationOwnedBy(job, declarationOwner);
-            if (options.keepDeclarationFor && !declared) {
+            if (
+              job.declarationKey !== key ||
+              (options.keepDeclarationFor &&
+                !cronDeclarationOwnedBy(job, options.keepDeclarationFor))
+            ) {
               return false;
             }
             const visible = !mutation.matchingJobIds || mutation.matchingJobIds.includes(job.id);
-            if (declared && !visible) {
-              if (options.keepDeclarationFor) {
-                throw new Error("cron declarationKey is unavailable in the current scope; retry");
-              }
-              throw new AutomationEditError("declaredElsewhere");
+            if (options.keepDeclarationFor && !visible) {
+              throw new Error("cron declarationKey is unavailable in the current scope; retry");
             }
             return visible;
           })
         : [];
       if (matches.length > 1) {
         throw new Error(`cron declarationKey is ambiguous within caller scope: ${key}`);
+      }
+      const ownerSessionKey = mutation.input.owner?.sessionKey;
+      if (
+        key &&
+        matches.length === 0 &&
+        ownerSessionKey &&
+        previous.jobs.some(
+          (job) =>
+            job.declarationKey === key &&
+            cronDeclarationOwnedBy(job, { ...mutation.input.owner, sessionKey: ownerSessionKey }),
+        )
+      ) {
+        throw new AutomationEditError("declaredElsewhere");
       }
       previousJob = matches[0];
       if (previousJob?.openClawIdSuspension) {
