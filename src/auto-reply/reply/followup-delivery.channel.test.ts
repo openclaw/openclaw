@@ -323,6 +323,8 @@ describe("follow-up delivery channel boundary", () => {
 
   it("offers queued tool summaries only after origin routing and preserves ordinary delivery", async () => {
     const turn = createTurn();
+    let finalDelivered = false;
+    const release = vi.fn();
     const render = vi
       .fn()
       .mockResolvedValueOnce("delivered")
@@ -330,9 +332,9 @@ describe("follow-up delivery channel boundary", () => {
       .mockResolvedValueOnce(undefined);
     turn.queuedToolProgress = {
       render,
-      acquireSourceReplySendSlot: async () => () => {},
+      acquireSourceReplySendSlot: async () => release,
       close: vi.fn(),
-      isFinalDelivered: () => false,
+      isFinalDelivered: () => finalDelivered,
     };
     const summary = { text: "Bash", channelData: { openclawToolProgressId: "tool:1" } };
     const media = { mediaUrl: "https://example.org/file.png" };
@@ -352,6 +354,15 @@ describe("follow-up delivery channel boundary", () => {
     await sendToOrigin(turn, [{ text: "Answer." }]);
     expect(render).toHaveBeenCalledTimes(3);
     expect(channelState.deliver).toHaveBeenCalledTimes(5);
+    finalDelivered = true;
+    render.mockResolvedValueOnce("delivered").mockResolvedValueOnce(undefined);
+    await sendToOrigin(turn, [summary, summary], options);
+    expect(render).toHaveBeenCalledTimes(5);
+    expect(channelState.deliver).toHaveBeenCalledTimes(5);
+    render.mockRejectedValueOnce(new Error("Edit failed"));
+    await expect(sendToOrigin(turn, [summary], options)).rejects.toThrow("Edit failed");
+    expect(release).toHaveBeenCalledTimes(6);
+    expect(release).toHaveBeenLastCalledWith(false);
   });
 
   it("offers the progress draft for finals only", async () => {

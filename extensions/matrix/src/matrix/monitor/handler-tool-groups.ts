@@ -89,6 +89,9 @@ export function createMatrixToolGroups(
       finalDelivered = false;
     },
     async render(payload: ReplyPayload) {
+      if (finalDelivered && payload.isCommentary) {
+        return "suppressed" as const;
+      }
       const activity = activityFrom(payload);
       if (!activity) {
         return undefined;

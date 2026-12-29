@@ -302,11 +302,13 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
           if (!forwardItemEvent && deliverStandaloneCommentaryProgress) {
             markProgress();
           }
-          if (
-            (!forwardItemEvent || !preserveProgressCallbackStartOrder) &&
-            shouldDeliverDurableCommentaryProgress(payload)
-          ) {
-            await noteCommentaryProgress(payload);
+          if (shouldDeliverDurableCommentaryProgress(payload)) {
+            if (!forwardItemEvent || !preserveProgressCallbackStartOrder) {
+              await noteCommentaryProgress(payload);
+            }
+            if (state.groupedSourceProgress && resolveVerboseProgressVisibility()) {
+              return await forwardItemEvent?.({ ...payload, suppressChannelProgress: true });
+            }
           }
           return payload.kind === "model-wait"
             ? await forwardModelWait?.(payload)

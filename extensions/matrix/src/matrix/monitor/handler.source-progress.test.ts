@@ -145,7 +145,12 @@ it.each([
         messages.set(target, content["m.new_content"].body);
         return "$edit";
       }
-      if (grouped && content.msgtype === "m.notice" && messages.size === 2) {
+      if (
+        grouped &&
+        content.msgtype === "m.notice" &&
+        messages.size === 2 &&
+        content.body.includes("Bash")
+      ) {
         noticeEntered.resolve();
         await allowNotice.promise;
       }
@@ -192,15 +197,23 @@ it.each([
         );
         const authored = (text: string) =>
           sendMessageMatrix("room:!room:example.org", text, { client, cfg, accountId: "ops" });
+        const preamble = (itemId: string, progressText: string) =>
+          options?.onItemEvent?.({ kind: "preamble", phase: "end", itemId, progressText });
         await authored("I found the three records.");
+        const failed = await options?.acquireSourceReplySendSlot?.();
+        failed?.(false);
         await status("d", "running");
         await noticeEntered.promise;
+        await preamble("queued", "Checking the totals.");
+        await preamble("buffered", "The totals match.");
         let finalAdmitted = false;
         const sendFinal = async () => {
           const release = await options?.acquireSourceReplySendSlot?.();
           let accepted = false;
           try {
             finalAdmitted = true;
+            await preamble("racing", "This should not follow the answer.");
+            await options?.onToolStart?.({ name: "message", phase: "start" });
             await authored("Here is the final answer.");
             accepted = true;
             await options?.onObservedReplyDelivery?.();
@@ -216,6 +229,7 @@ it.each([
           allowNotice.resolve();
           await final;
         }
+        await preamble("late", "This came in too late.");
         await status("c", "failed");
         await status("d", "done");
         await status("late-after-final", "done");
@@ -269,7 +283,8 @@ it.each([
       expect(visible).toEqual(["Bash", "Bash", "Bash"]);
       expect(redacted).toEqual(dm ? [] : [expect.stringContaining("Working")]);
     } else {
-      expect(kinds).toEqual(["m.notice", "m.text", "m.notice", "m.text"]);
+      expect(kinds).toEqual(["m.notice", "m.text", "m.notice", "m.text", "m.text", "m.text"]);
+      expect(redacted).toEqual([]);
       const events = sendMessage.mock.calls.map(
         ([, content]) => content["m.new_content"] ?? content,
       );
@@ -288,6 +303,8 @@ it.each([
         expect.stringMatching(/\p{Extended_Pictographic}.*Bash.*× 3 · 2 done · 1 failed/iu),
         "I found the three records.",
         expect.stringMatching(/Bash.*× 1 · 1 done/i),
+        "Checking the totals.",
+        "The totals match.",
         "Here is the final answer.",
       ]);
       const options = resolver.mock.calls[0]?.[1];

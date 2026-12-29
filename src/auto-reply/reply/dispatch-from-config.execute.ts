@@ -169,6 +169,7 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
             ctx,
             {
               ...replyOptions,
+              acquireSourceReplySendSlot: state.acquireSourceReplySendSlot,
               ...(replyOptions?.groupedToolProgress === true
                 ? { groupedToolProgress: state.harnessGroupedToolProgress === true }
                 : {}),

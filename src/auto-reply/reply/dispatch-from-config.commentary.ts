@@ -1,6 +1,7 @@
 import type { ReplyPayload } from "../reply-payload.js";
 
 export function createDispatchCommentaryProgress(params: {
+  serialize?: boolean;
   usePlainCommentary: () => boolean;
   shouldSendToolSummaries: () => Promise<boolean>;
   shouldSuppressDelivery: () => Promise<boolean>;
@@ -55,5 +56,17 @@ export function createDispatchCommentaryProgress(params: {
     }
     pendingCommentaryProgress = { itemId, text };
   };
-  return { flushPendingCommentaryProgress, noteCommentaryProgress };
+  if (!params.serialize) {
+    return { flushPendingCommentaryProgress, noteCommentaryProgress };
+  }
+  let tail = Promise.resolve();
+  const ordered = (run: () => Promise<void>) => {
+    tail = tail.then(run, run);
+    return tail;
+  };
+  return {
+    flushPendingCommentaryProgress: () => ordered(flushPendingCommentaryProgress),
+    noteCommentaryProgress: (payload: Parameters<typeof noteCommentaryProgress>[0]) =>
+      ordered(() => noteCommentaryProgress(payload)),
+  };
 }

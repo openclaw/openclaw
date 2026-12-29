@@ -615,6 +615,7 @@ export async function deliverFollowupDecision(params: {
   const adoptQueuedProgressDraft = defaults.opts?.adoptQueuedFollowupProgressDraft;
   for (let payload of payloads) {
     let releaseToolProgressSlot: ((finalDelivered: boolean) => void) | undefined;
+    using _ = { [Symbol.dispose]: () => releaseToolProgressSlot?.(false) };
     const providerRoute = deliveryPlan.resolveFollowupRoute({
       payload,
       originatingChannel,
@@ -650,27 +651,19 @@ export async function deliverFollowupDecision(params: {
         logVerbose("followup queue: origin reply suppressed by source policy");
         continue;
       }
-      const toolProgressEligible =
+      const toolProgress =
         kind === "tool" &&
-        Boolean(turn.queuedToolProgress) &&
-        Boolean(payload.channelData?.openclawToolProgressId) &&
-        !requiresDurableToolResultDelivery(payload);
-      if (toolProgressEligible && turn.queuedToolProgress) {
-        releaseToolProgressSlot = await turn.queuedToolProgress.acquireSourceReplySendSlot(
+        payload.channelData?.openclawToolProgressId &&
+        !requiresDurableToolResultDelivery(payload)
+          ? turn.queuedToolProgress
+          : undefined;
+      if (toolProgress) {
+        releaseToolProgressSlot = await toolProgress.acquireSourceReplySendSlot(
           turn.operation.abortSignal,
         );
-        if (turn.queuedToolProgress.isFinalDelivered()) {
-          releaseToolProgressSlot(false);
-          releaseToolProgressSlot = undefined;
-          continue;
-        }
       }
-      const grouped =
-        toolProgressEligible && turn.queuedToolProgress
-          ? await turn.queuedToolProgress.render(payload)
-          : undefined;
-      if (grouped === "suppressed") {
-        releaseToolProgressSlot?.(false);
+      const grouped = await toolProgress?.render(payload);
+      if (grouped === "suppressed" || (!grouped && toolProgress?.isFinalDelivered())) {
         continue;
       }
       const progressContinuation =
@@ -685,7 +678,6 @@ export async function deliverFollowupDecision(params: {
           correlation.onReplyDelivered?.(payload);
         }
         await observe(payload);
-        releaseToolProgressSlot?.(false);
         continue;
       }
     }
@@ -736,7 +728,6 @@ export async function deliverFollowupDecision(params: {
         originReply = undefined;
       }
       if (!result.delivered && unsettled) {
-        releaseToolProgressSlot?.(false);
         pending = true;
         logVerbose(
           `followup queue: route-reply remains pending: ${result.error ?? "unconfirmed delivery"}`,
@@ -771,7 +762,6 @@ export async function deliverFollowupDecision(params: {
         deliveredCrossChannelOrigin ||= crossChannelOrigin;
       }
     }
-    releaseToolProgressSlot?.(false);
   }
   const terminalFailure = crossChannelFailures.some(isReplyPayloadTerminalContent);
   if (

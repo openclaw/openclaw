@@ -42,6 +42,7 @@ it.each(["message_tool_only", "automatic"] as const)(
       }
       return payload;
     });
+    const previews: string[] = [];
     await dispatch.dispatchReplyFromConfig({
       ctx: buildTestCtx({
         Provider: "matrix",
@@ -50,17 +51,74 @@ it.each(["message_tool_only", "automatic"] as const)(
       }),
       cfg: fixture.emptyConfig,
       dispatcher,
-      replyOptions: { groupedToolProgress: true, sourceReplyDeliveryMode },
+      replyOptions: {
+        groupedToolProgress: true,
+        sourceReplyDeliveryMode,
+        allowProgressCallbacksWhenSourceDeliverySuppressed: true,
+        onItemEvent: (item) => {
+          if (!item.suppressChannelProgress && item.progressText) {
+            previews.push(item.progressText);
+          }
+        },
+      },
       replyResolver: async (_ctx, options) => {
         await options?.onItemEvent?.(preamble("first", "Checking the status.", "end"));
+        await options?.onItemEvent?.({
+          ...preamble("draft", "Draft only.", "end"),
+          suppressDurableProgress: true,
+        });
         await options?.onItemEvent?.(preamble("second", "💬 An intentional icon.", "end"));
         return { text: "Done." };
       },
     });
     const prefix = sourceReplyDeliveryMode === "message_tool_only" ? "" : "💬 ";
     expect(visible).toEqual([prefix + "Checking the status.", prefix + "💬 An intentional icon."]);
+    expect(previews).toEqual(
+      sourceReplyDeliveryMode === "message_tool_only"
+        ? ["Draft only."]
+        : ["Checking the status.", "Draft only.", "💬 An intentional icon."],
+    );
   },
 );
+
+it("drains overlapping preambles before admitting the explicit final", async () => {
+  registerGroupingHarness(true);
+  fixture.sessionStoreMocks.currentEntry = { verboseLevel: "on", agentHarnessId: "codex" };
+  const dispatcher = fixture.createDispatcher();
+  const order: string[] = [];
+  dispatcher.appendBeforeDeliver?.((payload, info) => {
+    if (info.kind === "tool" && payload.text) {
+      order.push(payload.text);
+    }
+    return payload;
+  });
+  await dispatch.dispatchReplyFromConfig({
+    ctx: buildTestCtx({
+      Provider: "matrix",
+      Surface: "matrix",
+      SessionKey: "agent:main:matrix:direct:U1",
+    }),
+    cfg: fixture.emptyConfig,
+    dispatcher,
+    replyOptions: {
+      groupedToolProgress: true,
+      sourceReplyDeliveryMode: "message_tool_only",
+      acquireSourceReplySendSlot: async () => {
+        order.push("Final");
+        return () => {};
+      },
+    },
+    replyResolver: async (_ctx, options) => {
+      await options?.onItemEvent?.(preamble("first", "First.", "end"));
+      const second = options?.onItemEvent?.(preamble("second", "Second.", "end"));
+      const release = await options?.acquireSourceReplySendSlot?.();
+      release?.(true);
+      await second;
+      return { text: "Private." };
+    },
+  });
+  expect(order).toEqual(["First.", "Second.", "Final"]);
+});
 
 it.each(["message_tool_only", "automatic"] as const)(
   "keeps the channel commentary prefix when the selected runtime has no grouped progress (%s)",
