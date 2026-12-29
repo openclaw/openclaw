@@ -1,4 +1,4 @@
-import { takeBootComposer } from "../../app/boot-composer.ts";
+import { hasBootDraft, takeBootComposer } from "../../app/boot-composer.ts";
 import {
   composerInputHasFocus,
   focusComposerInput,
@@ -9,11 +9,22 @@ import type { ChatPaneRuntime } from "./chat-pane-render.ts";
 import { getChatComposerState, queueComposerSubmit } from "./components/chat-composer-state.ts";
 
 export function adoptBootComposer(
-  pane: Pick<ChatPaneRuntime, "ownsRouteComposer" | "state" | "presentationId" | "awaitDomCommit">,
+  pane: Pick<
+    ChatPaneRuntime,
+    "ownsRouteComposer" | "state" | "presentationId" | "awaitDomCommit" | "context"
+  >,
 ): void {
   const state = pane.state;
-  const boot = pane.ownsRouteComposer && state ? takeBootComposer() : null;
-  if (!state || !boot) {
+  if (!pane.ownsRouteComposer || !state) {
+    return;
+  }
+  const { context } = pane;
+  const account = hasBootDraft() ? context.bootDraftAccount : undefined;
+  if (account === "pending") {
+    return;
+  }
+  const boot = takeBootComposer();
+  if (!boot || account === "changed") {
     return;
   }
   const composer = getChatComposerState(pane.presentationId);
@@ -21,8 +32,16 @@ export function adoptBootComposer(
   const draft = saved && boot.text !== saved ? `${saved}\n${boot.text}` : boot.text;
   if (boot.text) {
     state.handleChatDraftChange(draft, saved ? (state.chatMentions ?? []) : []);
-    if (boot.submit && !saved) {
-      queueComposerSubmit(composer, draft);
+    if (boot.submit && !saved && (account === "matched" || account === "cached")) {
+      const { sessionKey } = state;
+      const revision = context.gateway.connectionRevision;
+      queueComposerSubmit(composer, {
+        draft,
+        account: () =>
+          state.sessionKey === sessionKey && context.gateway.connectionRevision === revision
+            ? context.bootDraftAccount
+            : "changed",
+      });
     }
   }
   if (!boot.focused) {

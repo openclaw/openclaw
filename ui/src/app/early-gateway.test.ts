@@ -1,7 +1,8 @@
 /* @vitest-environment jsdom */
 /* @vitest-environment-options {"url":"http://127.0.0.1:18789/new"} */
 import { gatewayCredentialScope, PROTOCOL_VERSION } from "@openclaw/gateway-client/browser";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE } from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import { takeEarlyGatewaySubscription } from "../api/gateway-boot.ts";
 import {
   getLatestWebSocket,
@@ -167,8 +168,17 @@ it.each(handoffs)("checks the protected owner at handoff: %s", (mode) => {
   const key = "openclaw.control.bootRecord.v1:" + scope;
   const record = makeBootRecord(scope, { authMethod: "device-token", recoveryScope: "account-a" });
   const device = vi.spyOn(nodes, "loadCurrentDeviceAuthToken").mockReturnValue("test-token");
-  vi.spyOn(document.documentElement, "dataset", "get").mockReturnValue({
-    openclawBootstrapConfig: '{"preferences":{"profileId":"viewer"},"basePath":""}',
+  document.documentElement.setAttribute(
+    CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE,
+    '{"preferences":{"profileId":"viewer"},"basePath":""}',
+  );
+  const draft = document.createElement("textarea");
+  draft.id = "openclaw-boot-composer";
+  draft.value = "Typed while opening";
+  document.body.append(draft);
+  onTestFinished(() => {
+    draft.remove();
+    document.documentElement.removeAttribute(CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE);
   });
   localStorage.setItem(key, JSON.stringify(record));
   if (failed) {
@@ -209,8 +219,11 @@ it.each(handoffs)("checks the protected owner at handoff: %s", (mode) => {
   expect(client?.offlineRecoveryScope).toBe(retired ? undefined : "account-a");
   expect(client?.offlineRecoveryPending).toBe(true);
   expect(hello).toBeNull();
+  expect(draft.isConnected).toBe(true);
+  expect(draft.value).toBe("Typed while opening");
   gateway.connect({ token: "another-sign-in" });
   expect(gateway.snapshot.client?.offlineRecoveryPending).toBe(false);
+  expect(draft.isConnected).toBe(false);
 });
 
 it("rejects preconnection when the document URL changes before adoption", async () => {

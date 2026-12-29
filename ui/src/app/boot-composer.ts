@@ -1,5 +1,47 @@
 import { listen } from "../lib/reactive/listener.ts";
+import type { BootRecord } from "./boot-record.ts";
 import { registerControlUiReloadGuard } from "./document-reload-guard.ts";
+import type { ApplicationGatewaySnapshot } from "./gateway.ts";
+
+export function bootDraftAccount(
+  snapshot: ApplicationGatewaySnapshot,
+  record: BootRecord | null,
+  viewer: string | undefined,
+) {
+  const profileId = viewer || record?.profileId;
+  if (!profileId && !record?.recoveryScope) {
+    return "unknown";
+  }
+  if (snapshot.phase !== "connected") {
+    return record?.recoveryScope &&
+      !record.proxy &&
+      (!viewer || viewer === record.profileId) &&
+      record.recoveryScope === snapshot.client?.offlineRecoveryScope
+      ? "cached"
+      : "pending";
+  }
+  const recoveryScope = viewer ? undefined : record?.recoveryScope;
+  const profile = snapshot.selfUser?.id;
+  const scope =
+    snapshot.hello?.auth?.recoveryScope ??
+    (snapshot.client?.recoveryScopeReady ? snapshot.client.recoveryScope : undefined);
+  if (
+    (profileId && profile && profileId !== profile) ||
+    (recoveryScope && scope && recoveryScope !== scope)
+  ) {
+    return "changed";
+  }
+  if (recoveryScope && recoveryScope === scope) {
+    return "matched";
+  }
+  if (
+    (recoveryScope && snapshot.client?.recoveryScopeReady === false) ||
+    (profileId && snapshot.selfUser === undefined && !snapshot.selfProfileFailed)
+  ) {
+    return "pending";
+  }
+  return profileId && profile === profileId ? "matched" : "unknown";
+}
 
 type BootComposerDraft = {
   text: string;
@@ -54,6 +96,10 @@ export function adoptBootComposer(applicationRoute: boolean): void {
 export function bootComposerElement(): HTMLTextAreaElement | null {
   snapshotBootComposerScroll();
   return element;
+}
+
+export function hasBootDraft(): boolean {
+  return Boolean(element?.value);
 }
 
 export function snapshotBootComposerScroll(): void {

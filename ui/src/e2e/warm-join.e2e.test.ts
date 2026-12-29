@@ -4,10 +4,14 @@ import { expect, it } from "vitest";
 import { persistColdLoadWarmState } from "../../../scripts/lib/control-ui-bench-warm-state.ts";
 import { installPaneChromeProbe } from "../../../scripts/lib/control-ui-pane-chrome-probe.ts";
 import { installWarmReloadBrowserProbe } from "../../../scripts/perf/warm-reload-browser-probe.ts";
+import { CONTROL_UI_TOKEN_SESSION_KEY_PREFIX } from "../../../src/shared/control-ui-storage.js";
 import type { ChatMessageCache } from "../pages/chat/session-message-cache.ts";
 import {
+  controlUiBundledGatewayUrl,
   controlUiBundledSettingsStorageKey,
   controlUiSessionUrl,
+  createControlUiMockBootstrapConfig,
+  installControlUiMockBootstrapDocument,
   installMockGateway,
   pauseVirtualClock,
 } from "../test-helpers/control-ui-e2e.ts";
@@ -88,7 +92,7 @@ async function readNextFrame(
   return page.evaluate(() => Reflect.get(window, "warmJoinNextFrame"));
 }
 
-async function prepareWarmPage(page: Page) {
+async function prepareWarmPage(page: Page, tokenViewer = false) {
   const fixture = createControlUiTeamScaleFixture({
     paired: true,
     baseUrl: suite.server.baseUrl,
@@ -97,7 +101,10 @@ async function prepareWarmPage(page: Page) {
     detailsSessionFacts: true,
   });
   await page.addInitScript(
-    ({ key, settings, sidebarPrefs }) => {
+    ({ key, settings, sidebarPrefs, tokenKey }) => {
+      if (tokenKey) {
+        sessionStorage.setItem(tokenKey, "test-token");
+      }
       for (const [name, value] of Object.entries(sidebarPrefs)) {
         localStorage.setItem(name, value);
       }
@@ -107,6 +114,9 @@ async function prepareWarmPage(page: Page) {
     },
     {
       key: controlUiBundledSettingsStorageKey(suite.server.baseUrl),
+      tokenKey: tokenViewer
+        ? CONTROL_UI_TOKEN_SESSION_KEY_PREFIX + controlUiBundledGatewayUrl(suite.server.baseUrl)
+        : null,
       settings: { sessionKey: fixture.selectedSessionKey, sidebarAgentsMode: "roster" },
       sidebarPrefs: fixture.paneChromeSettings,
     },
@@ -117,13 +127,23 @@ async function prepareWarmPage(page: Page) {
   });
   const gateway = await installMockGateway(
     page,
-    { ...fixture.scenario, deferredMethods: ["connect"] },
+    {
+      ...fixture.scenario,
+      ...(tokenViewer && { authMethod: "token" as const, deviceToken: null }),
+      deferredMethods: ["connect"],
+    },
     {
       requestHandlers: {
         "cron.list": (params) => fixture.listCronJobs(isRecord(params) ? params : {}),
       },
     },
   );
+  if (tokenViewer) {
+    await installControlUiMockBootstrapDocument(
+      page,
+      createControlUiMockBootstrapConfig(fixture.scenario),
+    );
+  }
   await page.goto(controlUiSessionUrl(suite.server.baseUrl, fixture.selectedSessionKey, "chat"));
   await gateway.waitForRequest("connect");
   await gateway.resolveDeferred("connect");
@@ -187,6 +207,7 @@ async function prepareWarmPage(page: Page) {
   await page.addInitScript(installVisibleSurfaceProbe);
   await page.clock.install();
   await pauseVirtualClock(page);
+  return { gateway, sessionKey: fixture.selectedSessionKey };
 }
 
 function expectComplete(surface: Surface) {
@@ -269,9 +290,16 @@ suite.define(() => {
     });
   });
 
-  it("reveals the usable critical skeleton at the deadline, then hands off its draft", async () => {
+  const scenario =
+    "reveals the usable critical skeleton at the deadline, then hands off its draft (queued: $queued, viewer: $viewer)";
+  const cases = [
+    { queued: false, viewer: false },
+    { queued: true, viewer: false },
+    { queued: true, viewer: true },
+  ];
+  it.each(cases)(scenario, async ({ queued, viewer }) => {
     await suite.withPage({ viewport, serviceWorkers: "block" }, async ({ page }) => {
-      await prepareWarmPage(page);
+      const { gateway, sessionKey } = await prepareWarmPage(page, viewer);
       const pane = await holdModuleResponse(
         page,
         controlUiE2eBuiltModuleRequest("ui/src/pages/chat/route-entry.ts"),
@@ -289,14 +317,27 @@ suite.define(() => {
             element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }),
           ),
         ).toBe(true);
-        await boot.fill("Synthetic draft typed in the deadline fallback");
+        const draft = "Synthetic draft typed in the deadline fallback";
+        await boot.fill(draft);
+        if (queued) {
+          await boot.press("Enter");
+        }
         await releaseModule(page, pane);
         await page.clock.runFor(400);
         expectComplete(await readSurface(page));
-        expect(await page.locator(".agent-chat__composer-combobox textarea").inputValue()).toBe(
-          "Synthetic draft typed in the deadline fallback",
-        );
+        const composer = page.locator(".agent-chat__composer-combobox textarea");
+        expect(await composer.inputValue()).toBe(draft);
         expect(await page.locator("#openclaw-boot-composer").count()).toBe(0);
+        expect(await gateway.getRequests("chat.send")).toEqual([]);
+        if (queued) {
+          await page.clock.resume();
+          await gateway.resolveDeferred("connect");
+          await gateway.waitForRequest("chat.send");
+          await expect.poll(() => composer.inputValue()).toBe("");
+          expect(await gateway.getRequests("chat.send")).toMatchObject([
+            { params: { sessionKey, message: draft } },
+          ]);
+        }
       } finally {
         pane.release();
       }

@@ -117,8 +117,8 @@ export function createGatewayCredentials(ownsWarmBoot: boolean, pending: Pending
     acceptRecoveryScope(gatewayUrl: string, recoveryScope?: string): void {
       retirePluginRecoveryStorage(gatewayUrl, recoveryScope);
     },
-    retire(clearCaches: boolean): void {
-      if (clearCaches) {
+    retire(clearCaches: boolean, preserveBootDraft = false): void {
+      if (clearCaches && !preserveBootDraft) {
         retireBootComposer();
       }
       const gatewayScope = scope;

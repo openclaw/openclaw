@@ -10,7 +10,7 @@ import {
   Show,
 } from "solid-js";
 import { createDeferredCore, type Deferred } from "../../../../src/shared/deferred.ts";
-import { bootComposerElement, finishBootFrame } from "../../app/boot-composer.ts";
+import { bootComposerElement, finishBootFrame, hasBootDraft } from "../../app/boot-composer.ts";
 import { chatInputOwnerForContext } from "../../app/chat-input-owner.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import {
@@ -98,10 +98,17 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
   ]);
   const [ready, setReady] = createSignal(false);
   const initialScope = gatewayPresentationScope(runtime.context.gateway);
-  const admitted = () =>
-    ready() &&
-    !projectGateway(runtime.context.gateway).read().snapshot.client?.offlineRecoveryPending &&
-    (runtime.isConnected || gatewayPresentationScope(runtime.context.gateway) === initialScope);
+  const admitted = () => {
+    const { client } = projectGateway(runtime.context.gateway).read().snapshot;
+    return (
+      ready() &&
+      !client?.offlineRecoveryPending &&
+      (!runtime.ownsRouteComposer ||
+        !hasBootDraft() ||
+        runtime.context.bootDraftAccount !== "pending") &&
+      (runtime.isConnected || gatewayPresentationScope(runtime.context.gateway) === initialScope)
+    );
+  };
   let preparedInlineCommands: InlineCommandPresentation | undefined;
   let preparationError: string | undefined;
   let disposed = false;

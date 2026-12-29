@@ -1,7 +1,12 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Page } from "playwright";
-import { expect, it } from "vitest";
+import { assert, expect, it } from "vitest";
+import { makeBootRecord } from "../app/bootstrap.test-support.ts";
 import {
+  controlUiBundledGatewayUrl,
   controlUiSessionUrl,
+  createControlUiMockBootstrapConfig,
+  installControlUiMockBootstrapDocument,
   installMockGateway,
   type MockGatewayWindow,
 } from "../test-helpers/control-ui-e2e.ts";
@@ -20,9 +25,16 @@ const phoneOptions = {
     "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
 };
 
-function bootGateway(page: Parameters<typeof installMockGateway>[0], heldMethods: string[]) {
+async function bootGateway(page: Page, heldMethods: string[], viewer?: string, user = viewer) {
+  if (viewer) {
+    await installControlUiMockBootstrapDocument(
+      page,
+      createControlUiMockBootstrapConfig({ bootstrapPreferences: { profileId: viewer } }),
+    );
+  }
   return installMockGateway(page, {
     sessionKey,
+    presenceUsers: user && !heldMethods.includes("users.self") ? [{ id: user, self: true }] : [],
     sessions: [{ key: sessionKey, kind: "direct", sessionId: "boot-composer-session" }],
     historyMessages: [{ role: "assistant", content: "Earlier reply", timestamp: 1 }],
     heldMethods,
@@ -127,7 +139,7 @@ suite.define(() => {
 
   it("accepts typing before the Gateway and route are ready, then sends Enter once", async () => {
     await suite.withPage({ viewport }, async ({ page }) => {
-      const gateway = await bootGateway(page, ["connect", "sessions.resolve"]);
+      const gateway = await bootGateway(page, ["connect", "sessions.resolve"], "reader");
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey), {
         waitUntil: "domcontentloaded",
       });
@@ -160,6 +172,146 @@ suite.define(() => {
       expect(await gateway.getRequests("chat.send")).toHaveLength(1);
     });
   });
+
+  it("retires an empty startup field when a different account connects before the chat opens", async () => {
+    await suite.withPage({ viewport }, async ({ page }) => {
+      const gateway = await bootGateway(page, ["connect", "sessions.resolve"], "reader", "other");
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      const boot = page.locator("#openclaw-boot-composer");
+      expect(await boot.inputValue()).toBe("");
+      await connect(gateway);
+      await gateway.waitForRequest("sessions.resolve");
+      expect(await boot.count()).toBe(0);
+      await gateway.resolveDeferred("sessions.resolve");
+      const editor = page.locator(".agent-chat__composer-combobox textarea");
+      await editor.fill("New account's note");
+      expect(await editor.inputValue()).toBe("New account's note");
+      expect(await gateway.getRequests("chat.send")).toEqual([]);
+    });
+  });
+
+  it.each([
+    { action: "Enter", viewer: "reader", user: "other", outcome: "discard" },
+    { action: "Enter", viewer: "reader", user: "other", outcome: "discard", delayed: true },
+    { action: "Enter", viewer: "reader", user: "reader", outcome: "send", delayed: true },
+    { action: "Queue send", viewer: "reader", user: "other", outcome: "discard" },
+    { action: "Enter", viewer: undefined, user: "reader", outcome: "review" },
+    { action: "Queue send", viewer: undefined, user: "reader", outcome: "review" },
+    { action: "Queue send", viewer: "reader", user: "reader", outcome: "send" },
+    { action: "queue with stale cache", viewer: "reader", user: "reader", outcome: "send" },
+    { action: "start during pairing", viewer: "reader", user: "reader", outcome: "send" },
+    { action: "cancel", viewer: "reader", user: "reader", outcome: "review" },
+    { action: "edit", viewer: "reader", user: "reader", outcome: "review" },
+  ])(
+    "cold pairing: $action as $viewer, connected as $user → $outcome (delayed: $delayed)",
+    async ({ action, viewer, user, outcome, delayed }) => {
+      await suite.withPage({ viewport }, async ({ page }) => {
+        const held = ["connect", "sessions.resolve"];
+        if (delayed) {
+          held.push("users.self");
+        }
+        const gateway = await bootGateway(page, held, viewer, user);
+        if (action === "queue with stale cache") {
+          await page.addInitScript(
+            (record) => {
+              localStorage.setItem(
+                "openclaw.control.bootRecord.v1:" + record.scope,
+                JSON.stringify(record),
+              );
+            },
+            makeBootRecord(controlUiBundledGatewayUrl(suite.server.baseUrl), {
+              authMethod: "trusted-proxy",
+              credential: "",
+              profileId: "previous",
+              recoveryScope: "previous-scope",
+            }),
+          );
+        }
+        const boot = page.locator("#openclaw-boot-composer");
+        const draft = "Review the itinerary";
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+        if (action !== "start during pairing") {
+          await boot.fill(draft);
+        }
+        if (action === "Enter") {
+          await boot.press("Enter");
+        }
+        const { params } = await gateway.waitForRequest("connect");
+        assert(isRecord(params) && isRecord(params.device) && typeof params.device.id === "string");
+        const pair = { requestId: "pairing", deviceId: params.device.id };
+        await gateway.rejectDeferred("connect", {
+          code: "NOT_PAIRED",
+          message: "Pairing required",
+          details: {
+            ...pair,
+            code: "PAIRING_REQUIRED",
+            waitForResolution: true,
+            pauseReconnect: false,
+          },
+        });
+        const button = (name: string) => page.getByRole("button", { name, exact: true });
+        if (action === "start during pairing") {
+          await button("Check now").waitFor();
+          expect(await button("Queue send").count()).toBe(1);
+          expect(await button("Queue send").isDisabled()).toBe(true);
+          await boot.fill(draft);
+        }
+        if (action !== "Enter") {
+          await button("Queue send").click();
+        }
+        await button("Cancel queued send").waitFor();
+        if (action === "cancel") {
+          await button("Cancel queued send").click();
+        } else if (action === "edit") {
+          await boot.fill("New itinerary");
+        }
+        expect(await gateway.getRequests("chat.send")).toEqual([]);
+        await gateway.deferNext("connect");
+        await gateway.emitGatewayEvent("device.pair.resolved", {
+          ...pair,
+          decision: "approved",
+          ts: Date.now(),
+        });
+        await gateway.waitForRequest("connect", { after: 1 });
+        await gateway.resolveDeferred("connect");
+        await gateway.waitForRequest("sessions.resolve");
+        expect(await gateway.getRequests("chat.send")).toEqual([]);
+        if (action === "queue with stale cache") {
+          expect(await boot.count()).toBe(1);
+          expect(await boot.inputValue()).toBe(draft);
+        }
+        if (outcome === "discard" && !delayed) {
+          expect(await boot.count()).toBe(0);
+        }
+        await gateway.resolveDeferred("sessions.resolve");
+        if (delayed) {
+          await gateway.waitForRequest("users.self");
+          expect(await boot.inputValue()).toBe(draft);
+          expect(await gateway.getRequests("chat.send")).toEqual([]);
+          await gateway.resolveDeferred("users.self", {
+            profile: { id: user, displayName: user, emails: [], updatedAt: 1 },
+          });
+        }
+        const composer = page.locator(".agent-chat__composer-combobox textarea");
+        await composer.waitFor();
+        const text = action === "edit" ? "New itinerary" : draft;
+        if (outcome === "send") {
+          await gateway.waitForRequest("chat.send");
+        }
+        await expect.poll(() => composer.inputValue()).toBe(outcome === "review" ? text : "");
+        expect(await gateway.getRequests("chat.send")).toMatchObject(
+          outcome === "send" ? [{ params: { sessionKey, message: draft } }] : [],
+        );
+        if (outcome === "review") {
+          await composer.press("Enter");
+          await gateway.waitForRequest("chat.send");
+          expect(await gateway.getRequests("chat.send")).toMatchObject([
+            { params: { sessionKey, message: text } },
+          ]);
+        }
+      });
+    },
+  );
 
   it.each([
     { name: "desktop", options: { viewport, isMobile: false } },

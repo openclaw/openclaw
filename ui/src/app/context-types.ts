@@ -135,6 +135,7 @@ export type ApplicationContext<TRouteId extends string = RouteId> = {
     "getState" | "subscribe" | "navigate"
   >;
   readonly gateway: ApplicationGateway;
+  readonly bootDraftAccount?: "unknown" | "pending" | "cached" | "matched" | "changed";
   readonly connectionBootstrap: ConnectionBootstrapCoordinator;
   readonly agents: AgentCapability;
   readonly offlineSessionDefaults?:

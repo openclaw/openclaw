@@ -7,6 +7,7 @@ import type {
   ModelCatalogEntry,
   SessionsListResult,
 } from "../../../api/types.ts";
+import type { ApplicationContext } from "../../../app/context.ts";
 import type { ApplicationGateway } from "../../../app/gateway.ts";
 import type { QuestionPrompt } from "../../../app/question-prompt.ts";
 import type { ChatFollowUpMode, ChatSendShortcut } from "../../../app/settings.ts";
@@ -282,7 +283,7 @@ export type ChatComposerState = {
   presentation: {
     dictationError: string | null;
     goalExpandedId: string | null;
-    queuedSubmit: string | null;
+    queuedSubmit: { draft: string; account?: () => ApplicationContext["bootDraftAccount"] } | null;
   };
   updatePresentation: StoreSetter<ChatComposerState["presentation"]>;
   questionFocusActive: boolean;

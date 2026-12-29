@@ -34,7 +34,13 @@ import { ControlUiPluginRuntime } from "../plugins/control-ui-runtime.ts";
 import { createAgentSelectionCapability } from "./agent-selection.ts";
 import { selectShellRouteState } from "./app-host-route-state.ts";
 import { AssistantDock } from "./assistant-dock.ts";
-import { finishBootFrame, retireBootComposer } from "./boot-composer.ts";
+import {
+  bootComposerElement,
+  bootDraftAccount,
+  finishBootFrame,
+  retireBootComposer,
+} from "./boot-composer.ts";
+import { sameViewerEndpoint } from "./boot-record.ts";
 import { prepareApplicationStartup } from "./bootstrap-connection.ts";
 import {
   applicationRouteLocation,
@@ -163,19 +169,28 @@ export function bootstrapApplication(
   const router = createApplicationRouter();
   const early = earlyGateway?.transport.client.offlineRecoveryPending && earlyGateway.credentials;
   const bootRecord = early ? early.pending() : initial.bootRecord;
-  if (!bootRecord && initial.pendingRead.record) {
+  const draftRecord = bootRecord ?? initial.pendingRead.record ?? null;
+  if (!bootRecord && draftRecord) {
     earlyGateway?.transport.client.retireOfflineRecoveryScope();
-    retireBootComposer();
   }
   let warmBoot = bootRecord !== null;
-  const warmBootConnectionRevision = gateway.connectionRevision;
+  const initialConnectionRevision = gateway.connectionRevision;
+  let browserBootstrapAttempted = Boolean(
+    hasPendingGateway || startup.nativeClient || startup.pendingBootstrapToken,
+  );
+  const needsBrowserSignIn = () =>
+    !browserBootstrapAttempted &&
+    gateway.connectionRevision === initialConnectionRevision &&
+    gateway.snapshot.phase === "stopped" &&
+    (gateway.snapshot.lastErrorCode === ConnectErrorDetailCodes.AUTH_TOKEN_MISSING ||
+      gateway.snapshot.lastErrorCode === ConnectErrorDetailCodes.AUTH_PASSWORD_MISSING);
   initial.prewarmChatSnapshot();
   if (startsApplicationRouter && !firstRunDefaultLanding) {
     warmApplicationRouteModule(router, applicationLocation, basePath);
   }
   const stopWarmBootConnection = ownsWarmBoot
-    ? subscribeWarmBootConnection(gateway, bootRecord, () => {
-        if (warmBoot && bootRecord?.proxy) {
+    ? subscribeWarmBootConnection(gateway, bootRecord, (reason) => {
+        if (warmBoot && bootRecord?.proxy && reason !== "cached-owner" && !needsBrowserSignIn()) {
           retireBootComposer();
         }
         warmBoot = false;
@@ -226,6 +241,10 @@ export function bootstrapApplication(
     getAuth: getGatewayAuth,
   });
   const documentPreferences = isDocumentGateway() ? config.preferences : undefined;
+  const viewer = sameViewerEndpoint(gateway.connection.gatewayUrl, documentGatewayScope)
+    ? config.current.preferences?.profileId
+    : undefined;
+  const draftAccount = () => bootDraftAccount(gateway.snapshot, draftRecord, viewer);
   if (documentPreferences) {
     const scope = gateway.connection.gatewayUrl;
     const { profileId, entries } = documentPreferences;
@@ -245,6 +264,9 @@ export function bootstrapApplication(
   }
   let firstPreferencesConnection = true;
   const stopBootstrapPreferences = gateway.subscribe((snapshot) => {
+    if (bootComposerElement() && draftAccount() === "changed") {
+      retireBootComposer();
+    }
     if (snapshot.phase !== "connected" || !snapshot.client || !firstPreferencesConnection) {
       return;
     }
@@ -418,21 +440,12 @@ export function bootstrapApplication(
       : null;
   let lastPostConnectClient: GatewayBrowserClient | null = null;
   let lastRecoveryClient: GatewayBrowserClient | null = null;
-  let browserBootstrapAttempted = Boolean(
-    hasPendingGateway || startup.nativeClient || startup.pendingBootstrapToken,
-  );
-  const initialConnectionRevision = gateway.connectionRevision;
   let firstConfigConnection = true;
   const stopPostConnect = gateway.subscribe((snapshot) => {
     if (snapshot.phase === "connected") {
       browserBootstrapAttempted = true;
     }
-    if (
-      !browserBootstrapAttempted &&
-      snapshot.phase === "stopped" &&
-      (snapshot.lastErrorCode === ConnectErrorDetailCodes.AUTH_TOKEN_MISSING ||
-        snapshot.lastErrorCode === ConnectErrorDetailCodes.AUTH_PASSWORD_MISSING)
-    ) {
+    if (needsBrowserSignIn()) {
       browserBootstrapAttempted = true;
       startupLifecycle.trackDisposer(
         import("./browser-bootstrap.runtime.ts").then(({ startBrowserBootstrapRecovery }) =>
@@ -546,8 +559,11 @@ export function bootstrapApplication(
     gateway,
     connectionBootstrap,
     agents,
+    get bootDraftAccount() {
+      return draftAccount();
+    },
     get offlineSessionDefaults() {
-      return warmBoot && gateway.connectionRevision === warmBootConnectionRevision
+      return warmBoot && gateway.connectionRevision === initialConnectionRevision
         ? (bootRecordPersistence?.readSessionDefaults() ?? null)
         : null;
     },
@@ -599,7 +615,7 @@ export function bootstrapApplication(
       return isDocumentGateway() ? config.current.readOnlyConfig : undefined;
     },
     get warmBoot() {
-      return warmBoot && gateway.connectionRevision === warmBootConnectionRevision;
+      return warmBoot && gateway.connectionRevision === initialConnectionRevision;
     },
     focusLocation,
     get pendingGatewayConnection() {

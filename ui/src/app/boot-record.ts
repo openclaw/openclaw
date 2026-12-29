@@ -162,6 +162,10 @@ function parseBootRecord(raw: string | null, scope: string | undefined): BootRec
 
 const viewerEndpoint = (url: string) => gatewayOriginScope(url).replace(/^http/u, "ws");
 
+export function sameViewerEndpoint(gateway: string, documentGateway: string): boolean {
+  return viewerEndpoint(gateway) === viewerEndpoint(documentGateway);
+}
+
 function saveBootRecord(kv: Storage, key: string, rec: BootRecord, json?: string): void | false {
   const device = rec.authMethod === "device-token";
   const old = device && json ? parseBootRecord(kv.getItem(key), rec.scope) : null;
@@ -173,8 +177,7 @@ function saveBootRecord(kv: Storage, key: string, rec: BootRecord, json?: string
   const page: ControlUiBootstrapConfig | undefined =
     device && raw && globalThis.location ? JSON.parse(raw) : undefined;
   const external =
-    page?.preferences?.profileId &&
-    viewerEndpoint(rec.scope) === viewerEndpoint(location.origin + page.basePath);
+    page?.preferences?.profileId && sameViewerEndpoint(rec.scope, location.origin + page.basePath);
   if (!external && !(needsConfirmation(old) && matches(old))) {
     return json ? kv.setItem(key, json) : undefined;
   }

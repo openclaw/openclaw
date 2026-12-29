@@ -26,7 +26,7 @@ function canConfirmBootOwner(snapshot: ApplicationGateway["snapshot"]) {
 export function subscribeWarmBootConnection(
   gateway: ApplicationGateway,
   record: BootRecord | null,
-  onRejected: () => void,
+  onRejected: (reason?: "cached-owner") => void,
 ): () => void {
   let connectionRevision = gateway.connectionRevision;
   let pendingBoot = record;
@@ -131,7 +131,7 @@ export function subscribeWarmBootConnection(
     pendingBoot = null;
     if (scopeMismatch || (legacy && legacy.profileId !== profile)) {
       admittedOwner = undefined;
-      onRejected();
+      onRejected("cached-owner");
       const scope = gatewayCredentialScope(gateway.connection.gatewayUrl);
       if (scopeMismatch && !captured?.recoveryScope) {
         void evictWarmBootSnapshots(scope, previousScope);

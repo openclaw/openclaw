@@ -117,9 +117,12 @@ export function commitComposerDraft(
   props.onDraftChange(value, selected);
 }
 
-export function queueComposerSubmit(state: ChatComposerState, draft: string | null): void {
+export function queueComposerSubmit(
+  state: ChatComposerState,
+  queued: ChatComposerState["presentation"]["queuedSubmit"],
+): void {
   state.updatePresentation((presentation) => {
-    presentation.queuedSubmit = draft;
+    presentation.queuedSubmit = queued;
   });
 }
 

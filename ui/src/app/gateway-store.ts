@@ -335,7 +335,11 @@ export function createApplicationGateway(
     }
     setUnavailableDeadline("suspensionPhase");
     stopped = false;
-    const { sessionKey: requestedSessionKey, ...connectionOverrides } = overrides;
+    const {
+      sessionKey: requestedSessionKey,
+      automaticBrowserSignIn,
+      ...connectionOverrides
+    } = overrides;
     const logicalGatewayChanged =
       gatewayCredentialScope(nextGatewayUrl) !== gatewayCredentialScope(connection.gatewayUrl);
     const scopedCredentials = resolveGatewayCredentialsForUrlEdit(
@@ -366,7 +370,7 @@ export function createApplicationGateway(
     const retiredEventLog = credentialsChanged ? eventLog.resetConnection() : null;
     if (credentialsChanged) {
       connectionRevision += 1;
-      credentials.retire(true);
+      credentials.retire(true, automaticBrowserSignIn);
       deferredIntents.discard();
       if (stopped) {
         return;

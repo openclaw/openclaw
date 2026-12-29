@@ -3,6 +3,7 @@ import { expect, it } from "vitest";
 import { ConnectErrorDetailCodes } from "../../../packages/gateway-protocol/src/connect-error-details.js";
 import { createDeferred } from "../../../test/helpers/promise.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.js";
+import { makeBootRecord } from "../app/bootstrap.test-support.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
@@ -10,7 +11,9 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 const suite = createControlUiE2eSuite({ name: "Control UI browser bootstrap" });
 
 suite.define(() => {
-  it("recovers a bare HTTPS deep link and reuses the paired browser credential on reload", async () => {
+  const scenario =
+    "preserves early input through automatic HTTPS sign-in and reuses pairing on reload (saved account: %s)";
+  it.each([false, true])(scenario, async (saved) => {
     const handoff = createDeferred();
     const pendingRoutes = new Set<Promise<void>>();
     const trackRoute = (handle: (route: Route) => Promise<void>) => async (route: Route) => {
@@ -35,6 +38,21 @@ suite.define(() => {
         const deepLink = `${controlUiSessionUrl(`${origin}/`, sessionKey)}?keep=yes#section`;
         const bootstrapToken = "synthetic-owner-bootstrap";
         const deviceToken = "synthetic-paired-browser";
+        if (saved) {
+          await page.addInitScript(
+            (record) => {
+              const key = "openclaw.control.bootRecord.v1:" + record.scope;
+              if (!localStorage.getItem(key)) {
+                localStorage.setItem(key, JSON.stringify(record));
+              }
+            },
+            makeBootRecord(origin.replace("https:", "wss:"), {
+              authMethod: "trusted-proxy",
+              credential: "",
+              recoveryScope: "e2e-recovery-scope",
+            }),
+          );
+        }
         let helperCalls = 0;
         const connectedText = "Your browser is connected. This is synthetic proof data.";
         const expectConnected = async () => {
@@ -58,6 +76,7 @@ suite.define(() => {
         const gateway = await installMockGateway(page, {
           sessionKey,
           deviceToken,
+          presenceUsers: [{ id: "profile-a", self: true }],
           heldMethods: ["connect"],
           historyMessages: [
             {
@@ -84,12 +103,19 @@ suite.define(() => {
 
         await page.goto(deepLink);
         const initialConnect = await gateway.waitForRequest("connect");
+        const draft = "Review when signed in";
+        const boot = page.locator("#openclaw-boot-composer");
+        await boot.fill(draft);
+        await boot.press("Enter");
         expect(initialConnect.params).not.toHaveProperty("auth.bootstrapToken");
         expect(initialConnect.params).not.toHaveProperty("auth.deviceToken");
         await gateway.rejectDeferred("connect", {
           code: "INVALID_REQUEST",
           message: "The Gateway needs a matching token or password.",
-          details: { code: ConnectErrorDetailCodes.AUTH_TOKEN_MISSING },
+          details: {
+            code: ConnectErrorDetailCodes.AUTH_TOKEN_MISSING,
+            authReason: "token_missing",
+          },
         });
         await page.getByText("This Gateway expects its token", { exact: true }).waitFor();
         await expect.poll(() => helperCalls).toBe(1);
@@ -101,8 +127,18 @@ suite.define(() => {
           auth: { bootstrapToken },
           device: { id: expect.any(String), signature: expect.any(String) },
         });
+        expect(await gateway.getRequests("chat.send")).toEqual([]);
         await gateway.resolveDeferred("connect");
         await expectConnected();
+        const composer = page.locator(".agent-chat__composer-combobox textarea");
+        if (saved) {
+          await gateway.waitForRequest("chat.send");
+        }
+        await expect.poll(() => composer.inputValue()).toBe(saved ? "" : draft);
+        expect(await gateway.getRequests("chat.send")).toMatchObject(
+          saved ? [{ params: { sessionKey, message: draft } }] : [],
+        );
+        await composer.fill("");
 
         await page.reload();
         const reloadConnect = await gateway.waitForRequest("connect");

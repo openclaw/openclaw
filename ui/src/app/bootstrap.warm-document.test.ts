@@ -124,6 +124,27 @@ it.each([{ token: "another-sign-in" }, { gatewayUrl: "wss://other.example.test" 
   },
 );
 
+it("keeps new text for review without admitting a legacy cache when the profile is unavailable", () => {
+  persistSessionToken(loadSettings().gatewayUrl, "");
+  vi.spyOn(nodes, "loadCurrentDeviceAuthToken").mockReturnValue("test-token");
+  const record = {
+    ...mainRecord(),
+    authMethod: "device-token",
+    recoveryScope: undefined,
+    proxy: true,
+  };
+  localStorage.setItem(key, JSON.stringify(record));
+  const { runtime, opts } = open("/chat/main");
+  const draft = queueDraft();
+  admit(opts, "main-device");
+  expect(runtime.context.gateway.snapshot.selfUser).toBeNull();
+  expect(runtime.warmBoot).toBe(false);
+  expect(runtime.context.sessions.state.groupSettings).toEqual([]);
+  expect(runtime.context.bootDraftAccount).toBe("unknown");
+  expect(boot.bootComposerElement()).toBe(draft);
+  expect(draft?.value).toBe("Send later");
+});
+
 it.each(["main-device", "other-device"])("settles a pairing draft for %s", (scope) => {
   const { opts } = open("/chat/main");
   const draft = queueDraft();

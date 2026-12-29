@@ -339,7 +339,7 @@ function StatusBody(
         )}
       </Show>
       <Steps feedback={props.feedback} />
-      {draft?.value && (props.feedback.refreshAction || pairing()) && (
+      {draft && (pairing() || (draft.value && props.feedback.refreshAction)) && (
         <div data-copy={props.feedback.refreshAction && ""}>
           <label class="field" onInput={() => toggle(false)} onKeyDown={() => setSubmit(status())}>
             {pairing()

@@ -127,8 +127,14 @@ Personal sidebar pins work offline.
 
 ## Chat messages while offline
 
-During the first connection, your draft stays in the composer. After that, text and
-attachment messages queue in the tab and send automatically after reconnect.
+On a direct chat link, you can type while signing in or waiting for pairing.
+**Enter** or **Queue send** sends once after the same account opens the chat.
+If Chat can't confirm the draft's owner, review the text and send it yourself.
+Switching accounts discards the draft. Editing it or choosing **Cancel queued send**
+keeps the text without sending it.
+
+After the first connection, text and attachment messages queue in the tab and
+send automatically after reconnect.
 
 | State                     | Meaning                                                                                    |
 | ------------------------- | ------------------------------------------------------------------------------------------ |
