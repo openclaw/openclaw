@@ -1004,10 +1004,10 @@ does not restore directories.
 
 Once the installation-row deletion commits, ordinary collection neither restores
 nor drains the operator stage. Keep the plan and seal. The same sealed plan can
-resume only while the exact stage remains and the original key has not been
-republished or recreated. A replacement path, hold, changed identity or ambiguous
-state retains both paths for reconciliation. A failed fresh removal census also
-retains the committed stage and plan. The command refuses a hot ledger journal
+resume only while the exact stage remains and no replacement path, registration,
+hold or transition currently exists for the original key. A changed identity or
+ambiguous state retains both paths for reconciliation. A failed fresh removal
+census also retains the committed stage and plan. The command refuses a hot ledger journal
 so normal owner recovery can resolve it first. Device-number adoption still
 requires its complete namespace preimage. An unresolved operator stage blocks
 that recovery and needs separate reviewed reconciliation.
@@ -1019,7 +1019,9 @@ observed process must have complete owned file records, including cwd and mapped
 files. Diagnostics, missing or unresolved records, denied access, unknown record
 types, timeouts, census limits and process churn refuse the operation. Disappearance
 alone is not treated as verified exit. The checks run before detach and again
-before removal.
+before removal. Each capture has a 15-second deadline and a 16 MiB stdout limit.
+Any stderr diagnostic refuses immediately. Refusals report a fixed census phase
+and category without subprocess output or process identifiers.
 
 This is a bounded private-user snapshot, not a host-wide or atomic process fence.
 It does not establish the absence of references held by other UIDs or privileged

@@ -8,6 +8,7 @@ import json
 import math
 import os
 import re
+import selectors
 import shutil
 import stat
 import subprocess
@@ -91,6 +92,73 @@ def linux_scan(targets):
     return processes, references
 
 
+CENSUS_CHILD_SECONDS = 15
+CENSUS_OUTPUT_BYTES = 16 * 1024 * 1024
+
+
+class CensusFailure(ValueError):
+    def __init__(self, phase, category):
+        self.phase = phase
+        self.category = category
+        super().__init__(f"{phase}/{category}")
+
+
+def capture_census(args, env, lifetime_fds, phase):
+    deadline = time.monotonic() + CENSUS_CHILD_SECONDS
+    reading_deadline = deadline - min(1, CENSUS_CHILD_SECONDS / 4)
+    child = None
+    output = bytearray()
+    try:
+        child = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 env=env, pass_fds=lifetime_fds)
+        with selectors.DefaultSelector() as selected:
+            for stream in (child.stdout, child.stderr):
+                os.set_blocking(stream.fileno(), False)
+                selected.register(stream, selectors.EVENT_READ)
+            while selected.get_map():
+                remaining = reading_deadline - time.monotonic()
+                if remaining <= 0:
+                    raise CensusFailure(phase, "capture-timeout")
+                for key, _ in selected.select(remaining):
+                    diagnostic = key.fileobj is child.stderr
+                    room = CENSUS_OUTPUT_BYTES - len(output)
+                    try:
+                        data = os.read(key.fd, 1 if diagnostic else min(65536, room + 1))
+                    except BlockingIOError:
+                        continue
+                    if not data:
+                        selected.unregister(key.fileobj)
+                        continue
+                    if diagnostic:
+                        raise CensusFailure(phase, "capture-diagnostic")
+                    if len(data) > room:
+                        raise CensusFailure(phase, "capture-budget")
+                    output.extend(data)
+        child.wait(timeout=max(0, reading_deadline - time.monotonic()))
+        if child.returncode != 0:
+            raise CensusFailure(phase, "capture-exit")
+        return output.decode("utf8"), child.pid
+    except UnicodeError:
+        raise CensusFailure(phase, "capture-encoding") from None
+    except subprocess.TimeoutExpired:
+        raise CensusFailure(phase, "capture-timeout") from None
+    except OSError:
+        raise CensusFailure(phase, "capture-unavailable") from None
+    finally:
+        if child is not None:
+            for stream in (child.stdout, child.stderr):
+                stream.close()
+            if child.poll() is None:
+                try:
+                    child.kill()
+                except OSError:
+                    pass
+            try:
+                child.wait(timeout=max(0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                raise CensusFailure(phase, "capture-reap-timeout") from None
+
+
 class DarwinBsdInfo(ctypes.Structure):
     _fields_ = [(name, ctypes.c_uint32) for name in
                 ("flags", "status", "xstatus", "pid", "ppid", "uid")] + [
@@ -99,20 +167,32 @@ class DarwinBsdInfo(ctypes.Structure):
     ]
 
 
-def darwin_incarnation(pid):
+def darwin_incarnation(pid, phase="before"):
     if ctypes.sizeof(DarwinBsdInfo) != 136:
-        raise ValueError("unsupported-process-identity-ABI")
-    lib = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
-    query = lib.proc_pidinfo
-    query.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
-    query.restype = ctypes.c_int
-    info = DarwinBsdInfo()
-    ctypes.set_errno(0)
-    size = query(pid, 3, 0, ctypes.byref(info), ctypes.sizeof(info))
-    if (size != 136 or ctypes.get_errno() != 0 or info.pid != pid
-            or info.uid != os.getuid() or info.status not in (1, 2, 3, 4)
-            or not 0 < info.start_sec <= 253402300799 or info.start_usec >= 1000000):
-        raise ValueError("unobservable-process-incarnation")
+        raise CensusFailure(phase, "identity-abi")
+    try:
+        lib = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+        query = lib.proc_pidinfo
+        query.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
+        query.restype = ctypes.c_int
+        info = DarwinBsdInfo()
+        ctypes.set_errno(0)
+        size = query(pid, 3, 0, ctypes.byref(info), ctypes.sizeof(info))
+        error = ctypes.get_errno()
+    except (OSError, AttributeError):
+        raise CensusFailure(phase, "identity-unavailable") from None
+    if error in (errno.EPERM, errno.EACCES):
+        raise CensusFailure(phase, "identity-denied")
+    if size != 136:
+        raise CensusFailure(phase, "identity-short-read")
+    if error:
+        raise CensusFailure(phase, "identity-unavailable")
+    if info.pid != pid or info.uid != os.getuid():
+        raise CensusFailure(phase, "identity-mismatch")
+    if info.status not in (1, 2, 3, 4):
+        raise CensusFailure(phase, "identity-nonlive")
+    if not 0 < info.start_sec <= 253402300799 or info.start_usec >= 1000000:
+        raise CensusFailure(phase, "identity-invalid-birth")
     return (info.start_sec, info.start_usec)
 
 
@@ -121,7 +201,9 @@ def darwin_scan(targets, strict=False):
     lifetime_fds = ((7,) if env.get("OPENCLAW_PR_LIFETIME_FILE") else ()) + tuple(
         item["fd"] for item in json.loads(env.get("OPENCLAW_PR_LIFETIME_ANCESTORS", "[]")))
 
-    def run(args):
+    def run(args, phase):
+        if strict:
+            return capture_census(args, env, lifetime_fds, phase)
         with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               env=env, pass_fds=lifetime_fds) as child:
             try:
@@ -130,53 +212,60 @@ def darwin_scan(targets, strict=False):
                 child.kill()
                 child.communicate()
                 raise
-            if child.returncode != 0 or (strict and (stderr or len(stdout) > 16 * 1024 * 1024)):
+            if child.returncode != 0:
                 raise ValueError("incomplete-process-census")
             return stdout.decode("utf8"), child.pid
 
-    def processes():
-        output, census_pid = run(["ps", "-axo", "pid=,uid=,lstart="])
+    def processes(phase):
+        output, census_pid = run(["ps", "-axo", "pid=,uid=,lstart="], phase)
         result = {}
         identities = {}
         for line in output.splitlines():
-            pid, uid, started = line.split(None, 2)
-            if not pid.isascii() or not pid.isdecimal() or not 0 < int(pid) <= 0x7FFFFFFF or not re.fullmatch(r"-?[0-9]+", uid):
-                raise ValueError("malformed-process-census")
-            if int(uid) != os.getuid() or (strict and int(pid) == census_pid):
-                continue
-            birth = datetime.datetime.strptime(started.strip(), "%a %b %d %H:%M:%S %Y")
-            if strict and int(pid) in result:
-                raise ValueError("duplicate-process-census")
+            try:
+                pid, uid, started = line.split(None, 2)
+                if not pid.isascii() or not pid.isdecimal() or not 0 < int(pid) <= 0x7FFFFFFF or not re.fullmatch(r"-?[0-9]+", uid):
+                    raise ValueError("malformed-process-census")
+                if int(uid) != os.getuid() or (strict and int(pid) == census_pid):
+                    continue
+                birth = datetime.datetime.strptime(started.strip(), "%a %b %d %H:%M:%S %Y")
+                if strict and int(pid) in result:
+                    raise ValueError("duplicate-process-census")
+            except ValueError:
+                raise CensusFailure(phase, "malformed") from None
             started_ms = birth.replace(tzinfo=datetime.timezone.utc).timestamp() * 1000
             if strict:
-                incarnation = darwin_incarnation(int(pid))
+                incarnation = darwin_incarnation(int(pid), phase)
                 if incarnation[0] * 1000 != started_ms:
-                    raise ValueError("changed-process-incarnation")
+                    raise CensusFailure(phase, "incarnation-changed")
                 identities[int(pid)] = incarnation
             result[int(pid)] = started_ms
-        if os.getpid() not in result or (strict and len(result) > 32768):
-            raise ValueError("incomplete-process-census")
+        if strict and len(result) > 32768:
+            raise CensusFailure(phase, "budget")
+        if os.getpid() not in result:
+            raise CensusFailure(phase, "incomplete")
         return result, identities
 
-    before = processes()
+    before = processes("before")
     if not strict:
-        output, _ = run(["lsof", "-nP", "-Fpn"])
+        output, _ = run(["lsof", "-nP", "-Fpn"], "files")
         if not output:
             raise ValueError("incomplete-file-census")
         return before[0], {target for line in output.splitlines() if line.startswith("n")
                         for target in targets if reference(line[1:], target)}
-    output, census_pid = run(["lsof", "-nP", "+w", "-u", str(os.getuid()), "-F0pufnt"])
+    output, census_pid = run(["lsof", "-nP", "+w", "-u", str(os.getuid()), "-F0pufnt"], "files")
     observed, references = darwin_files(output, targets)
     observed.discard(census_pid)
-    after = processes()
-    if before != after or observed != set(before[0]):
-        raise ValueError("changed-or-incomplete-process-census")
+    after = processes("after")
+    if before != after:
+        raise CensusFailure("after", "incarnation-changed")
+    if observed != set(before[0]):
+        raise CensusFailure("files", "incomplete")
     return before[0], references
 
 
 def darwin_files(output, targets):
     if not output or not output.endswith("\0\n"):
-        raise ValueError("malformed-file-census")
+        raise CensusFailure("files", "malformed")
     processes = set()
     references = set()
     pid = None
@@ -185,31 +274,36 @@ def darwin_files(output, targets):
     cwd = False
     mapped = False
     filesystem = {"REG", "DIR", "CHR", "BLK", "FIFO", "LINK"}
-    other = {"IPv4", "IPv6", "unix", "PIPE", "KQUEUE", "PSXSEM", "PSXSHM", "systm", "NDRV", "VSOCK"}
+    other = {"IPv4", "IPv6", "unix", "PIPE", "KQUEUE"}
 
     def finish_file():
         nonlocal cwd, mapped
         if not file:
             return
         if set(file) != {"f", "t", "n"} or uid != os.getuid():
-            raise ValueError("incomplete-file-record")
+            raise CensusFailure("files", "incomplete")
         fd, kind, name = file["f"], file["t"], file["n"]
         if not (fd.isascii() and fd.isdecimal()) and fd not in {"cwd", "rtd", "txt", "mem"}:
-            raise ValueError("unobservable-file-record")
+            raise CensusFailure("files", "unobservable")
         if kind not in filesystem | other or not name:
-            raise ValueError("unobservable-file-record")
-        if kind in filesystem or fd in {"cwd", "rtd", "txt", "mem"}:
-            if (not name.startswith("/") or kind not in filesystem
+            raise CensusFailure("files", "unobservable")
+        if kind in filesystem or (kind == "unix" and name.startswith("/")) or fd in {"cwd", "rtd", "txt", "mem"}:
+            if (not name.startswith("/") or " -- " in name or kind not in filesystem | {"unix"}
                     or re.search(r"\((?:[^)]*?(?:denied|error|unknown|unavailable|cannot|can't|stat:|readlink:|revoked))", name, re.I)):
-                raise ValueError("unresolved-file-record")
+                raise CensusFailure("files", "unresolved")
             references.update(target for target in targets if reference(name, target))
+        elif ((kind in {"unix", "PIPE"} and not re.fullmatch(r"->0x[0-9a-fA-F]+", name))
+              or (kind == "KQUEUE" and not re.fullmatch(r"count=[0-9]+, state=(?:0x[0-9a-fA-F]+|[0-9]+)", name))
+              or (kind in {"IPv4", "IPv6"} and not re.fullmatch(
+                  r"(?:[0-9.]+|\[[0-9a-fA-F:.%]+\]|\*):[0-9*]+(?:->(?:[0-9.]+|\[[0-9a-fA-F:.%]+\]|\*):[0-9*]+)?", name))):
+            raise CensusFailure("files", "unresolved")
         cwd |= fd == "cwd" and kind == "DIR"
         mapped |= fd in {"txt", "mem"} and kind == "REG"
 
     def finish_process():
         finish_file()
         if pid is not None and (uid != os.getuid() or not cwd or not mapped):
-            raise ValueError("incomplete-process-files")
+            raise CensusFailure("files", "incomplete")
 
     for raw in output.split("\0"):
         field = raw.removeprefix("\n")
@@ -219,25 +313,25 @@ def darwin_files(output, targets):
         if tag == "p":
             finish_process()
             if not value.isascii() or not value.isdecimal() or not 0 < int(value) <= 0x7FFFFFFF or int(value) in processes:
-                raise ValueError("malformed-file-process")
+                raise CensusFailure("files", "malformed")
             pid = int(value)
             processes.add(pid)
             if len(processes) > 32768:
-                raise ValueError("file-census-budget")
+                raise CensusFailure("files", "budget")
             uid, file, cwd, mapped = None, {}, False, False
         elif tag == "u":
             if pid is None or uid is not None or file or not value.isascii() or not value.isdecimal():
-                raise ValueError("malformed-file-owner")
+                raise CensusFailure("files", "malformed")
             uid = int(value)
         elif tag == "f":
             finish_file()
             file = {"f": value}
         elif tag in {"t", "n"}:
             if not file or tag in file:
-                raise ValueError("malformed-file-record")
+                raise CensusFailure("files", "malformed")
             file[tag] = value
         else:
-            raise ValueError("unexpected-file-field")
+            raise CensusFailure("files", "malformed")
     finish_process()
     return processes, references
 
@@ -425,11 +519,14 @@ def batch(request):
     candidates = request["candidates"]
     targets = {target for item in candidates if item.get("lease") is None or item.get("pending") is not None for target in item["targets"]}
     scan = None
+    failure = None
     if targets:
         try:
             scan = process_scan(targets, strict=any(item.get("settledInstallation") for item in candidates))
+        except CensusFailure as error:
+            failure = {"phase": error.phase, "category": error.category}
         except (OSError, ValueError, StopIteration, IndexError, subprocess.SubprocessError):
-            pass
+            failure = {"phase": "census", "category": "unavailable"}
     results = []
     removed = 0
     for item in candidates:
@@ -437,6 +534,8 @@ def batch(request):
             results.append({"id": item["id"], "state": "blocked", "reason": "batch-budget"})
             continue
         result = retire(item, scan, time.time())
+        if item.get("settledInstallation") and result.get("reason") == "process-census-unavailable":
+            result["census"] = failure or {"phase": "census", "category": "unavailable"}
         removed += result["state"] == "retired"
         results.append(result)
     return {"results": results}

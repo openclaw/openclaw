@@ -1,5 +1,7 @@
 """PR cache kernel-lease and retirement safety contracts (stdlib only)."""
 
+import ctypes
+import errno
 import importlib.util
 import io
 import os
@@ -35,52 +37,111 @@ class DarwinCensusTests(unittest.TestCase):
         for output in ("", valid.rstrip("\0\n"), valid.replace("fcwd\0tDIR\0n/fixture\0\n", ""),
                        valid.replace("ftxt", "fNOFD"), valid.replace("tREG", "tunknown"),
                        valid.replace("n/fixture/file", "n/fixture/file (stat: Permission denied)"),
-                       valid.replace("n/fixture/file", "nunknown"), valid.replace("tREG\0", ""),
+                       valid.replace("n/fixture/file", "nunknown"),
+                       valid.replace("n/fixture/file", "n/volume -- tail"), valid.replace("tREG\0", ""),
                        valid.replace(f"u{os.getuid()}", f"u{os.getuid() + 1}"),
                        valid + valid, valid.replace("tREG\0", "tREG\0tREG\0")):
             with self.subTest(output=output), self.assertRaises(ValueError):
                 OWNER.darwin_files(output, {"/fixture"})
 
-    def scan(self, *, stderr=b"", files=None, after=None, births=None, timeout=False, foreign=False):
-        started = "Fri Jan 15 08:00:00 2027"
-        line = f"{os.getpid()} {os.getuid()} {started}\n".encode()
-        if foreign:
-            line += f"1 -2 {started}\n".encode()
-        replies = [(line, b""), ((self.record() if files is None else files).encode(), stderr),
-                   (line if after is None else after, b"")]
-        children = []
-        def launch(*args, **kwargs):
-            child = mock.MagicMock()
-            child.__enter__.return_value = child
-            child.pid = 2147483647
-            child.returncode = 0
-            child.communicate.return_value = replies[len(children)]
-            if timeout and len(children) == 1:
-                child.communicate.side_effect = [subprocess.TimeoutExpired("lsof", 15), (b"", b"")]
-            children.append(child)
-            return child
-        with mock.patch.object(OWNER.subprocess, "Popen", side_effect=launch), \
-                mock.patch.object(OWNER, "darwin_incarnation", side_effect=births or [(1800000000, 10)] * 2):
-            try:
-                return OWNER.darwin_scan({"/fixture"}, strict=True)
-            finally:
-                if timeout:
-                    children[1].kill.assert_called_once()
-                    self.assertEqual(children[1].communicate.call_count, 2)
+    def test_nonfile_descriptors_require_known_complete_shapes(self):
+        for kind, name in (("unix", "->0x123"), ("unix", "/fixture/socket"),
+                           ("PIPE", "->0x123"), ("KQUEUE", "count=0, state=0"),
+                           ("IPv4", "127.0.0.1:1234"), ("IPv6", "[::1]:1234")):
+            with self.subTest(kind=kind):
+                output = self.record() + f"f7\0t{kind}\0n{name}\0\n"
+                self.assertEqual(OWNER.darwin_files(output, {"/fixture"})[1], {"/fixture"})
+                for unknown in ("unknown", "can't get socket info", "/volume -- tail"):
+                    with self.assertRaises(OWNER.CensusFailure):
+                        OWNER.darwin_files(self.record() + f"f7\0t{kind}\0n{unknown}\0\n", set())
+        with self.assertRaises(OWNER.CensusFailure):
+            OWNER.darwin_files(self.record() + "f7\0tPSXSHM\0nunknown\0\n", set())
 
-    def test_complete_selected_census_and_ambiguous_observations(self):
+    def scan(self, *, files=None, after=None, births=None, foreign=False):
+        started = "Fri Jan 15 08:00:00 2027"
+        line = f"{os.getpid()} {os.getuid()} {started}\n"
+        if foreign:
+            line += f"1 -2 {started}\n"
+        replies = [(line, 2147483647), (self.record() if files is None else files, 2147483647),
+                   (line if after is None else after, 2147483647)]
+        with mock.patch.object(OWNER, "capture_census", side_effect=replies), \
+                mock.patch.object(OWNER, "darwin_incarnation", side_effect=births or [(1800000000, 10)] * 2):
+            return OWNER.darwin_scan({"/fixture"}, strict=True)
+
+    def test_complete_selected_census_and_fixed_failure_categories(self):
         self.assertEqual(self.scan()[1], {"/fixture"})
         self.assertEqual(self.scan(foreign=True)[1], {"/fixture"})
-        for kwargs in ({"stderr": b"lsof: warning"}, {"files": "p1\0\n"},
-                       {"after": b""}, {"after": b"malformed\n"},
-                       {"births": [(1800000000, 10), (1800000000, 11)]},
-                       {"births": [ValueError("unobservable-process-incarnation")]}, {"timeout": True}):
-            with self.subTest(kwargs=kwargs), self.assertRaises((ValueError, subprocess.TimeoutExpired)):
+        for kwargs, expected in (({"files": "p1\0\n"}, "files/incomplete"),
+                                 ({"after": ""}, "after/incomplete"),
+                                 ({"after": "malformed\n"}, "after/malformed"),
+                                 ({"births": [(1800000000, 10), (1800000000, 11)]}, "after/incarnation-changed"),
+                                 ({"births": [OWNER.CensusFailure("before", "identity-denied")]}, "before/identity-denied")):
+            with self.subTest(expected=expected), self.assertRaisesRegex(OWNER.CensusFailure, expected):
                 self.scan(**kwargs)
 
-    def test_selected_census_refuses_output_budget_exhaustion(self):
-        with self.assertRaises(ValueError):
-            self.scan(files="x" * (16 * 1024 * 1024 + 1))
+    def test_native_identity_failures_have_fixed_phase_and_category(self):
+        for changes, size, error, expected in (({}, 0, errno.EPERM, "identity-denied"),
+                ({}, 0, 0, "identity-short-read"), ({"pid": 0}, 136, 0, "identity-mismatch"),
+                ({"uid": os.getuid() + 1}, 136, 0, "identity-mismatch"),
+                ({"status": 0}, 136, 0, "identity-nonlive"),
+                ({"start_usec": 1000000}, 136, 0, "identity-invalid-birth")):
+            def query(pid, flavor, arg, pointer, length):
+                info = ctypes.cast(pointer, ctypes.POINTER(OWNER.DarwinBsdInfo)).contents
+                for key, value in {"pid": pid, "uid": os.getuid(), "status": 2,
+                                   "start_sec": 1800000000, "start_usec": 10, **changes}.items():
+                    setattr(info, key, value)
+                ctypes.set_errno(error)
+                return size
+            lib = mock.Mock()
+            lib.proc_pidinfo = mock.Mock(side_effect=query)
+            with self.subTest(expected=expected), mock.patch.object(OWNER.ctypes, "CDLL", return_value=lib), \
+                    self.assertRaisesRegex(OWNER.CensusFailure, "after/" + expected):
+                OWNER.darwin_incarnation(os.getpid(), "after")
+
+    def test_capture_bounds_ongoing_stdout_stderr_and_hung_children(self):
+        launch = subprocess.Popen
+        for code, expected in (("import os\nwhile True: os.write(1, b'x'*65536)", "capture-budget"),
+                ("import os\nwhile True: os.write(2, b'x'*65536)", "capture-diagnostic"),
+                ("import time; time.sleep(60)", "capture-timeout"),
+                ("import os,time; os.close(1); os.close(2); time.sleep(60)", "capture-timeout")):
+            children = []
+            def start(*args, **kwargs):
+                child = launch(*args, **kwargs)
+                children.append(child)
+                return child
+            with self.subTest(expected=expected), \
+                    mock.patch.object(OWNER, "CENSUS_CHILD_SECONDS", 0.8), \
+                    mock.patch.object(OWNER, "CENSUS_OUTPUT_BYTES", 131072), \
+                    mock.patch.object(OWNER.subprocess, "Popen", side_effect=start):
+                started = time.monotonic()
+                try:
+                    with self.assertRaisesRegex(OWNER.CensusFailure, "files/" + expected):
+                        OWNER.capture_census([sys.executable, "-IB", "-c", code], os.environ, (), "files")
+                    self.assertLess(time.monotonic() - started, 2)
+                    self.assertEqual(len(children), 1)
+                    self.assertIsNotNone(children[0].returncode)
+                    self.assertTrue(children[0].stdout.closed)
+                    self.assertTrue(children[0].stderr.closed)
+                finally:
+                    for child in children:
+                        if child.poll() is None:
+                            child.kill()
+                            child.wait(timeout=5)
+
+    def test_capture_preserves_explicit_inherited_descriptors(self):
+        read_fd, write_fd = os.pipe()
+        try:
+            os.write(write_fd, b"fixture")
+            os.close(write_fd)
+            write_fd = None
+            code = f"import os; os.write(1, os.read({read_fd}, 7))"
+            output, _ = OWNER.capture_census([sys.executable, "-IB", "-c", code], os.environ,
+                                             (read_fd,), "files")
+            self.assertEqual(output, "fixture")
+        finally:
+            os.close(read_fd)
+            if write_fd is not None:
+                os.close(write_fd)
 
     @unittest.skipUnless(sys.platform == "darwin", "Darwin native file census")
     def test_native_cwd_descriptor_and_closed_descriptor_mapping(self):
@@ -89,9 +150,19 @@ class DarwinCensusTests(unittest.TestCase):
             opened, mapped = directory / "opened", directory / "mapped"
             opened.write_bytes(b"x" * 4096)
             mapped.write_bytes(b"x" * 4096)
-            code = """import os, sys, mmap, ctypes
+            code = """import os, sys, mmap, ctypes, socket, select
 os.chdir(sys.argv[1])
 held = open('opened', 'rb')
+left, right = socket.socketpair()
+queue = select.kqueue()
+network4 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+network4.bind(('127.0.0.1', 0))
+network4.listen(1)
+network6 = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+network6.bind(('::1', 0))
+network6.listen(1)
+endpoint = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+endpoint.bind(os.path.join(sys.argv[1], 'socket'))
 fd = os.open('mapped', os.O_RDONLY)
 lib = ctypes.CDLL('/usr/lib/libSystem.B.dylib', use_errno=True)
 lib.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int64]
@@ -105,6 +176,12 @@ print(os.getpid(), flush=True)
 sys.stdin.buffer.read(1)
 assert lib.munmap(region, 4096) == 0
 held.close()
+queue.close()
+network4.close()
+network6.close()
+left.close()
+right.close()
+endpoint.close()
 """
             child = subprocess.Popen([sys.executable, "-I", "-B", "-c", code, str(directory)],
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -117,11 +194,15 @@ held.close()
                                         text=True, timeout=15, check=True)
                 self.assertEqual(result.stderr, "")
                 self.assertEqual(first, OWNER.darwin_incarnation(child.pid))
-                targets = {str(directory), str(opened), str(mapped)}
+                targets = {str(directory), str(opened), str(mapped), str(directory / "socket")}
                 pids, references = OWNER.darwin_files(result.stdout, targets)
                 self.assertEqual(pids, {child.pid})
                 self.assertEqual(references, targets)
                 records = result.stdout.split("\nf")
+                self.assertTrue(any("tKQUEUE\0" in record for record in records))
+                self.assertGreaterEqual(sum("tunix\0" in record for record in records), 3)
+                for kind in ("IPv4", "IPv6", "PIPE"):
+                    self.assertTrue(any(f"t{kind}\0" in record for record in records))
                 self.assertTrue(any(record.startswith("txt\0") and f"n{mapped}\0" in record for record in records))
                 self.assertFalse(any(record[:1].isdigit() and f"n{mapped}\0" in record for record in records))
                 candidate = {"id": "fixture", "path": str(directory), "identity": identity(directory),
@@ -191,10 +272,11 @@ class RetirementTests(unittest.TestCase):
     def test_selected_operation_requires_strict_complete_census(self):
         self.candidate.pop("lease")
         self.candidate["settledInstallation"] = True
-        with mock.patch.object(OWNER, "process_scan", side_effect=ValueError("unobservable")) as scan:
+        with mock.patch.object(OWNER, "process_scan", side_effect=OWNER.CensusFailure("before", "identity-denied")) as scan:
             result = OWNER.batch({"candidates": [self.candidate], "limit": 1})
         scan.assert_called_once_with({str(self.anchor)}, strict=True)
         self.assertEqual(result["results"][0]["reason"], "process-census-unavailable")
+        self.assertEqual(result["results"][0]["census"], {"phase": "before", "category": "identity-denied"})
         self.assertTrue(self.anchor.exists())
 
     def test_settled_check_only_then_descriptor_removal_preserves_neighbor(self):

@@ -356,13 +356,15 @@ retireDependencyCache(${JSON.stringify(sealed.path)}, ${JSON.stringify(sealed.sh
     },
   );
 
-  it("retains the committed stage when the fresh removal census fails", () => {
-    const f = fixture();
-    const entry = createSettledPrCacheEntry(f.cache, "a".repeat(64));
-    const sealed = sealedRetirement(f);
-    const result = child(
-      f,
-      `
+  it.each(["census", "worker"])(
+    "retains the committed stage after a fresh %s failure",
+    (failure) => {
+      const f = fixture();
+      const entry = createSettledPrCacheEntry(f.cache, "a".repeat(64));
+      const sealed = sealedRetirement(f);
+      const result = child(
+        f,
+        `
 const cp = await import("node:child_process");
 const original = cp.default.spawnSync;
 let inspections = 0;
@@ -371,31 +373,33 @@ cp.default.spawnSync = (command, args, options) => {
   if (input?.candidates?.[0]?.settledInstallation) {
     inspections++;
     const candidate = input.candidates[0];
-    return { status: 0, stdout: JSON.stringify({ results: [{ id: candidate.id, state: candidate.checkOnly ? "verified" : "blocked", reason: "process-census-unavailable" }] }), stderr: "" };
+    if (!candidate.checkOnly && ${JSON.stringify(failure)} === "worker") return { status: 1, stdout: "", stderr: "sensitive diagnostic" };
+    return { status: 0, stdout: JSON.stringify({ results: [{ id: candidate.id, state: candidate.checkOnly ? "verified" : "blocked", reason: "process-census-unavailable", census: { phase: "after", category: "incarnation-changed" } }] }), stderr: "" };
   }
   return original(command, args, options);
 };
 syncBuiltinESMExports();
 const { retireDependencyCache } = await import(${JSON.stringify(source)});
 try { retireDependencyCache(${JSON.stringify(sealed.path)}, ${JSON.stringify(sealed.sha)}); throw new Error("unexpected retirement"); }
-catch (error) { if (inspections !== 2 || !error.message.includes("needs reconciliation")) throw error; }
+catch (error) { if (inspections !== 2 || !error.message.includes("needs reconciliation") || !error.message.includes(${JSON.stringify(failure === "census" ? "after/incarnation-changed" : "capture/worker-unavailable")}) || error.message.includes("sensitive diagnostic")) throw error; }
 `,
-    );
-    expect(result.status, result.stderr).toBe(0);
-    expect(existsSync(entry)).toBe(false);
-    expect(existsSync(sealed.staged)).toBe(true);
-    expect(existsSync(sealed.path)).toBe(true);
-    const db = new DatabaseSync(join(f.cache, "lifetime.sqlite"), { readOnly: true });
-    try {
-      expect(
-        db.prepare("SELECT * FROM installations WHERE key = ?").get("a".repeat(64)),
-      ).toBeUndefined();
-    } finally {
-      db.close();
-    }
-    sweep(f.cache);
-    expect(existsSync(sealed.staged)).toBe(true);
-  });
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(existsSync(entry)).toBe(false);
+      expect(existsSync(sealed.staged)).toBe(true);
+      expect(existsSync(sealed.path)).toBe(true);
+      const db = new DatabaseSync(join(f.cache, "lifetime.sqlite"), { readOnly: true });
+      try {
+        expect(
+          db.prepare("SELECT * FROM installations WHERE key = ?").get("a".repeat(64)),
+        ).toBeUndefined();
+      } finally {
+        db.close();
+      }
+      sweep(f.cache);
+      expect(existsSync(sealed.staged)).toBe(true);
+    },
+  );
 
   it.each(["path", "registered", "held"])(
     "preserves committed stage and a recreated %s",

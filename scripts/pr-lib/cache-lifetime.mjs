@@ -1982,26 +1982,36 @@ export function retireDependencyCache(planPath, planSha256) {
         "PR dependency retirement preimage changed; retain both paths and the plan for reconciliation",
       );
     }
+    let censusFailure = "";
     const inspect = (path, checkOnly) => {
-      const result = processLifetime(
-        "retire",
-        {
-          candidates: [
-            {
-              id: plan.key,
-              path,
-              identity: plan.installation,
-              targets: [entry, path],
-              settledInstallation: true,
-              checkOnly,
-            },
-          ],
-          limit: 1,
-        },
-        context.mutexFd,
-      ).results[0];
+      let result;
+      try {
+        result = processLifetime(
+          "retire",
+          {
+            candidates: [
+              {
+                id: plan.key,
+                path,
+                identity: plan.installation,
+                targets: [entry, path],
+                settledInstallation: true,
+                checkOnly,
+              },
+            ],
+            limit: 1,
+          },
+          context.mutexFd,
+        ).results[0];
+      } catch {
+        censusFailure = "capture/worker-unavailable";
+        throw new Error(`PR dependency retirement refused: ${censusFailure}`);
+      }
       if (result.state !== (checkOnly ? "verified" : "retired")) {
-        throw new Error(`PR dependency retirement refused: ${result.reason}`);
+        censusFailure = result.census ? `${result.census.phase}/${result.census.category}` : "";
+        throw new Error(
+          `PR dependency retirement refused: ${result.reason}${censusFailure ? ` (${censusFailure})` : ""}`,
+        );
       }
     };
     inspect(resumed ? detached : entry, true);
@@ -2028,7 +2038,7 @@ export function retireDependencyCache(planPath, planSha256) {
       }
     } catch (error) {
       throw new Error(
-        "Exact PR dependency retirement needs reconciliation with the same sealed plan",
+        `Exact PR dependency retirement needs reconciliation with the same sealed plan${censusFailure ? ` (${censusFailure})` : ""}`,
         {
           cause: error,
         },
