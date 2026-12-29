@@ -6,6 +6,7 @@ import {
   extractLeadingHttpStatus,
   extractSingleLineHttpStatus,
   extractErrorHttpStatus,
+  extractProviderWrappedHttpStatus,
   readDiagnostic,
   isErrorPayloadObject,
   parseApiErrorInfo,
@@ -298,7 +299,7 @@ export function formatGatewayCredentialError(
 }
 
 const DISPLAY_WRAPPED_STATUS_RE =
-  /^(?:[a-z][\w-]*(?:\s+[a-z][\w-]*){0,3}\s+)?api\s*error\s*(?:\(\s*|http\s+)(\d{3})(?:\s*\))?\s*:\s*([\s\S]*)$/i;
+  /^(?:[a-z][\w-]*(?:\s+[a-z][\w-]*){0,3}\s+)?api\s*error\s+http\s+(\d{3})\s*:\s*([\s\S]*)$/i;
 
 function unwrapDisplayError(trimmed: string): {
   code?: number;
@@ -308,7 +309,8 @@ function unwrapDisplayError(trimmed: string): {
   let code: number | undefined;
   let candidate = trimmed;
   for (let depth = 0; depth < 3 && !candidate.startsWith("{"); depth++) {
-    const leading = extractLeadingHttpStatus(candidate);
+    const leading =
+      extractLeadingHttpStatus(candidate) ?? extractProviderWrappedHttpStatus(candidate);
     const wrapped = leading ? null : candidate.match(DISPLAY_WRAPPED_STATUS_RE);
     const wrappedCode = wrapped ? Number(wrapped[1]) : undefined;
     if (!leading && (wrappedCode === undefined || wrappedCode < 100 || wrappedCode > 599)) {

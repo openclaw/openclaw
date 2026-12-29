@@ -284,6 +284,8 @@ it("unwraps provider-prefixed JSON and Retry-After tails in fallback notices", (
       'HTTP 401: Proxy API error (503): {"error":"no_service","message":"Provider unavailable."}',
     ),
   ).not.toContain("credential gateway");
+  const malformedWrapper = 'Provider API error (429: {"error":{"message":"Slow down"}}';
+  expect(formatError(malformedWrapper)).toBe(malformedWrapper);
 });
 
 it("does not attach invalid status prefixes to API payloads", () => {
