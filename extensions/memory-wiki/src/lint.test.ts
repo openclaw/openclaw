@@ -392,6 +392,58 @@ describe("lintMemoryWikiVault", () => {
     expect((await read("entities/milestone.md")).includes("Indexer")).toBe(valid);
   });
 
+  it.skipIf(process.platform === "win32").each([
+    ["entities/Roadmap? v2.md", true],
+    ["entities/Roadmap? v2", true],
+    ["entities/Roadmap.md?view=compact", false],
+  ] as const)("distinguishes a case mismatch from a query in %s", async (link, broken) => {
+    const { config, page, read } = await createLintVault();
+    await page("entities/Roadmap.md", {
+      pageType: "entity",
+      id: "entity.overview",
+      title: "Overview",
+    });
+    await page("entities/Roadmap? V2.md", {
+      pageType: "entity",
+      id: "entity.next",
+      title: "Roadmap? V2",
+    });
+    await page(
+      "sources/indexer.md",
+      { pageType: "source", id: "source.indexer", title: "Indexer" },
+      `# Indexer\n\n[[${link}]]\n`,
+    );
+    const result = await lintMemoryWikiVault(config);
+    expect(issueCodesForPath(result, "sources/indexer.md").includes("broken-wikilink")).toBe(
+      broken,
+    );
+    expect((await read("entities/Roadmap.md")).includes("Indexer")).toBe(!broken);
+    expect(await read("entities/Roadmap? V2.md")).not.toContain("Indexer");
+  });
+
+  it("falls back to a title when another filename only matches by case", async () => {
+    const { config, page, read } = await createLintVault();
+    await page("entities/milestone.md", {
+      pageType: "entity",
+      id: "entity.milestone",
+      title: "Quarterly Plan",
+    });
+    await page("entities/quarterly plan.md", {
+      pageType: "entity",
+      id: "entity.archive",
+      title: "Archive",
+    });
+    await page(
+      "sources/indexer.md",
+      { pageType: "source", id: "source.indexer", title: "Indexer" },
+      "# Indexer\n\n[[Quarterly Plan.md]]\n",
+    );
+    const result = await lintMemoryWikiVault(config);
+    expect(issueCodesForPath(result, "sources/indexer.md")).not.toContain("broken-wikilink");
+    expect(await read("entities/milestone.md")).toContain("Indexer");
+    expect(await read("entities/quarterly plan.md")).not.toContain("Indexer");
+  });
+
   it("keeps path case significant for backlinks while matching titles without regard to case", async () => {
     const { config, page, read } = await createLintVault();
     await page("entities/Plan.md", {

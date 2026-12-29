@@ -136,9 +136,22 @@ export function wikiPathKeys(raw: string) {
 }
 
 export function wikiFoldedFilenames(pages: WikiPageSummary[]) {
-  return new Set(
-    pages.map((page) => normalizeLowercaseStringOrEmpty(path.posix.basename(page.relativePath))),
-  );
+  const folded = new Set<string>();
+  for (const page of pages) {
+    for (const key of wikiPathKeys(page.relativePath)) {
+      folded.add(normalizeLowercaseStringOrEmpty(key));
+    }
+  }
+  for (const page of pages) {
+    const basename = normalizeLowercaseStringOrEmpty(path.posix.basename(page.relativePath));
+    for (const alias of wikiLiteralAliases(page)) {
+      const filename = alias + ".md";
+      if (filename !== basename && !alias.includes("/") && !alias.includes("?")) {
+        folded.delete(filename);
+      }
+    }
+  }
+  return folded;
 }
 
 export function wikiLinkLookupKeys(
@@ -154,7 +167,10 @@ export function wikiLinkLookupKeys(
   const target = (raw.trim().replace(/\\/g, "/").split("#")[0] ?? "").trim();
   const literal = normalizeWikiFilename(target);
   const hasQuery = target.includes("?");
-  if (hasQuery && filenames.has(literal)) {
+  if (
+    hasQuery &&
+    (filenames.has(literal) || foldedFilenames.has(normalizeLowercaseStringOrEmpty(literal)))
+  ) {
     return { path: literal, alias: "", slug: "" };
   }
   const pathPart = (target.split("?")[0] ?? "").trim();
