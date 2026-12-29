@@ -86,6 +86,12 @@ export {
   retainPluginNativeCapturePath,
 };
 
+export function assertPluginCapturesRetiredInDirectory(directory: string): void {
+  if (isPluginSourceCaptureRetained(directory)) {
+    throw new Error("A plugin capture still owns files in the temporary agent state.");
+  }
+}
+
 function retireInstanceForExit(key: string, instance: Instance): void {
   try {
     const root = retireInstance(key, instance);

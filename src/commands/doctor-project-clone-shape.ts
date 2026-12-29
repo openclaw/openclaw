@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { note } from "../../packages/terminal-core/src/note.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/config.js";
 import type { HealthFinding } from "../flows/health-checks.js";
 import {
@@ -66,7 +67,7 @@ export async function collectProjectCloneShapeHealthFindings(
       severity: "warning",
       category: "fix-now",
       message: "Skipped project clone inspection: the project registry is unreadable.",
-      fixHint: "Restore access to the project registry and rerun openclaw doctor.",
+      fixHint: `Restore access to the project registry and rerun ${formatRecoveryCommand("openclaw doctor", env)}.`,
     });
     return findings;
   }
@@ -115,7 +116,7 @@ export async function collectProjectCloneShapeHealthFindings(
             severity: stillShallow ? "warning" : "info",
             path: project.repoRoot,
             message: stillShallow
-              ? `${label}: still shallow; origin may not have complete history. Restore access to a full-history origin and rerun openclaw doctor --fix.${followUp}`
+              ? `${label}: still shallow; origin may not have complete history. Restore access to a full-history origin and rerun ${formatRecoveryCommand("openclaw doctor --fix", env)}.${followUp}`
               : `${label}: unshallowed; blob filtering and existing objects retained.${followUp}`,
           });
         } else {
@@ -123,7 +124,7 @@ export async function collectProjectCloneShapeHealthFindings(
             severity: "warning",
             path: project.repoRoot,
             message: `${label}: shallow history can cause repeated downloads in partial clones.${followUp}`,
-            fixHint: "Run openclaw doctor --fix to fetch full history while retaining blob:none.",
+            fixHint: `Run ${formatRecoveryCommand("openclaw doctor --fix", env)} to fetch full history while retaining blob:none.`,
           });
         }
       };
@@ -143,11 +144,11 @@ export async function collectProjectCloneShapeHealthFindings(
         path: project.repoRoot,
         message:
           error instanceof ProjectCheckoutBusyError
-            ? `${label}: busy; skipped. Rerun openclaw doctor --fix when checkout work finishes.`
+            ? `${label}: busy; skipped. Rerun ${formatRecoveryCommand("openclaw doctor --fix", env)} when checkout work finishes.`
             : fetching && error instanceof ProjectCloneError && error.failure === "auth_required"
               ? `${label}: unshallow requires repository authentication. Doctor has no admitted Control UI/Gateway credential and does not prompt or use checkout credential helpers. Ask the operator to run an approved authenticated unshallow under the project checkout lifecycle lease.`
               : fetching
-                ? `${label}: unshallow failed or timed out. Check origin access, network, and disk space, then rerun openclaw doctor --fix.`
+                ? `${label}: unshallow failed or timed out. Check origin access, network, and disk space, then rerun ${formatRecoveryCommand("openclaw doctor --fix", env)}.`
                 : `${label}: skipped; repository is missing or unreadable. Check the clone path and permissions.`,
       });
     }

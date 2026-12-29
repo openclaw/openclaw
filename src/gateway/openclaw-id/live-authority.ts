@@ -78,9 +78,10 @@ export async function createLiveAuthority(
   inputs: LiveAuthorityInputs,
   stateDir: string,
   active: () => boolean,
-  onReduced: (id: string) => Promise<void>,
+  onReduced: (id: string, activeGrantIds?: ReadonlySet<string>) => Promise<void>,
   scheduler: () => ResetScheduler | undefined,
   readStartup?: () => Promise<StoredClaw | undefined>,
+  stopPredecessorWork?: ClientRecoveryTrustSource["stopPredecessorWork"],
 ) {
   let initialRead = readStartup;
   const scopeDigest = await ownerScopeDigest();
@@ -216,6 +217,7 @@ export async function createLiveAuthority(
     };
   }
   const source: ClientRecoveryTrustSource = {
+    stopPredecessorWork,
     exclusiveRegistration: registration,
     binding: {
       inputs: () => (attempt && currentSetup(attempt) ? attempt.input : null),

@@ -19,6 +19,7 @@ import { readGatewayLockProcessStartTime } from "../infra/gateway-lock-process.j
 import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { traceStarts } from "../infra/git-worker-lifecycle.test-support.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
 import {
   getUpdateRunAsync,
   getUpdateRunStatusAsync,
@@ -1240,6 +1241,65 @@ describe("package release conversion", () => {
       closeOpenClawStateDatabaseForTest();
     }
   });
+
+  it.each([
+    { version: "2026.11.6", refuse: true, reason: "downgrade-confirmation-required" },
+    { version: "2026.11.6", refuse: false, reason: "package-not-writable" },
+    { version: "2026.11.22", refuse: false, reason: "package-not-writable" },
+  ])(
+    "stops at $reason for npm target $version (refuse=$refuse)",
+    async ({ version, refuse, reason }) => {
+      vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+      const runningRoot = path.join(root, "global-package");
+      await fs.mkdir(runningRoot);
+      vi.spyOn(targets, "resolveTarget").mockResolvedValue({
+        kind: "package",
+        version,
+        spec: `openclaw@${version}`,
+      });
+      const access = vi.mocked(fs.access).getMockImplementation()!;
+      vi.mocked(fs.access).mockImplementation(async (file, mode) => {
+        if (file === runningRoot) {
+          throw Object.assign(new Error("Read-only global package"), { code: "EACCES" });
+        }
+        return access(file, mode);
+      });
+      const admitTarget = vi.fn(async (_current: boolean, target?: string) => {
+        if (refuse) {
+          throw new UpdatePreMutationError("downgrade-confirmation-required", `${target} is older`);
+        }
+      });
+      try {
+        openOpenClawStateDatabase({ env: process.env });
+        const run = await createUpdateRunAsync({
+          trigger: "chat",
+          before: { version: "2026.11.21" },
+        });
+        const outcome = await prepareUpdate({
+          runId: run.runId,
+          runningRoot,
+          runningVersion: "2026.11.21",
+          channel: "stable",
+          node: requireNodeTool("node"),
+          admitTarget,
+        });
+        expect(outcome).toMatchObject({
+          status: "failed",
+          reason,
+          record: { status: refuse ? "skipped" : "failed" },
+        });
+        expect(admitTarget).toHaveBeenCalledExactlyOnceWith(false, version);
+        expect(outcome).toMatchObject(refuse ? { message: `${version} is older` } : {});
+        expect(await fs.readdir(path.join(resolvePrefix(), "releases")).catch(() => [])).toEqual(
+          [],
+        );
+        expect(await readTrial()).toBeNull();
+      } finally {
+        await closeOpenClawStateDatabaseAsync();
+        closeOpenClawStateDatabaseForTest();
+      }
+    },
+  );
 
   it.each(["git", "package"] as const)(
     "reports database checks before refusing an older %s schema",

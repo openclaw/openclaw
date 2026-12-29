@@ -483,13 +483,15 @@ it.each(["root", "include"])("publishes managed %s writes with auth-store scope"
     const runtime: OpenClawConfig = include ? { ...next, logging: { level: "debug" } } : next;
     const metadata = Symbol("prepared metadata");
     let prepared: (RuntimeConfigWritePreparedCandidate & { [metadata]: string }) | undefined;
+    const assertPreflightCurrent = vi.fn();
     const preflight = async (
       source: OpenClawConfig,
-      options?: { includeAuthStoreRefs?: boolean },
+      options?: { includeAuthStoreRefs?: boolean; assertPreflightCurrent?: () => void },
     ) => {
       if (options?.includeAuthStoreRefs !== false) {
         throw new Error("unavailable auth-profile SecretRef");
       }
+      options.assertPreflightCurrent?.();
       return (prepared = {
         runtimeConfig: include ? snapshot.runtimeConfig : source,
         compareConfig: include ? snapshot.sourceConfig : source,
@@ -540,7 +542,7 @@ it.each(["root", "include"])("publishes managed %s writes with auth-store scope"
             expectedConfigPath: file,
             assertConfigPathForWrite: () => {},
             includeFileTargetsForWrite: { [includeFile]: await fs.realpath(includeFile) },
-            runtimeRefresh: { includeAuthStoreRefs: false },
+            runtimeRefresh: { includeAuthStoreRefs: false, assertPreflightCurrent },
           },
           nextConfig: next,
           io,
@@ -548,13 +550,16 @@ it.each(["root", "include"])("publishes managed %s writes with auth-store scope"
         expect(io.writeConfigFile).not.toHaveBeenCalled();
       } else {
         setRuntimeConfigSnapshot(initial, initial);
-        await writeConfigFile(next, { runtimeRefresh: { includeAuthStoreRefs: false } });
+        await writeConfigFile(next, {
+          runtimeRefresh: { includeAuthStoreRefs: false, assertPreflightCurrent },
+        });
       }
     } finally {
       stop();
       backup?.();
       owner?.();
     }
+    expect(assertPreflightCurrent).toHaveBeenCalledOnce();
     expect(events).toHaveLength(1);
     const [event] = events;
     const candidates = event?.preparedCandidatesByOwner;

@@ -221,6 +221,7 @@ export type TuiStateAccess = {
   currentSessionId: string | null;
   sessionGeneration?: number;
   sessionProjection?: SessionProjectionState;
+  liveTerminalErrors?: ReadonlyMap<string, string>;
   activeChatRunId: string | null;
   pendingSubmit: TuiPendingSubmit | null;
   historyLoaded: boolean;
