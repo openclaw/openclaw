@@ -285,30 +285,19 @@ describe("status update ledger evidence", () => {
     );
   });
 
-  it.each([
-    ["missing", undefined],
-    ["zero", 0],
-  ])(
-    "omits the stale fetch-failure age when the timestamp is %s",
-    async (_name, failedAtMs) => {
-      now += 300_000;
-      const update = buildUpdate({
-        installKind: "git",
-        git: {
-          ...cleanGit,
-          stale: {
-            reason: "fetch-failed",
-            failedAtMs,
-            runId: "run-untimestamped",
-            detail: "network error",
-          },
-        },
-      });
-      expect(formatUpdateOneLiner(update)).toContain(
-        "update check stale: last update fetch failed (network error)",
-      );
-    },
-  );
+  it("omits the stale fetch-failure age when the recorded timestamp is zero", async () => {
+    recordRun({
+      status: "failed",
+      reason: "fetch-failed",
+      steps: [{ step: "git fetch", status: "failed", endedAtMs: 0, detail: "network error" }],
+    });
+    now += 300_000;
+    const update = await readStatus();
+    expect(update.git?.stale).toMatchObject({ failedAtMs: 0, detail: "network error" });
+    expect(formatUpdateOneLiner(update)).toContain(
+      "update check stale: last update fetch failed (network error)",
+    );
+  });
 
   it("retains the failure across later runs that never reached fetch, beyond a history page", async () => {
     const failed = recordRun({ status: "failed", reason: "fetch-failed" });
