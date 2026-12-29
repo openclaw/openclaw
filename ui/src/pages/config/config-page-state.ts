@@ -90,6 +90,9 @@ export function createConfigPage(
   const notifications = context.nativeNotifications
     ? projectOwner(context.nativeNotifications, (owner) => owner.snapshot)
     : null;
+  const deviceSettings = context.nativeDeviceSettings
+    ? projectOwner(context.nativeDeviceSettings, (owner) => owner.snapshot)
+    : null;
   const [revision, publish] = createSignal(0, { ownedWrite: true });
   const rawSchema = createMemo(() => {
     revision();
@@ -660,6 +663,12 @@ export function createConfigPage(
       onNativeNotificationsRequestPermission: () =>
         context.nativeNotifications?.requestPermission(),
       onNativeNotificationsSendTest: () => context.nativeNotifications?.sendTest(),
+      // The iOS app has no Web Push; its notification switch lives on the device page.
+      iosAppSettings: ((snapshot) => (snapshot?.device.platform === "ios" ? snapshot : undefined))(
+        deviceSettings?.read(),
+      ),
+      onOpenIosAppNotifications: () =>
+        context.navigate("device", { hash: "#device.app.notificationsEnabled" }),
       webPush: { ...webPush.read() },
       notificationAgents: { ...agents.read() },
       onNotificationAgentsLoad: () => void context.agents.ensureList(),

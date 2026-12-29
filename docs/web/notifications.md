@@ -32,7 +32,7 @@ The Control UI asks for permission the first time you send a chat message. To en
 
 You need `operator.write` access. **Unsubscribe** stops notifications in this browser.
 
-**iPhone and iPad.** Install the Control UI with **Share → Add to Home Screen**, then open the installed app. A normal Safari tab cannot receive push.
+**iPhone and iPad.** Install the Control UI with **Share → Add to Home Screen**, then open the installed app. A normal Safari tab cannot receive push. Inside the OpenClaw iOS app, **Settings → Notifications** points to the app's own notification switch under **This iPhone** or **This iPad** instead.
 
 **Network.** The Gateway sends push directly to your browser vendor's push service, through its HTTP proxy if one is configured (`NODE_USE_ENV_PROXY` or the managed proxy). It refuses push endpoints on loopback, private, and link-local addresses, but allows the `198.18.0.0/15` range that fake-IP proxies use.
 
