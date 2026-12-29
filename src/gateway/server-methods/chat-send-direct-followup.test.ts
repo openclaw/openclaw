@@ -843,6 +843,7 @@ it("pauses a saved Goal when strict collaborative steering refuses its objective
   const { queueMode: _queueMode, ...base } = owned.params;
   const request = {
     ...base,
+    idempotencyKey: "strict-steer-bob-goal",
     message: "Verify the release checklist.",
     intent: { kind: "session-goal-start", version: 1, issuedAtMs: Date.now() } as const,
   };
