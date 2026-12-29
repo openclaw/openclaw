@@ -292,12 +292,17 @@ function ErrorNotice(props: { message: () => string }) {
   );
 }
 
+function unavailableNote(target: LinkReaderTarget) {
+  return target.reader.pluginId === "github" ? t("linkReader.previewNotAvailable") : "";
+}
+
 const renderErrorContent = createPreviewRenderer<{
   target: LinkReaderTarget;
   message: () => string;
 }>(
   (props) => {
     const target = () => props.value.target;
+    const note = () => unavailableNote(target());
     const item = () => parseGitHubLinkTarget(target().href);
     const sourceLabel = () => {
       const current = item();
@@ -309,12 +314,14 @@ const renderErrorContent = createPreviewRenderer<{
     };
     return (
       <>
-        <div class="link-reader-hovercard__error-header">
-          <span class="link-reader-hovercard__error-source">
+        <div
+          class={note() ? "link-reader-hovercard__header" : "link-reader-hovercard__error-header"}
+        >
+          <span class="link-reader-hovercard__error-source" role={note() ? "status" : undefined}>
             <Show when={item()}>
               <BrandIcon name="github" />
             </Show>
-            <span>{sourceLabel()}</span>
+            <span>{note() || sourceLabel()}</span>
           </span>
           <CardLink class="link-reader-hovercard__error-open" href={target().href}>
             {t("linkReader.openExternal", { provider: target().reader.label })}
@@ -323,14 +330,16 @@ const renderErrorContent = createPreviewRenderer<{
             </span>
           </CardLink>
         </div>
-        <div class="link-reader-hovercard__error-body">
-          <div class="link-reader-hovercard__title">{t("linkReader.previewUnavailable")}</div>
-          <ErrorNotice message={props.value.message} />
-        </div>
+        <Show when={!note()}>
+          <div class="link-reader-hovercard__error-body">
+            <div class="link-reader-hovercard__title">{t("linkReader.previewUnavailable")}</div>
+            <ErrorNotice message={props.value.message} />
+          </div>
+        </Show>
       </>
     );
   },
-  () => t("linkReader.previewUnavailable"),
+  ({ target }) => unavailableNote(target) || t("linkReader.previewUnavailable"),
 );
 
 export function renderPreviewError(

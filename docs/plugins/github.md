@@ -140,8 +140,8 @@ when available. Search does not discover repositories or search private content.
 - Long text and patches are cut, and incomplete content is labeled.
 - Hover previews can be up to one minute old, or older when marked stale. Reopen a
   stale hovercard after 30 seconds, or use **Refresh** for current data.
-- Rate limits, deleted items, and unavailable services show their explanation in
-  the reader and hovercards, with GitHub's retry delay when available. Use
+- If no preview is available, hovering or focusing shows **Preview not available**
+  and **Open on GitHub**. The reader shows details and GitHub's retry delay when available. Use
   **Retry**, **Refresh**, or **Open on GitHub**; the server's API quota is
   separate from your signed-in browser session.
 

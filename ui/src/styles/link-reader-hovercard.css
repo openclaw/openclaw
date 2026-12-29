@@ -24,6 +24,12 @@
   transform: translateY(0) scale(1);
 }
 
+.link-reader-hovercard:has(.link-reader-hovercard__error-source[role="status"]) {
+  width: fit-content;
+  max-width: calc(100vw - 24px);
+  min-height: 0;
+}
+
 .link-reader-hovercard__header,
 .link-reader-hovercard__footer {
   display: flex;
