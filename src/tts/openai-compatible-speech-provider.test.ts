@@ -132,6 +132,47 @@ describe("createOpenAiCompatibleSpeechProvider", () => {
     },
   );
 
+  it("exposes the inherited, explicit, or default destination used by synthesis", async () => {
+    const provider = createOpenAiCompatibleSpeechProvider(demoOptions);
+    vi.stubEnv("DEMO_API_KEY", "");
+    for (const [modelBaseUrl, speechBaseUrl, expectedBaseUrl] of [
+      ["https://model.example.test/v1/", undefined, "https://model.example.test/v1"],
+      [
+        "https://model.example.test/v1",
+        "https://speech.example.test/v1/",
+        "https://speech.example.test/v1",
+      ],
+      [undefined, undefined, "https://example.test/v1"],
+    ] as const) {
+      const cfg = modelBaseUrl
+        ? { models: { providers: { demo: { baseUrl: modelBaseUrl, models: [] } } } }
+        : {};
+      const resolved = expectDefined(
+        provider.resolveConfig?.({
+          cfg,
+          rawConfig: { providers: { demo: speechBaseUrl ? { baseUrl: speechBaseUrl } : {} } },
+          timeoutMs: 1234,
+        }),
+        "resolved speech config",
+      );
+      expect(resolved.apiKey).toBeUndefined();
+      expect(
+        await provider.isConfiguredAsync?.({ cfg, providerConfig: resolved, timeoutMs: 1234 }),
+      ).toBe(false);
+      postJsonRequestMock.mockClear();
+      const release = mockAudioResponse();
+      await provider.synthesize({
+        ...defaultRequest,
+        cfg,
+        providerConfig: { ...resolved, apiKey: "synthetic-request-key" },
+      });
+      expect(postJsonRequestMock).toHaveBeenCalledOnce();
+      expect(mockFirstObjectArg(postJsonRequestMock).url).toBe(`${expectedBaseUrl}/audio/speech`);
+      expect(resolved.baseUrl).toBe(expectedBaseUrl);
+      expect(release).toHaveBeenCalledOnce();
+    }
+  });
+
   it("reports credential availability through the async readiness check", async () => {
     const provider = createOpenAiCompatibleSpeechProvider(demoOptions);
     vi.stubEnv("DEMO_API_KEY", "");

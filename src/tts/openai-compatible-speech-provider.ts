@@ -205,7 +205,15 @@ export function createOpenAiCompatibleSpeechProvider<
     defaultTimeoutMs: options.defaultTimeoutMs,
     models: [...options.models],
     voices: [...options.voices],
-    resolveConfig: ({ rawConfig }) => normalizeConfig(rawConfig),
+    resolveConfig: ({ cfg, rawConfig }) => {
+      const normalized = normalizeConfig(rawConfig);
+      return {
+        ...normalized,
+        baseUrl: normalizeBaseUrl(
+          normalized.baseUrl ?? readModelProviderConfig(cfg, providerConfigKey)?.baseUrl,
+        ),
+      };
+    },
     parseDirectiveToken,
     resolveTalkConfig: ({ baseTtsConfig, talkProviderConfig }) => {
       const next = normalizeConfig(baseTtsConfig);
