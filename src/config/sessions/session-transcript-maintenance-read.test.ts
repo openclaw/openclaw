@@ -3,6 +3,10 @@ import { serialize } from "node:v8";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import {
+  applyTranscriptPlanStatistics,
+  captureTranscriptSql,
+} from "../../../test/helpers/transcript-plan-stats.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { collectCodeModeStoreWrites } from "../../agents/code-mode-session-store-replay.js";
 import {
@@ -554,16 +558,40 @@ it("reads active-branch custom-branch and code-mode-store entries via index with
     events.push({ type: "custom", id: "c2", parentId, customType, data: storeWrite("second") });
     const leafId = "leaf-msg";
     events.push(messageEvent(leafId, "c2", makeUserMessage("done", 1)));
+    events.push({
+      type: "custom",
+      id: "later",
+      parentId: leafId,
+      customType,
+      data: storeWrite("later"),
+    });
     await replaceTranscriptEvents(scope, events);
     const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
+    const db = requireNativeSqliteDatabase(database.db);
+    applyTranscriptPlanStatistics(db, "team");
     const navigationSpy = vi.spyOn(reportReader, "readTranscriptReportNavigation");
     try {
-      const storeResult = readSessionTranscriptMaintenance(database, scope, {
-        operation: "code-mode-store",
-        leafEntryId: leafId,
+      const { queries } = captureTranscriptSql(db, () => {
+        const storeResult = readSessionTranscriptMaintenance(database, scope, {
+          operation: "code-mode-store",
+          leafEntryId: leafId,
+        });
+        expect(storeResult.store?.writes.get(null)?.get("key")?.value).toBe("second");
       });
-      expect(storeResult.store?.writes.get(null)?.get("key")?.value).toBe("second");
       expect(navigationSpy).not.toHaveBeenCalled();
+      const candidates = queries.find(({ columns }) => columns.includes("navigation_hint_json"));
+      assert(candidates);
+      const plan = db
+        .prepare(`EXPLAIN QUERY PLAN ${candidates.sql}`)
+        .all()
+        .map((row) => String(row.detail));
+      expect(plan).not.toContain("USE TEMP B-TREE FOR ORDER BY");
+      expect(plan).toContainEqual(
+        expect.stringMatching(/^SEARCH identity .*\(session_id=\? AND event_type=\? AND seq<\?\)/u),
+      );
+      expect(plan).toContainEqual(
+        expect.stringMatching(/^SEARCH event .*\(session_id=\? AND seq=\?\)/u),
+      );
 
       const branchResult = readSessionTranscriptMaintenance(database, scope, {
         operation: "custom-branch",

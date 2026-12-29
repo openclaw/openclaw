@@ -39,6 +39,7 @@ const { values } = parseArgs({
     "require-no-sync-directories": { type: "boolean", default: false },
     "global-session": { type: "boolean", default: false },
     exec: { type: "boolean", default: false },
+    "store-replay": { type: "string" },
     "warm-followup": { type: "boolean", default: false },
     "workspace-write": { type: "boolean", default: false },
     "state-fixture": { type: "string" },
@@ -72,6 +73,23 @@ if (warmFollowup) {
   );
 }
 const workspaceWrite = values["workspace-write"];
+const replayEntries = Number(values["store-replay"] ?? 0);
+if (values["store-replay"] !== undefined) {
+  assert(Number.isSafeInteger(replayEntries) && replayEntries >= 8 && replayEntries <= 100_000);
+  assert(
+    values.engine === "sqlite" &&
+      !values.connection &&
+      !values.live &&
+      !values.sandbox &&
+      !values["state-fixture"] &&
+      !values.exec &&
+      !workspaceWrite &&
+      !warmFollowup &&
+      !values["sync-fs"] &&
+      !values["global-session"],
+    "Store replay requires a fresh isolated SQLite fixture and a loopback model",
+  );
+}
 assert(!values.exec || !workspaceWrite, "Select one synthetic tool");
 assert(
   !(values.exec || workspaceWrite) || !values.live,
@@ -87,6 +105,7 @@ assert(
 );
 const root = path.resolve(values.root);
 mkdirSync(root);
+const storedValue = "SYNTHETIC_SAVED_VALUE";
 const fixture = values["state-fixture"] && path.resolve(values["state-fixture"]);
 const workspace = path.join(fixture || root, "workspace");
 if (!fixture) {
@@ -119,7 +138,7 @@ const tracePreload = new URL(
 const config: OpenClawConfig = {
   ...structuredClone(BASE_GATEWAY_BENCH_CONFIG),
   tools: {
-    codeMode: false,
+    codeMode: replayEntries ? { enabled: true, executor: "node" } : false,
     ...(workspaceWrite || warmFollowup ? { fs: { workspaceOnly: true } } : {}),
   },
   agents: {
@@ -138,7 +157,7 @@ applyMockOpenAiModelConfig(config, {
   mockPort,
   modelRef: warmFollowup ? "fixture/gpt-4.1" : "openai/gpt-4.1",
 });
-if (values.exec || workspaceWrite || warmFollowup) {
+if (values.exec || workspaceWrite || warmFollowup || replayEntries) {
   const provider = config.models!.providers!.openai!;
   provider.api = "openai-completions";
   for (const model of provider.models) {
@@ -271,6 +290,11 @@ let receipt:
   | undefined;
 let warmWire: Awaited<ReturnType<typeof measureWarmFollowups>> | undefined;
 async function run() {
+  const sessionKey = values["global-session"]
+    ? "global"
+    : replayEntries
+      ? "agent:main:transcript-turn-proof"
+      : `agent:main:transcript-turn-proof-${path.basename(root)}`;
   const validation = spawnSync(process.execPath, [...entryArgs, "config", "validate", "--json"], {
     env,
     encoding: "utf8",
@@ -278,6 +302,11 @@ async function run() {
   });
   writeFileSync(path.join(root, "config-validation.log"), validation.stdout + validation.stderr);
   assert.equal(validation.status, 0, "Config validation failed; inspect config-validation.log");
+  if (replayEntries) {
+    await import("../tsx.mjs");
+    const { seedTurnStoreReplay } = await import("./transcript-turn-store-fixture.ts");
+    await seedTurnStoreReplay(env, sessionKey, replayEntries, storedValue);
+  }
   writeFileSync(control, JSON.stringify({ text: "Synthetic answer 1." }));
   if (!values.live) {
     launch(
@@ -371,9 +400,6 @@ async function run() {
     scopes: ["operator.read", "operator.write", "operator.admin"],
     caps: [],
   });
-  const sessionKey = values["global-session"]
-    ? "global"
-    : `agent:main:transcript-turn-proof-${path.basename(root)}`;
   if (warmFollowup) {
     warmWire = await measureWarmFollowups("agent:main:warm-followup-proof", rpc);
     return;
@@ -403,13 +429,22 @@ async function run() {
       ? `Turn ${windowTurn}: I just created ${liveFile} in the workspace. Use the read tool to inspect this new file and reply with its exact contents.`
       : `Synthetic prompt ${windowTurn}.`;
     const answer = `Synthetic answer ${windowTurn}.`;
-    const execMarker = `SYNTHETIC_EXEC_${windowTurn}`;
+    const execMarker = replayEntries ? storedValue : `SYNTHETIC_EXEC_${windowTurn}`;
     const writeFile = `fixture-${windowTurn}.txt`;
-    const toolCall = values.exec
-      ? { name: "exec", arguments: { command: `printf '%s\\n' ${execMarker}` } }
-      : workspaceWrite
-        ? { name: "write", arguments: { path: writeFile, content: execMarker } }
-        : undefined;
+    const toolCall = replayEntries
+      ? {
+          name: "exec",
+          arguments: {
+            title: "Load saved value",
+            code: 'return await load("key");',
+            awaitResults: true,
+          },
+        }
+      : values.exec
+        ? { name: "exec", arguments: { command: `printf '%s\\n' ${execMarker}` } }
+        : workspaceWrite
+          ? { name: "write", arguments: { path: writeFile, content: execMarker } }
+          : undefined;
     writeFileSync(control, JSON.stringify({ text: answer, toolCall }));
     if (probePort && (!steadyMs || windowTurn === 2)) {
       const probe = new URL(`http://127.0.0.1:${probePort}/start`);
@@ -473,10 +508,14 @@ async function run() {
       );
       assert.equal(history.at(-1)?.role, "assistant");
       assert(history.at(-1)?.text.trim(), "The live turn must produce a final answer");
-    } else if (values.exec || workspaceWrite) {
+    } else if (values.exec || workspaceWrite || replayEntries) {
+      const turnStart = replayEntries
+        ? history.findLastIndex((item) => item.role === "user" && item.text === message)
+        : previousHistoryLength;
+      assert(turnStart >= 0, "Expected this turn in the bounded history");
       assert(
         history
-          .slice(previousHistoryLength)
+          .slice(turnStart)
           .some(
             (item) =>
               item.role === "toolResult" && (workspaceWrite || item.text.includes(execMarker)),
@@ -559,7 +598,15 @@ try {
           typeof event.engine === "string" &&
           typeof event.threadId === "number",
       );
-      return [{ at: event.at, sql: event.sql, engine: event.engine, threadId: event.threadId }];
+      return [
+        {
+          at: event.at,
+          sql: event.sql,
+          engine: event.engine,
+          threadId: event.threadId,
+          durationMs: event.durationMs,
+        },
+      ];
     });
   const counts = turns.map((turn) => {
     const selected = events.filter((event) => event.at >= turn.start && event.at <= turn.end);
@@ -581,11 +628,22 @@ try {
       end: turn.end,
       elapsedMs: turn.elapsedMs,
       statements: sql.length,
+      indexedReplayMs: replayEntries
+        ? selected
+            .filter((event) => event.sql.includes("navigation_hint_json"))
+            .map(({ durationMs }) => {
+              assert(typeof durationMs === "number" && durationMs >= 0);
+              return durationMs;
+            })
+        : undefined,
       trips: selected.filter((event) => event.engine === "postgres").length,
       transactions: sql.filter((statement: string) => /^\s*BEGIN\b/iu.test(statement)).length,
       byThread,
     };
   });
+  if (!failure && replayEntries && counts[0]?.indexedReplayMs?.length !== 1) {
+    failure = new Error("Expected one cold indexed store replay");
+  }
   const evidence = {
     ...(warmWire ? { warmWire } : {}),
     scope: warmFollowup
@@ -593,7 +651,14 @@ try {
       : steadyMs
         ? "warm fixed windows: chat.send through agent.wait, history and list reads, plus background work"
         : "wall-window SQL from chat.send through agent.wait; history reads excluded; background work may overlap",
-    workload: { entry: values.entry, steadyMs, windows, steadyTurns, settleMs },
+    workload: {
+      entry: values.entry,
+      steadyMs,
+      windows,
+      steadyTurns,
+      settleMs,
+      ...(replayEntries ? { replayEntries } : {}),
+    },
     engine: values.engine,
     runtime: process.version,
     load: loadavg(),
