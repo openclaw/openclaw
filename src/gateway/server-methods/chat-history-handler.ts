@@ -542,7 +542,7 @@ export async function handleChatHistoryRequest({
                 return "run-changed" as const;
               }
             }
-            if (!hasCompatibleQueue(sessionInfo)) {
+            if (!hasCompatibleQueue(sessionInfo.hasActiveRun, selection.currentRecord?.entry)) {
               return "run-changed" as const;
             }
             sessionInfo.activeLeafEntryId = delta.activeLeafEntryId;
@@ -572,7 +572,10 @@ export async function handleChatHistoryRequest({
       // A successor can replace its live buffer while the recorded generation is read.
       // Keep transcript ownership, sharing and run binding checks at publication below.
       const inFlightRun = retainedTranscript ? undefined : readInFlightRun(read.physicalPaths);
-      if (inFlightRun === "run-changed" || !hasCompatibleQueue(sessionInfo)) {
+      if (
+        inFlightRun === "run-changed" ||
+        !hasCompatibleQueue(sessionInfo?.hasActiveRun, selection.currentRecord?.entry)
+      ) {
         return "run-changed" as const;
       }
       const boundedInFlightRun = boundInFlightRunSnapshotForChatHistory({
