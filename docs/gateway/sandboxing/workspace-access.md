@@ -24,8 +24,8 @@ With `scope: "shared"` and `workspaceAccess: "none"` or `"ro"`, the workspace li
 their own directories alongside it.
 Use separate sandbox roots outside any `shared-a4d26868` directory, including directories
 from earlier configurations. The name is reserved regardless of case. OpenClaw checks
-configured paths and symbolic links. If a
-configured sandbox root is inside the shared workspace, move any private files to a separate
+configured paths, symbolic links, and alternate spellings that the filesystem treats as the
+same directory. If a configured sandbox root is inside the shared workspace, move any private files to a separate
 root before updating the configuration and using either workspace.
 
 ### Recover a previous shared workspace

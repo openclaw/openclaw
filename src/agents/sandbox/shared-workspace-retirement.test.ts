@@ -258,6 +258,17 @@ it("holds shared and private workspaces when a configured root is inside the sha
   await expect(prepare()).resolves.toMatchObject({ workspaceDir: shared });
   await expect(prepare("agent:private:private")).resolves.toBeDefined();
   await expect(fs.readFile(path.join(recovered, marker), "utf8")).resolves.toBe("private");
+  const unavailable = path.join(state.root, "unavailable");
+  const checkout = path.join(unavailable, "deep", "checkout");
+  await fs.mkdir(checkout, { recursive: true });
+  config.agents!.entries!.private!.workspace = checkout;
+  setRuntimeConfigSnapshot(config);
+  await fs.chmod(unavailable, 0);
+  try {
+    await expect(prepare()).resolves.toMatchObject({ workspaceDir: shared });
+  } finally {
+    await fs.chmod(unavailable, 0o700);
+  }
 });
 
 it("reserves former shared names in configured and resolved sandbox roots", async () => {
@@ -278,6 +289,7 @@ it("reserves former shared names in configured and resolved sandbox roots", asyn
     path.join(shared, "outside"),
     path.join(root, "SHARED-A4D26868"),
     path.join(root, "\u017Fhared-a4d26868"),
+    path.join(outside, "s\u200Dhared-a4d26868", "not-created"),
   ]) {
     sandbox.workspaceRoot = workspaceRoot;
     await expectSandboxWorkspaceRecovery(prepare(), /reserved shared workspace directory/u);
@@ -303,6 +315,7 @@ it("reserves former shared names in configured and resolved sandbox roots", asyn
   setRuntimeConfigSnapshot(config);
   if (sharedCaseAlias) {
     await expectSandboxWorkspaceRecovery(prepare(), /overlaps a sandbox workspace root/u);
+    await expectSandboxWorkspaceRecovery(prepare(), /overlaps a sandbox workspace root/u);
   } else {
     await expect(prepare()).resolves.toBeDefined();
   }
@@ -310,7 +323,46 @@ it("reserves former shared names in configured and resolved sandbox roots", asyn
     prepare("agent:private:private"),
     /reserved shared workspace directory/u,
   );
+  if (sharedCaseAlias) {
+    await fs.rm(path.join(outside, "shared-a4d26868"), { recursive: true, force: true });
+    config.agents!.entries!.private!.sandbox!.workspaceRoot = path.join(state.root, "separate");
+    config.agents!.entries!.private!.workspace = path.join(
+      outside,
+      "\u017Fhared-a4d26868",
+      "checkout",
+    );
+    setRuntimeConfigSnapshot(config);
+    await expectSandboxWorkspaceRecovery(prepare(), /overlaps an agent workspace/u);
+    await expectSandboxWorkspaceRecovery(prepare(), /overlaps an agent workspace/u);
+  }
 });
+
+it.runIf(process.platform === "darwin")(
+  "holds shared workspaces across macOS firmlinks",
+  async ({ skip }) => {
+    listed = false;
+    const ordinary = await fs.realpath(root);
+    const dataVolume = `/System/Volumes/Data${ordinary}`;
+    const ordinaryStat = await fs.stat(ordinary, { bigint: true });
+    const dataStat = await fs.stat(dataVolume, { bigint: true }).catch(() => undefined);
+    if (dataStat?.dev !== ordinaryStat.dev || dataStat.ino !== ordinaryStat.ino) {
+      skip("The temporary directory has no macOS Data-volume firmlink");
+    }
+    const shared = path.join(ordinary, "shared-a4d26868");
+    const nested = path.join(shared, "private");
+    await fs.mkdir(nested, { recursive: true });
+    await fs.writeFile(path.join(nested, "marker"), "private");
+    config.agents!.defaults!.sandbox!.scope = "shared";
+    config.agents!.defaults!.sandbox!.workspaceRoot = dataVolume;
+    config.agents!.entries = {
+      main: {},
+      private: { sandbox: { scope: "session", workspaceRoot: nested } },
+    };
+    setRuntimeConfigSnapshot(config);
+    await expectSandboxWorkspaceRecovery(prepare(), /overlaps a sandbox workspace root/u);
+    await expect(fs.readFile(path.join(nested, "marker"), "utf8")).resolves.toBe("private");
+  },
+);
 
 it("keeps a shared directory creation failure out of verbose group replies", async () => {
   listed = false;

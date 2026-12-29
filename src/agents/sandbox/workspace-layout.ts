@@ -1,8 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { readDirectoryIdentity, sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolvePathViaExistingAncestorSync } from "../../infra/boundary-path.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
-import { hasErrnoCode } from "../../infra/errno.js";
+import { hasErrnoCode, isMissingPathError } from "../../infra/errno.js";
 import { root as openFsSafeRoot } from "../../infra/fs-safe.js";
 import { resolveUserPath } from "../../infra/home-dir.js";
 import { isPathInside } from "../../infra/path-guards.js";
@@ -23,10 +25,6 @@ import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contra
 import { ensureSandboxWorkspace } from "../workspace.js";
 import { DEFAULT_SANDBOX_WORKSPACE_ROOT } from "./constants.js";
 import { sandboxDockerUserForWorkspaceOwner } from "./docker-user.js";
-import {
-  normalizeSandboxHostPath,
-  resolveSandboxHostPathViaExistingAncestor,
-} from "./host-paths.js";
 import type { prepareLocalSandboxWorkspace } from "./local-workspace.js";
 import { SandboxWorkspaceRecoveryError } from "./provisioning-error.js";
 import { acquireSandboxRuntimeUse } from "./registry-lifecycle.js";
@@ -42,9 +40,56 @@ const sharedWorkspaceName = slugifySessionKey("shared");
 const sharedWorkspaceNamePattern = new RegExp(`^${sharedWorkspaceName}$`, "iu");
 
 function containsReservedSharedWorkspace(pathname: string): boolean {
-  return normalizeSandboxHostPath(pathname)
-    .split("/")
-    .some((part) => sharedWorkspaceNamePattern.test(part));
+  return path
+    .resolve(pathname)
+    .split(path.sep)
+    .some((part) =>
+      sharedWorkspaceNamePattern.test(part.replace(/\p{Default_Ignorable_Code_Point}/gu, "")),
+    );
+}
+
+async function directoryIdentity(pathname: string, skipInaccessible = false) {
+  try {
+    const stat = await fs.lstat(pathname, { bigint: true });
+    if (!stat.isDirectory()) {
+      return undefined;
+    }
+    return process.platform === "win32" && (stat.dev === 0n || stat.ino === 0n)
+      ? await readDirectoryIdentity(pathname)
+      : stat;
+  } catch (error) {
+    if (
+      isMissingPathError(error) ||
+      (skipInaccessible && (hasErrnoCode(error, "EACCES") || hasErrnoCode(error, "EPERM")))
+    ) {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
+function* directoryAncestors(pathname: string): Generator<string> {
+  for (let current = pathname; ;) {
+    const parent = path.dirname(current);
+    if (parent === current) {
+      return;
+    }
+    yield current;
+    current = parent;
+  }
+}
+
+async function hasReservedDirectoryAlias(pathname: string): Promise<boolean> {
+  for (const current of directoryAncestors(pathname)) {
+    const reserved = await directoryIdentity(path.join(path.dirname(current), sharedWorkspaceName));
+    if (reserved) {
+      const actual = await directoryIdentity(current);
+      if (actual && sameFileIdentity(reserved, actual)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 export async function prepareManagedSandboxWorkspaceDirectory(params: {
@@ -61,21 +106,24 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
   };
   assertCurrent();
   try {
-    if (
-      containsReservedSharedWorkspace(params.rootDir) ||
-      containsReservedSharedWorkspace(
-        await fs.realpath(params.rootDir).catch((error: unknown) => {
-          if (hasErrnoCode(error, "ENOENT")) {
-            return resolveSandboxHostPathViaExistingAncestor(params.rootDir);
-          }
-          throw error;
-        }),
-      )
-    ) {
-      throw new Error(
-        `Sandbox workspace root ${params.rootDir} uses the reserved shared workspace directory ${sharedWorkspaceName}. Choose a separate sandbox workspace root.`,
-      );
-    }
+    const assertRoot = async (resolved: string) => {
+      if (
+        containsReservedSharedWorkspace(params.rootDir) ||
+        containsReservedSharedWorkspace(resolved) ||
+        (await hasReservedDirectoryAlias(resolved))
+      ) {
+        throw new Error(
+          `Sandbox workspace root ${params.rootDir} uses the reserved shared workspace directory ${sharedWorkspaceName}. Choose a separate sandbox workspace root.`,
+        );
+      }
+    };
+    const existingRoot = await fs.realpath(params.rootDir).catch((error: unknown) => {
+      if (hasErrnoCode(error, "ENOENT")) {
+        return undefined;
+      }
+      throw error;
+    });
+    await assertRoot(existingRoot ?? resolvePathViaExistingAncestorSync(params.rootDir));
     const existing = await fs.lstat(params.workspaceDir).catch((error: unknown) => {
       if (hasErrnoCode(error, "ENOENT")) {
         return undefined;
@@ -87,10 +135,9 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
         `Managed sandbox workspace ${params.workspaceDir} must be a real directory. Fix the path or choose another sandbox workspace root.`,
       );
     }
-    let assertSharedRoots: ((currentLeaf: string) => void) | undefined;
+    let assertSharedRoots: ((leafExists: boolean) => Promise<void>) | undefined;
     if (params.shared) {
       const { config, agentWorkspaceDir } = params.shared;
-      const leaf = resolveSandboxHostPathViaExistingAncestor(params.workspaceDir);
       const agentWorkspaces = new Set([agentWorkspaceDir]);
       const sandboxRoots = new Set<string>();
       if (config) {
@@ -107,43 +154,62 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
           }
         });
       }
-      if (
-        [...agentWorkspaces].some((workspace) =>
-          isPathInside(leaf, resolveSandboxHostPathViaExistingAncestor(workspace)),
-        )
-      ) {
-        throw new Error(
-          `Managed shared workspace ${params.workspaceDir} overlaps an agent workspace. Choose another sandbox workspace root.`,
-        );
-      }
       const configuredRoots = [...sandboxRoots]
         .map((root) => resolveUserPath(root))
         .filter((root) => root !== params.rootDir);
-      if (configuredRoots.length > 0) {
-        assertSharedRoots = (currentLeaf) => {
-          for (const configured of configuredRoots) {
-            if (
-              isPathInside(params.workspaceDir, configured) ||
-              isPathInside(currentLeaf, resolveSandboxHostPathViaExistingAncestor(configured))
-            ) {
-              throw new Error(
-                `Managed shared workspace ${params.workspaceDir} overlaps a sandbox workspace root ${configured}. Move any private files outside the shared workspace before changing the sandbox root.`,
-              );
+      assertSharedRoots = async (leafExists) => {
+        const identity = leafExists ? await readDirectoryIdentity(params.workspaceDir) : undefined;
+        const leaf = identity?.realPath ?? resolvePathViaExistingAncestorSync(params.workspaceDir);
+        const inspected = new Set<string>();
+        const contains = async (pathname: string) => {
+          const candidate = resolvePathViaExistingAncestorSync(pathname);
+          if (isPathInside(leaf, candidate)) {
+            return true;
+          }
+          if (!identity) {
+            return false;
+          }
+          for (const ancestor of directoryAncestors(candidate)) {
+            if (inspected.has(ancestor)) {
+              break;
+            }
+            inspected.add(ancestor);
+            const observed = await directoryIdentity(ancestor, true);
+            if (observed && sameFileIdentity(identity, observed)) {
+              return true;
             }
           }
+          return false;
         };
-        assertSharedRoots(leaf);
-      }
+        for (const workspace of agentWorkspaces) {
+          if (await contains(workspace)) {
+            throw new Error(
+              `Managed shared workspace ${params.workspaceDir} overlaps an agent workspace. Choose another sandbox workspace root.`,
+            );
+          }
+        }
+        for (const configured of configuredRoots) {
+          if (isPathInside(params.workspaceDir, configured) || (await contains(configured))) {
+            throw new Error(
+              `Managed shared workspace ${params.workspaceDir} overlaps a sandbox workspace root ${configured}. Move any private files outside the shared workspace before changing the sandbox root.`,
+            );
+          }
+        }
+      };
+      await assertSharedRoots(existing !== undefined);
     }
     if (!existing && params.create !== false) {
       await runWorkspaceFilesystemOperation({ kind: "mkdir", dir: params.rootDir }, params.guard);
       assertCurrent();
+      if (!existingRoot) {
+        await assertRoot(await fs.realpath(params.rootDir));
+      }
       const root = await openFsSafeRoot(params.rootDir, {
         mutationSymlinks: "reject",
         assertBeforeMutation: assertCurrent,
       });
       await root.mkdir(path.relative(params.rootDir, params.workspaceDir));
-      assertSharedRoots?.(resolveSandboxHostPathViaExistingAncestor(params.workspaceDir));
+      await assertSharedRoots?.(true);
     }
     const sandbox = params.shared?.sandbox;
     if (
