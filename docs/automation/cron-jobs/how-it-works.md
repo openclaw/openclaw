@@ -80,9 +80,11 @@ Each run checks the owner's current sign-in, role, and access-policy plugin:
 - If the owner can no longer sign in, the run is skipped and the job stays on. It works again when their sign-in returns.
 - If the owner can sign in but their role no longer includes `operator.write`, jobs that run commands or scripts on the host are switched off. Turn them on again after restoring access.
 - To stop a person's jobs, lower their role, delete their profile, or disable the jobs. Removing only their device is not enough.
-- Limits on which models a role may use apply to conversations, not to automations. Set the job's model with `--model`.
+- If a role limits which models a person may use, that also applies to the jobs they saved while signed in. To choose an allowed model, use `--model`.
 
-Guests cannot create or change automations. After an upgrade, jobs created by a guest, or with no known owner, are switched off and show the reason. An administrator can review the job, select an **Owner**, and turn it on.
+People [invited to a session](/gateway/operator-scopes#invited-participation) can schedule messages to the agent and change their own jobs if their role allows it. Those jobs stay within the limits of the invitation and do not run after it ends.
+
+After an upgrade, existing jobs keep running. Only jobs with no known owner, or guest jobs whose saved limits cannot be read, are switched off and show the reason. An administrator can review the job, select an **Owner**, and turn it on.
 
 ## Suggested reminders
 
