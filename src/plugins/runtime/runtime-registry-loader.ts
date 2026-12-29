@@ -18,6 +18,7 @@ import {
   resolveLocalAgentPluginIdsAsync,
   type LocalAgentPluginScopeOptions,
 } from "../local-agent-plugin-ids.js";
+import { withPluginLoadState } from "../plugin-load-state.js";
 import { hasNonEmptyPluginIdScope } from "../plugin-scope.js";
 import { clearActivePluginRegistry } from "../runtime.js";
 import { buildPluginRuntimeLoadOptions } from "./load-context.js";
@@ -83,7 +84,7 @@ function resolveSandboxBackendPluginIds(
   return [...pluginIds].toSorted();
 }
 
-export async function ensurePluginRegistryLoaded(options?: {
+type PluginRegistryLoadOptions = {
   scope?: PluginRegistryScope;
   config?: OpenClawConfig;
   activationSourceConfig?: OpenClawConfig;
@@ -91,12 +92,22 @@ export async function ensurePluginRegistryLoaded(options?: {
   workspaceDir?: string;
   persistedSandboxBackendIds?: readonly string[];
   localAgent?: LocalAgentPluginScopeOptions;
-}): Promise<() => Promise<void>> {
-  const scope = options?.scope ?? "all";
-  const context = resolvePluginRuntimeLoadContext({
-    ...options,
-    config: options?.config ?? (await captureRuntimeConfigAsyncReader()()),
-  });
+};
+
+export async function ensurePluginRegistryLoaded(
+  options?: PluginRegistryLoadOptions,
+): Promise<() => Promise<void>> {
+  const config = options?.config ?? (await captureRuntimeConfigAsyncReader()());
+  return withPluginLoadState(config, options?.env, () =>
+    loadSelectedRegistry({ ...options, config }),
+  );
+}
+
+async function loadSelectedRegistry(
+  options: PluginRegistryLoadOptions & { config: OpenClawConfig },
+) {
+  const scope = options.scope ?? "all";
+  const context = resolvePluginRuntimeLoadContext(options);
   let pluginIds: string[];
   switch (scope) {
     case "configured-channels":
@@ -122,14 +133,14 @@ export async function ensurePluginRegistryLoaded(options?: {
         env: context.env,
         metadataSnapshot: context.metadataSnapshot,
         manifestRegistry: context.manifestRegistry,
-        localAgent: options?.localAgent,
+        localAgent: options.localAgent,
       });
       break;
     case "memory":
       pluginIds = resolveMemoryPluginIds(context);
       break;
     case "sandbox-backends":
-      pluginIds = resolveSandboxBackendPluginIds(context, options?.persistedSandboxBackendIds);
+      pluginIds = resolveSandboxBackendPluginIds(context, options.persistedSandboxBackendIds);
       break;
     default:
       pluginIds = await resolveEffectivePluginIdsAsync({

@@ -21,6 +21,7 @@ import {
   getPluginMetadataSnapshotCache,
   withPluginCache,
 } from "../plugins/plugin-cache.js";
+import { getPluginMetadataReadCache } from "../plugins/plugin-load-state.js";
 import {
   buildPluginMetadataSnapshot,
   cachePluginMetadataSnapshot,
@@ -169,7 +170,7 @@ export async function resolveConfigWidePluginMetadataSnapshotAsync(
   if (current) {
     return current;
   }
-  const cache = getPluginCache();
+  const cache = getPluginMetadataReadCache(captured.config);
   return withPluginCache(cache, async () => {
     const activateDiscovery =
       captured.installRecords === undefined

@@ -32,6 +32,7 @@ import {
   withPluginCache,
 } from "./plugin-cache.js";
 import { resolvePluginControlPlaneFingerprint } from "./plugin-control-plane-context.js";
+import { getPluginMetadataReadCache } from "./plugin-load-state.js";
 import {
   listPluginManifestContributionIds,
   PLUGIN_METADATA_CONTRIBUTION_KEYS,
@@ -68,6 +69,8 @@ export function readPluginMetadataSnapshotCache(key: string): PluginMetadataSnap
   const snapshots = getPluginCache().metadata.snapshots;
   const snapshot = snapshots.get(key);
   if (snapshot) {
+    // Config validation can prime the same snapshot under a read-only admission view.
+    preparePluginNativeAdmissions(snapshot.index, getPluginMetadataSnapshotCache(snapshot));
     snapshots.delete(key);
     snapshots.set(key, snapshot);
   }
@@ -612,7 +615,7 @@ export async function resolvePluginMetadataSnapshotAsync(
   if (captured.allowCurrent === false && getPluginCache().kind !== "operation") {
     return withPluginCache(createPluginCache(), () => resolvePluginMetadataSnapshotAsync(captured));
   }
-  const cache = getPluginCache();
+  const cache = getPluginMetadataReadCache(captured.config);
   return withPluginCache(cache, async () => {
     const current = selectPluginMetadataSnapshot(captured, false);
     if (current.kind === "current") {

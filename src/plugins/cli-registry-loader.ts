@@ -9,6 +9,7 @@ import { getRuntimeConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
+  getDatabaseEngineInput,
   getDatabaseEngineSelection,
   installDatabaseEngineSelection,
 } from "../infra/database-engine/context.js";
@@ -25,10 +26,13 @@ import type { PluginLoadOptions } from "./loader.js";
 import {
   acquirePluginRegistryForInspection,
   loadOpenClawPluginCliRegistry,
+  loadOpenClawPluginsAsync,
   loadPluginRegistryHandle,
 } from "./loader.js";
+import { loadPluginManifestRegistryCore } from "./manifest-registry.js";
 import { createPluginCache, withPluginCache } from "./plugin-cache.js";
 import { getPluginValueInstance } from "./plugin-instance-scope.js";
+import { withPluginLoadState } from "./plugin-load-state.js";
 import {
   resolvePluginMetadataEnvFingerprint,
   resolvePluginMetadataSnapshot,
@@ -161,12 +165,44 @@ export function createPluginCliLoadSession(
   };
 }
 
-function resolvePreparedPluginCliLoad(params: PluginCliPublicLoadParams): PreparedPluginCliLoad {
-  return (params.session ?? createPluginCliLoadSession()).resolve(params);
+function withPreparedPluginCliLoad<T>(
+  params: PluginCliPublicLoadParams,
+  load: (prepared: PreparedPluginCliLoad) => Promise<T>,
+  onUnavailable: (owners: string[] | undefined, error: unknown) => T,
+): Promise<T> {
+  const session = params.session ?? createPluginCliLoadSession();
+  return session.withCache(() => {
+    const config = params.cfg ?? getRuntimeConfig();
+    return withPluginLoadState(
+      config,
+      params.env,
+      () => load(session.resolve({ ...params, cfg: config })),
+      (error) => {
+        // A manifest can identify a root without opening state or evaluating plugin code.
+        const env = params.env ?? process.env;
+        const { workspaceDir } = resolvePluginControlPlaneWorkspace({ config, env });
+        const manifestRegistry = loadPluginManifestRegistryCore({
+          config,
+          env,
+          workspaceDir,
+          installRecords: {},
+        });
+        const activationSourceConfig = resolvePluginActivationSourceConfig({ config });
+        const owners = resolvePrimaryCommandManifestPluginIds(
+          { activationSourceConfig, workspaceDir, env, manifestRegistry },
+          params.primaryCommand,
+        );
+        return onUnavailable(owners, error);
+      },
+    );
+  });
 }
 
 function resolvePrimaryCommandManifestPluginIds(
-  context: PluginRuntimeLoadContext,
+  context: Pick<
+    PluginRuntimeLoadContext,
+    "activationSourceConfig" | "workspaceDir" | "env" | "manifestRegistry"
+  >,
   primaryCommand: string | undefined,
 ): string[] | undefined {
   const normalizedPrimary = normalizeLowercaseStringOrEmpty(primaryCommand);
@@ -223,6 +259,22 @@ async function resolvePrimaryCommandPluginIds(
   );
 }
 
+async function inspectCliRegistry(
+  prepared: PreparedPluginCliLoad,
+  options: PluginLoadOptions,
+): Promise<PluginRegistry> {
+  if (prepared.resources) {
+    return prepared.resources.acquire(() => acquirePluginRegistryForInspection(options));
+  }
+  // PostgreSQL migration readiness must be read asynchronously before loading any entry.
+  if (getDatabaseEngineInput("state")) {
+    return loadOpenClawPluginsAsync({ ...options, activate: false });
+  }
+  return options.mode === "cli-metadata"
+    ? loadOpenClawPluginCliRegistry(options)
+    : loadPluginRegistryHandle(options);
+}
+
 async function loadPluginCliMetadataRegistryWithContext(
   prepared: PreparedPluginCliLoad,
   primaryCommand?: string,
@@ -241,14 +293,11 @@ async function loadPluginCliMetadataRegistryWithContext(
   const registry = await (prepared.metadataRegistry ??= prepared.withCache(() => {
     const options = buildPluginRuntimeLoadOptions(prepared.context, {
       ...loaderOptions,
+      mode: "cli-metadata",
       cache: false,
       ...(onlyPluginIds && onlyPluginIds.length > 0 ? { onlyPluginIds } : {}),
     });
-    return prepared.resources
-      ? prepared.resources.acquire(() =>
-          acquirePluginRegistryForInspection({ ...options, mode: "cli-metadata" }),
-        )
-      : loadOpenClawPluginCliRegistry(options);
+    return inspectCliRegistry(prepared, options);
   }));
   return prepared.withCache(() => appendPluginRecoveryCliRegistrars(prepared, registry));
 }
@@ -354,6 +403,7 @@ async function appendPluginRecoveryCliRegistrars(
 
 async function loadPluginCliCommandRegistryWithContext(params: {
   prepared: PreparedPluginCliLoad;
+  needsSelection: boolean;
   primaryCommand?: string;
   loaderOptions?: PluginCliLoaderOptions;
 }): Promise<PluginRegistry> {
@@ -373,14 +423,15 @@ async function loadPluginCliCommandRegistryWithContext(params: {
     return createEmptyPluginRegistry();
   }
   if (
-    !getDatabaseEngineSelection() &&
+    params.needsSelection &&
     listDatabaseEngineStores().some(
       ({ id, postgres }) => postgres && (!onlyPluginIds || onlyPluginIds.includes(id)),
     )
   ) {
     const { resolveDatabaseEngineSelection } = await import("../infra/database-engine/config.js");
     installDatabaseEngineSelection(
-      await resolveDatabaseEngineSelection(context.config, context.env),
+      getDatabaseEngineSelection() ??
+        (await resolveDatabaseEngineSelection(context.config, context.env)),
     );
   }
   const options = buildPluginRuntimeLoadOptions(context, {
@@ -390,11 +441,8 @@ async function loadPluginCliCommandRegistryWithContext(params: {
     channelPluginLoadIntent: "full",
     runtimeOptions: { nodes: pluginCliGatewayNodesRuntime },
   });
-  const resources = params.prepared.resources;
   const registry = await params.prepared.withCache(() =>
-    resources
-      ? resources.acquire(() => acquirePluginRegistryForInspection(options))
-      : loadPluginRegistryHandle(options),
+    inspectCliRegistry(params.prepared, options),
   );
   return params.prepared.withCache(() =>
     appendPluginRecoveryCliRegistrars(params.prepared, registry),
@@ -405,10 +453,10 @@ export async function loadPluginCliDescriptors(
   params: Omit<PluginCliPublicLoadParams, "loaderOptions">,
 ): Promise<OpenClawPluginCliRootCommandDescriptor[]> {
   try {
-    const prepared = resolvePreparedPluginCliLoad(params);
-    const registry = await loadPluginCliMetadataRegistryWithContext(
-      prepared,
-      params.primaryCommand,
+    const registry = await withPreparedPluginCliLoad(
+      params,
+      (prepared) => loadPluginCliMetadataRegistryWithContext(prepared, params.primaryCommand),
+      () => createEmptyPluginRegistry(),
     );
     return collectUniqueCommandDescriptors(
       registry.cliRegistrars
@@ -425,7 +473,25 @@ export async function loadPluginCliRegistrationEntriesWithDefaults(
   params: PluginCliPublicLoadParams,
   mode: "runtime" | "metadata" = "runtime",
 ): Promise<PluginCliCommandGroupEntry[]> {
-  const prepared = resolvePreparedPluginCliLoad(params);
+  const needsSelection = !getDatabaseEngineSelection();
+  return withPreparedPluginCliLoad(
+    params,
+    (prepared) => loadPreparedPluginCliEntries(prepared, params, mode, needsSelection),
+    (owners, error) => {
+      if (mode === "metadata" || owners?.length === 0) {
+        return [];
+      }
+      throw error;
+    },
+  );
+}
+
+async function loadPreparedPluginCliEntries(
+  prepared: PreparedPluginCliLoad,
+  params: PluginCliPublicLoadParams,
+  mode: "runtime" | "metadata",
+  needsSelection: boolean,
+): Promise<PluginCliCommandGroupEntry[]> {
   const buildEntries = (registry: PluginRegistry): PluginCliCommandGroupEntry[] => {
     const primary = mode === "metadata" && normalizeLowercaseStringOrEmpty(params.primaryCommand);
     const registrars = primary
@@ -464,6 +530,7 @@ export async function loadPluginCliRegistrationEntriesWithDefaults(
         )
       : await (prepared.entries ??= loadPluginCliCommandRegistryWithContext({
           prepared,
+          needsSelection,
           primaryCommand: params.primaryCommand,
           loaderOptions: params.loaderOptions,
         }).then(buildEntries));
@@ -477,7 +544,10 @@ export async function resolvePluginCliRootOwnerIds(
   if (!primaryCommand) {
     return null;
   }
-  const prepared = resolvePreparedPluginCliLoad(params);
-  const ownerIds = await resolvePrimaryCommandPluginIds(prepared, primaryCommand);
+  const ownerIds = await withPreparedPluginCliLoad(
+    params,
+    (prepared) => resolvePrimaryCommandPluginIds(prepared, primaryCommand),
+    (owners) => owners,
+  );
   return ownerIds ?? null;
 }

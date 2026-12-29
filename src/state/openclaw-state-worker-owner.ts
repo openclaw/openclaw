@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { isWorkerIdleForPressure } from "@openclaw/worker-runtime";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { captureRuntimeWorkerSource } from "../infra/runtime-worker-generation.js";
 import { observeSqliteDatabaseAdmissionLocation } from "../infra/sqlite-database-admission.js";
@@ -473,7 +474,12 @@ function createSharedStateWorkerOwner() {
           activeOperations: 0,
           opening: Promise.resolve(undefined),
         };
-        admitted.opening = context.maintenanceScope ? open() : runInDetachedAsyncContext(open);
+        const selection = context.databaseEngineSelection;
+        admitted.opening = context.maintenanceScope
+          ? open()
+          : runInDetachedAsyncContext(() =>
+              selection ? withDatabaseEngineSelection(selection, open) : open(),
+            );
         entry = admitted;
         admitted.opening = admitted.opening.then((store) => {
           if (store) {
