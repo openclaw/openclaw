@@ -221,6 +221,7 @@ class GatewayFixture(ThreadingHTTPServer):
             if not client.accepted:
                 launch.finish_connection(False)
                 return None
+            client.refresh_requested = False
             return {
                 "type": "hello-ok", "protocol": 4,
                 "auth": {"method": launch.credential, "role": "operator", "scopes": ["operator.read"]},
@@ -234,7 +235,13 @@ class GatewayFixture(ThreadingHTTPServer):
                 "agents": [{"id": "main"}],
             }
         if method == "config.get":
-            launch.finish_connection(True)
+            # The native driver processes config changes only after installing
+            # the session. A startup request alone can precede a lost reply.
+            if client.refresh_requested:
+                launch.finish_connection(True)
+            else:
+                client.refresh_requested = True
+                client.send_json({"type": "event", "event": "config.changed", "payload": {}})
             return {"config": {}}
         return None
 
