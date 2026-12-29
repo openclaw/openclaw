@@ -852,8 +852,9 @@ extension AppState {
         let persistedFields = Self.gatewayConfigFieldsPersisted(by: draft)
         var externallyPersistedFields: Set<GatewayConfigField> = []
         for field in persistedFields {
-            // An unchanged file cannot acknowledge an app-only primary deferral.
-            if !draft.clearsPrimaryGateway, diskSnapshot[field] == desiredSnapshot[field] {
+            let pendingMode = field == .mode &&
+                ConnectionModeResolver.configuredMode(root: root)?.mode != draft.connectionMode
+            if !draft.clearsPrimaryGateway, !pendingMode, diskSnapshot[field] == desiredSnapshot[field] {
                 externallyPersistedFields.insert(field)
             } else if diskSnapshot[field] != self.lastObservedGatewayConfig[field] {
                 self.conflictedGatewayConfigFields.insert(field)
@@ -872,7 +873,6 @@ extension AppState {
     {
         let gateway = root["gateway"] as? [String: Any]
         let remote = gateway?["remote"] as? [String: Any]
-        let modeRaw = (gateway?["mode"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let remoteUrl = GatewayRemoteConfig.resolveUrlString(root: root)
         let remoteToken = GatewayRemoteConfig.resolveTokenValue(root: root)
         let hasRemoteUrl = !(remoteUrl?
@@ -881,7 +881,7 @@ extension AppState {
         let remoteResolution = GatewayRemoteConfig.resolveTransportResolution(root: root)
         let remoteTransport = remoteResolution.transport
 
-        let desiredMode = modeRaw.flatMap(ConnectionMode.init(rawValue:))
+        let desiredMode = ConnectionModeResolver.configuredMode(root: root)?.mode
 
         self.isApplyingGatewayConfig = true
         self.applyGatewayConfigMode(
@@ -953,7 +953,7 @@ extension AppState {
                 }
                 return
             }
-            self.clearPrimaryGatewayDeferral()
+            self.setPrimaryGatewayDeferral(nil)
         }
         let nextMode = desiredMode ?? (hasRemoteUrl ? .remote : forcing ? .unconfigured : nil)
         if let nextMode, nextMode != self.connectionMode {
@@ -1158,22 +1158,15 @@ extension AppState {
     /// bound to the file's current gateway section so any other writer's edit retires it.
     private func updatePrimaryGatewayDeferral() {
         guard !self.isInitializing, !self.isApplyingGatewayConfig else { return }
-        if self.connectionMode == .unconfigured {
-            let fingerprint = Self.gatewayRoutingFingerprint(OpenClawConfigFile.loadDict())
-            self.primaryGatewayDeferredFingerprint = fingerprint
-            self.ifNotPreview {
-                AppDefaults.standard.set(fingerprint, forKey: primaryGatewayDeferredFingerprintKey)
-            }
-        } else {
-            self.clearPrimaryGatewayDeferral()
-        }
+        self.setPrimaryGatewayDeferral(self.connectionMode == .unconfigured
+            ? Self.gatewayRoutingFingerprint(OpenClawConfigFile.loadDict()) : nil)
     }
 
-    private func clearPrimaryGatewayDeferral() {
-        guard self.primaryGatewayDeferredFingerprint != nil else { return }
-        self.primaryGatewayDeferredFingerprint = nil
-        self.ifNotPreview {
-            AppDefaults.standard.removeObject(forKey: primaryGatewayDeferredFingerprintKey)
+    private func setPrimaryGatewayDeferral(_ fingerprint: Data?) {
+        guard self.primaryGatewayDeferredFingerprint != fingerprint else { return }
+        self.primaryGatewayDeferredFingerprint = fingerprint
+        if self.gatewayConfigSyncIsEnabled {
+            AppDefaults.standard.set(fingerprint, forKey: primaryGatewayDeferredFingerprintKey)
         }
     }
 
@@ -1207,8 +1200,8 @@ extension AppState {
         var changed = false
 
         if draft.dirtyFields.contains(.mode), draft.connectionMode != .unconfigured {
-            let currentMode = (gateway["mode"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            if currentMode != draft.connectionMode.rawValue {
+            let currentMode = ConnectionModeResolver.fileMode(gateway)
+            if currentMode != "local", currentMode != draft.connectionMode.rawValue {
                 gateway["mode"] = draft.connectionMode.rawValue
                 changed = true
             }
@@ -1352,8 +1345,10 @@ extension AppState {
             currentRoot,
             effectiveLocalPort: RemotePortTunnel.localPort(root: currentRoot),
             preservingReferences: preservingReferences,
-            reservedLocalPort: self.hostsLocalGatewayWithRemotePrimary
-                ? GatewayEnvironment.gatewayPort(root: currentRoot) : nil)
+            reservedLocalPorts: RemotePortTunnel.reservedLocalPorts(
+                root: currentRoot,
+                hostsLocalGateway: self.hostsLocalGatewayWithRemotePrimary,
+                localGatewayPort: GatewayEnvironment.gatewayPort(root: currentRoot)))
         try self.persistGatewayReplacement(replacement, currentRoot: currentRoot, previousSyncState: previousSyncState)
     }
 
@@ -1422,9 +1417,11 @@ extension AppState {
         self.conflictedGatewayConfigFields.removeAll()
         self.lastObservedGatewayConfig = Self.gatewayConfigSnapshot(replacement.root)
         self.lastObservedGatewayFingerprint = Self.gatewayRoutingFingerprint(replacement.root)
-        // An explicit primary selection (`primary set` / `primary clear`) retires a deferred
-        // choice even when the file did not change.
-        self.clearPrimaryGatewayDeferral()
+        let modeChanged = replacement.mode != self.connectionMode
+        ConnectionModeResolver.recordPrimary(replacement.mode, root: replacement.root)
+        let defersLocal = replacement.mode == .unconfigured &&
+            ConnectionModeResolver.fileMode(replacement.root["gateway"] as? [String: Any]) == "local"
+        self.setPrimaryGatewayDeferral(defersLocal ? self.lastObservedGatewayFingerprint : nil)
         self.applyGatewayConfigView(replacement.root, forcing: Set(GatewayConfigField.allCases))
         if replacement.clearsTargetDefaults {
             self.remoteProjectRoot = ""
@@ -1448,7 +1445,7 @@ extension AppState {
         }
         self.lastConfigFingerprint = Self.configFingerprint(replacement.root)
         self.setGatewayConfigSyncState(.current)
-        if changed {
+        if changed || modeChanged {
             GatewayDiscoveryPreferences.setPreferredStableID(nil)
             WebChatManager.shared.resetPrimaryConnections()
             NotificationCenter.default.post(name: .openclawConfigDidChange, object: nil)
@@ -1478,6 +1475,9 @@ extension AppState {
             self.setGatewayConfigSyncState(.failed)
             Self.logger.warning("connection draft sync failed: config saver rejected write; see config log for reason")
             return false
+        }
+        if draft.dirtyFields.contains(.mode) || synced.changed {
+            ConnectionModeResolver.recordPrimary(draft.connectionMode, root: synced.root)
         }
         self.acknowledgeGatewayConfigPersistence(draft, root: synced.root)
         if draft.connectionMode != .unconfigured {

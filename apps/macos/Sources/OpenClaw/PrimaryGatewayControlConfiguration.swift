@@ -46,6 +46,7 @@ enum PrimaryGatewayControlConfiguration: Sendable {
 
     struct Replacement {
         let root: [String: Any]
+        let mode: AppState.ConnectionMode
         let clearsTargetDefaults: Bool
         let removesGatewayMode: Bool
     }
@@ -54,20 +55,26 @@ enum PrimaryGatewayControlConfiguration: Sendable {
         _ current: [String: Any],
         effectiveLocalPort: Int,
         preservingReferences: Set<GatewayEndpointStore.Credential> = [],
-        reservedLocalPort: Int? = nil) throws -> Replacement
+        reservedLocalPorts: Set<Int> = []) throws -> Replacement
     {
         var root = current
         var gateway = root["gateway"] as? [String: Any] ?? [:]
         let previousRemote = gateway["remote"] as? [String: Any] ?? [:]
         let clearsTargetDefaults: Bool
+        let mode: AppState.ConnectionMode
         var removesGatewayMode = false
         switch self {
         case .clear:
-            removesGatewayMode = gateway.removeValue(forKey: "mode") != nil
+            mode = .unconfigured
+            if ConnectionModeResolver.fileMode(gateway) != "local" ||
+                ConnectionModeResolver.resolve(root: current).mode == .local
+            {
+                removesGatewayMode = gateway.removeValue(forKey: "mode") != nil
+            }
             gateway.removeValue(forKey: "remote")
             clearsTargetDefaults = true
         case .local:
-            gateway["mode"] = "local"
+            mode = .local
             clearsTargetDefaults = false
         case let .direct(url, token, password, fingerprint):
             guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
@@ -77,7 +84,7 @@ enum PrimaryGatewayControlConfiguration: Sendable {
             else { throw PrimaryGatewayControlError.invalidURL }
             clearsTargetDefaults = GatewayRemoteConfig.resolveTransport(root: current) != .direct ||
                 GatewayRemoteConfig.resolveGatewayUrl(root: current) != normalized
-            gateway["mode"] = "remote"
+            mode = .remote
             var remote = Self.replacingRemoteRoute(previousRemote)
             remote["transport"] = "direct"
             remote["url"] = normalized.absoluteString
@@ -98,9 +105,9 @@ enum PrimaryGatewayControlConfiguration: Sendable {
             var remote = Self.replacingRemoteRoute(previousRemote)
             let hadSSHTunnel = ConnectionModeResolver.resolve(root: current).mode == .remote &&
                 GatewayRemoteConfig.resolveTransport(root: current) == .ssh
-            let tunnelPort: Int = if localPort == nil, !hadSSHTunnel, let reservedLocalPort {
+            let tunnelPort: Int = if localPort == nil, !hadSSHTunnel {
                 // A new tunnel must not displace this Mac's running Gateway.
-                Self.port(preferred: effectiveLocalPort, avoiding: reservedLocalPort)
+                Self.port(preferred: effectiveLocalPort, avoiding: reservedLocalPorts)
             } else {
                 localPort ?? effectiveLocalPort
             }
@@ -120,8 +127,11 @@ enum PrimaryGatewayControlConfiguration: Sendable {
                 (clearsTargetDefaults ? nil : previousPolicy) ?? .strict).rawValue
             remote["token"] = Self.nonempty(token)
             remote["password"] = Self.nonempty(password)
-            gateway["mode"] = "remote"
+            mode = .remote
             gateway["remote"] = remote
+        }
+        if mode != .unconfigured, ConnectionModeResolver.fileMode(gateway) != "local" {
+            gateway["mode"] = mode.rawValue
         }
         if !preservingReferences.isEmpty, var remote = gateway["remote"] as? [String: Any] {
             for kind in preservingReferences {
@@ -136,6 +146,7 @@ enum PrimaryGatewayControlConfiguration: Sendable {
         }
         return Replacement(
             root: root,
+            mode: mode,
             clearsTargetDefaults: clearsTargetDefaults,
             removesGatewayMode: removesGatewayMode)
     }
@@ -150,7 +161,7 @@ enum PrimaryGatewayControlConfiguration: Sendable {
         var root = current
         guard GatewayRemoteConfig.resolveTransport(root: root) == .ssh,
               var gateway = root["gateway"] as? [String: Any]
-        else { return Replacement(root: root, clearsTargetDefaults: false, removesGatewayMode: false) }
+        else { return Replacement(root: root, mode: .remote, clearsTargetDefaults: false, removesGatewayMode: false) }
         let legacyPort = legacyPort ?? OpenClawConfigFile.gatewayPort(root: root) ?? preferredLocalPort
         var remote = gateway["remote"] as? [String: Any] ?? [:]
         let host = sshHost ?? CommandResolver.parseSSHTarget(remote["sshTarget"] as? String ?? "")?.host ?? ""
@@ -169,14 +180,19 @@ enum PrimaryGatewayControlConfiguration: Sendable {
         if GatewayRemoteConfig.resolveRemotePort(root: root) == nil { remote["remotePort"] = ports.remote }
         gateway["remote"] = remote
         if (OpenClawConfigFile.gatewayPort(root: root) ?? legacyPort) == ports.local {
-            gateway["port"] = Self.port(preferred: preferredLocalPort, avoiding: ports.local)
+            gateway["port"] = Self.port(preferred: preferredLocalPort, avoiding: [ports.local])
         }
         root["gateway"] = gateway
-        return Replacement(root: root, clearsTargetDefaults: false, removesGatewayMode: false)
+        return Replacement(root: root, mode: .remote, clearsTargetDefaults: false, removesGatewayMode: false)
     }
 
-    private static func port(preferred: Int, avoiding reserved: Int) -> Int {
-        preferred == reserved ? (preferred == 65535 ? 65534 : preferred + 1) : preferred
+    private static func port(preferred: Int, avoiding reserved: Set<Int>) -> Int {
+        var candidate = preferred
+        let step = preferred <= 65535 - reserved.count ? 1 : -1
+        while reserved.contains(candidate) {
+            candidate += step
+        }
+        return candidate
     }
 
     private static func replacingRemoteRoute(_ previous: [String: Any]) -> [String: Any] {

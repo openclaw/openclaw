@@ -123,7 +123,8 @@ final class RemotePortTunnel: @unchecked Sendable {
     /// off keeps the separated port settings, so the preference, not the port split, decides. The
     /// preference is part of Configuration, so toggling it replaces the tunnel.
     static func reservedLocalPorts(root: [String: Any], hostsLocalGateway: Bool, localGatewayPort: Int) -> Set<Int> {
-        guard hostsLocalGateway else { return [] }
+        let gateway = root["gateway"] as? [String: Any]
+        guard hostsLocalGateway || ConnectionModeResolver.fileMode(gateway) == "local" else { return [] }
         let apps = (root["mcp"] as? [String: Any])?["apps"] as? [String: Any]
         let sandboxPort = (apps?["sandboxPort"] as? NSNumber)?.intValue ?? localGatewayPort + 1
         return [localGatewayPort, sandboxPort]
